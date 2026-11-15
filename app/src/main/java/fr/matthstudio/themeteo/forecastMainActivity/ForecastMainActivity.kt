@@ -15,6 +15,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -58,6 +60,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -65,15 +68,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -82,6 +92,7 @@ import fr.matthstudio.themeteo.LocationIdentifier
 import fr.matthstudio.themeteo.R
 import fr.matthstudio.themeteo.TheMeteo
 import fr.matthstudio.themeteo.WeatherDataState
+import fr.matthstudio.themeteo.rainMapActivity.RadarPreviewData
 import fr.matthstudio.themeteo.rainMapActivity.RainMapActivity
 import fr.matthstudio.themeteo.data.BentoCardType
 import fr.matthstudio.themeteo.ui.theme.TheMeteoTheme
@@ -97,6 +108,7 @@ import fr.matthstudio.themeteo.utilClasses.AppUpdateHelper
 import fr.matthstudio.themeteo.widget.WidgetUtils
 import java.time.LocalDateTime
 import kotlin.math.floor
+import kotlin.math.pow
 import java.time.Duration
 import kotlin.math.abs
 
@@ -161,6 +173,7 @@ fun BentoCardContent(
     viewModel: WeatherViewModel,
     hourlyForecast: WeatherDataState,
     dailyForecast: WeatherDataState,
+    radarPreview: RadarPreviewData?,
     context: android.content.Context,
     isLauncherActivity: Boolean,
     onShowSunMoonDetails: () -> Unit,
@@ -207,6 +220,7 @@ fun BentoCardContent(
                     RainMapPreviewCard(
                         lat = coords.latitude,
                         lon = coords.longitude,
+                        radarPreview = radarPreview,
                         onClick = {
                             val intent = Intent(context, RainMapActivity::class.java).apply {
                                 putExtra("LAT", coords.latitude)
@@ -233,6 +247,7 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
     val isNight by viewModel.isNight.collectAsState()
     val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
     val isRadarAvailable by viewModel.isRainRadarAvailable.collectAsState()
+    val latestRadarPreview by viewModel.latestRadarPreview.collectAsState()
     val isRefreshing by viewModel.isRefreshing.collectAsState()
     val userSettings by viewModel.userSettings.collectAsState()
 
@@ -331,6 +346,7 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
         SimpleWeatherWord.RAINY1, SimpleWeatherWord.RAINY2, SimpleWeatherWord.RAIN_SHOWER, SimpleWeatherWord.RAIN_SHOWER1, SimpleWeatherWord.RAIN_SHOWER2 -> stringResource(R.string.rainy)
         SimpleWeatherWord.DRIZZLY -> stringResource(R.string.drizzle)
         SimpleWeatherWord.MIST -> stringResource(R.string.haze)
+        SimpleWeatherWord.FREEZING_FOG -> stringResource(R.string.freezing_fog)
         SimpleWeatherWord.FOGGY -> stringResource(R.string.foggy)
         SimpleWeatherWord.CLOUDY -> stringResource(R.string.cloudy)
         SimpleWeatherWord.VEILED -> stringResource(R.string.sky_veiled)
@@ -806,6 +822,7 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                                 viewModel,
                                 hourlyForecast,
                                 dailyForecast,
+                                latestRadarPreview,
                                 context,
                                 isLauncherActivity,
                                 { showSunMoonDialog = true },
@@ -862,6 +879,7 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
 fun RainMapPreviewCard(
     lat: Double,
     lon: Double,
+    radarPreview: RadarPreviewData? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -872,19 +890,105 @@ fun RainMapPreviewCard(
             .height(160.dp)
             .clickable { onClick() }
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .clipToBounds()
+        ) {
+            val zoom = 7
             val isDark = isSystemInDarkTheme()
-            val tileUrl = remember(lat, lon, isDark) {
-                MapUtils.getCartoTileUrl(lat, lon, 6, isDark)
+            val boxWidthPx = constraints.maxWidth.toFloat()
+            val boxHeightPx = constraints.maxHeight.toFloat()
+
+            if (boxWidthPx > 0f && boxHeightPx > 0f) {
+                val tileSizePx = maxOf(boxWidthPx, boxHeightPx) / 2f
+
+                val n = 2.0.pow(zoom.toDouble())
+                val maxTileIndex = n.toInt() - 1
+                val centerTileX = MapUtils.lonToNormalizedX(lon) * n
+                val centerTileY = MapUtils.latToNormalizedY(lat) * n
+
+                val halfTilesX = (boxWidthPx / 2f) / tileSizePx
+                val halfTilesY = (boxHeightPx / 2f) / tileSizePx
+
+                val minTx = floor(centerTileX - halfTilesX).toInt()
+                val maxTx = floor(centerTileX + halfTilesX).toInt()
+                val minTy = floor(centerTileY - halfTilesY).toInt().coerceIn(0, maxTileIndex)
+                val maxTy = floor(centerTileY + halfTilesY).toInt().coerceIn(0, maxTileIndex)
+
+                // Background tiles centered on user's location
+                for (ty in minTy..maxTy) {
+                    for (tx in minTx..maxTx) {
+                        val wrappedTx = ((tx % n.toInt()) + n.toInt()) % n.toInt()
+                        val tileUrl = remember(wrappedTx, ty, zoom, isDark) {
+                            MapUtils.getCartoTileUrl(wrappedTx, ty, zoom, isDark)
+                        }
+                        val left = (boxWidthPx / 2f + (tx - centerTileX) * tileSizePx).roundToInt()
+                        val right = (boxWidthPx / 2f + (tx + 1 - centerTileX) * tileSizePx).roundToInt()
+                        val top = (boxHeightPx / 2f + (ty - centerTileY) * tileSizePx).roundToInt()
+                        val bottom = (boxHeightPx / 2f + (ty + 1 - centerTileY) * tileSizePx).roundToInt()
+                        val tileW = (right - left).coerceAtLeast(1)
+                        val tileH = (bottom - top).coerceAtLeast(1)
+
+                        key(tileUrl) {
+                            AsyncImage(
+                                model = tileUrl,
+                                contentDescription = null,
+                                contentScale = ContentScale.FillBounds,
+                                modifier = Modifier.layout { measurable, _ ->
+                                    val placeable = measurable.measure(Constraints.fixed(tileW, tileH))
+                                    layout(0, 0) {
+                                        placeable.place(left, top)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // Latest precipitation radar image overlaid on top of the centered map once downloaded
+                val radarImageBitmap = remember(radarPreview) {
+                    radarPreview?.bitmap?.asImageBitmap()
+                }
+                val radarAlpha by animateFloatAsState(
+                    targetValue = if (radarImageBitmap != null) 0.8f else 0f,
+                    animationSpec = tween(durationMillis = 300),
+                    label = "radarOverlayAlpha"
+                )
+
+                if (radarImageBitmap != null && radarPreview != null) {
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clipToBounds()
+                    ) {
+                        val bounds = radarPreview.bounds
+                        val radarLeftTile = MapUtils.lonToNormalizedX(bounds.west) * n
+                        val radarRightTile = MapUtils.lonToNormalizedX(bounds.east) * n
+                        val radarTopTile = MapUtils.latToNormalizedY(bounds.north) * n
+                        val radarBottomTile = MapUtils.latToNormalizedY(bounds.south) * n
+
+                        val dstLeft = (size.width / 2f + (radarLeftTile - centerTileX) * tileSizePx).roundToInt()
+                        val dstTop = (size.height / 2f + (radarTopTile - centerTileY) * tileSizePx).roundToInt()
+                        val dstRight = (size.width / 2f + (radarRightTile - centerTileX) * tileSizePx).roundToInt()
+                        val dstBottom = (size.height / 2f + (radarBottomTile - centerTileY) * tileSizePx).roundToInt()
+
+                        val dstWidth = dstRight - dstLeft
+                        val dstHeight = dstBottom - dstTop
+
+                        if (dstWidth > 0 && dstHeight > 0) {
+                            drawImage(
+                                image = radarImageBitmap,
+                                dstOffset = IntOffset(dstLeft, dstTop),
+                                dstSize = IntSize(dstWidth, dstHeight),
+                                alpha = radarAlpha,
+                                filterQuality = FilterQuality.None
+                            )
+                        }
+                    }
+                }
             }
-            // Background image (Dynamic map tile)
-            AsyncImage(
-                model = tileUrl,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-            
+
             // Semi-transparent overlay
             Box(
                 modifier = Modifier

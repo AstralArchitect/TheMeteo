@@ -18,9 +18,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,7 +34,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material.icons.rounded.WbTwilight
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -50,6 +54,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.times
@@ -65,8 +70,11 @@ import fr.matthstudio.themeteo.forecastMainActivity.getLottieIconPath
 import fr.matthstudio.themeteo.forecastMainActivity.weatherCodeToSimpleWord
 import fr.matthstudio.themeteo.ui.theme.TheMeteoTheme
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
+import java.time.Duration
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 class DayGraphsActivity : ComponentActivity() {
 
@@ -135,6 +143,7 @@ class DayGraphsActivity : ComponentActivity() {
 fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initialScenarioIndex: Int = 0) {
 
     val forecast by viewModel.hourlyForecast.collectAsState()
+    val availableDaysState by viewModel.availableDays.collectAsState()
     val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
     val scrollState = rememberScrollState()
     val userSettings by viewModel.userSettings.collectAsState()
@@ -305,22 +314,23 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                                     contentWidth = contentWidth
                                 )
                                 Spacer(modifier = Modifier.height(16.dp))
-                                // Rain
-                                if ((hourlyData.maxOfOrNull { (it.precipitation - it.snowfall).coerceAtLeast(0f) } ?: 0f) != 0f && settings.expertMode) {
-                                    Text(text = stringResource(R.string.rain), modifier = titleModifier)
-                                    GenericGraph(
-                                        viewModel = viewModel,
-                                        graphType = GraphType.RAIN,
-                                        graphColor = Color(0xFF64B5F6),
-                                        scrollState = scrollState,
-                                        valueRange = 0f..3f,
-                                        contentWidth = contentWidth
-                                    )
-                                    Spacer(modifier = Modifier.height(16.dp))
-                                }
 
-                                // Snowfall
                                 if ((hourlyData.maxOfOrNull { it.snowfall } ?: 0f) != 0f) {
+                                    // Rain
+                                    if ((hourlyData.maxOfOrNull { (it.precipitation - it.snowfall).coerceAtLeast(0f) } ?: 0f) != 0f && settings.expertMode) {
+                                        Text(text = stringResource(R.string.rain), modifier = titleModifier)
+                                        GenericGraph(
+                                            viewModel = viewModel,
+                                            graphType = GraphType.RAIN,
+                                            graphColor = Color(0xFF64B5F6),
+                                            scrollState = scrollState,
+                                            valueRange = 0f..3f,
+                                            contentWidth = contentWidth
+                                        )
+                                        Spacer(modifier = Modifier.height(16.dp))
+                                    }
+
+                                    // Snowfall
                                     Text(text = stringResource(R.string.snowfall_cm_h), modifier = titleModifier)
                                     GenericGraph(
                                         viewModel = viewModel,

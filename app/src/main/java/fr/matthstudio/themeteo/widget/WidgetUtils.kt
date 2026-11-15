@@ -7,22 +7,26 @@ package fr.matthstudio.themeteo.widget
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.util.Log
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.glance.ImageProvider
-import com.airbnb.lottie.LottieCompositionFactory
-import com.airbnb.lottie.LottieDrawable
-import fr.matthstudio.themeteo.LocationIdentifier
-import fr.matthstudio.themeteo.R
-import fr.matthstudio.themeteo.forecastMainActivity.SimpleWeatherWord
-import fr.matthstudio.themeteo.forecastMainActivity.getLottieIconPath
-import android.util.Log
 import androidx.glance.GlanceId
+import androidx.glance.ImageProvider
 import androidx.glance.action.ActionParameters
+import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.state.getAppWidgetState
 import androidx.glance.state.PreferencesGlanceStateDefinition
+import com.airbnb.lottie.LottieCompositionFactory
+import com.airbnb.lottie.LottieDrawable
+import fr.matthstudio.themeteo.LocationIdentifier
 import fr.matthstudio.themeteo.TheMeteo
+import fr.matthstudio.themeteo.forecastMainActivity.SimpleWeatherWord
+import fr.matthstudio.themeteo.forecastMainActivity.getLottieIconPath
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
 
@@ -40,24 +44,6 @@ object WidgetUtils {
     const val THEME_DARK = "dark"
     const val THEME_LIGHT = "light"
 
-    fun getIconRes(word: SimpleWeatherWord?): Int {
-        return when (word) {
-            SimpleWeatherWord.SUNNY -> R.drawable.clear_day
-            SimpleWeatherWord.PARTLY_CLOUDY, SimpleWeatherWord.MOSTLY_CLEAR, SimpleWeatherWord.VEILED -> R.drawable.cloudy_3_day
-            SimpleWeatherWord.CLOUDY -> R.drawable.cloudy
-            SimpleWeatherWord.FOGGY -> R.drawable.fog
-            SimpleWeatherWord.MIST -> R.drawable.fog
-            SimpleWeatherWord.DRIZZLY -> R.drawable.rainy_1
-            SimpleWeatherWord.RAINY1 -> R.drawable.rainy_2
-            SimpleWeatherWord.RAINY2, SimpleWeatherWord.RAIN_SHOWER, SimpleWeatherWord.RAIN_SHOWER1, SimpleWeatherWord.RAIN_SHOWER2 -> R.drawable.rainy_3
-            SimpleWeatherWord.HAIL -> R.drawable.hail
-            SimpleWeatherWord.SNOWY1, SimpleWeatherWord.SNOWY2, SimpleWeatherWord.SNOWY3 -> R.drawable.snowy_2
-            SimpleWeatherWord.SNOWY_MIX -> R.drawable.rainy_3
-            SimpleWeatherWord.STORMY, SimpleWeatherWord.STORMY_HAIL, SimpleWeatherWord.EXTREME_STORMY, SimpleWeatherWord.EXTREME_STORMY_HAIL -> R.drawable.thunderstorms
-            null -> R.drawable.clear_day // Fallback
-        }
-    }
-
     fun getLottieIconBitmap(
         context: Context,
         word: SimpleWeatherWord?,
@@ -71,7 +57,7 @@ object WidgetUtils {
             val composition = result.value ?: return null
             val drawable = LottieDrawable().apply {
                 setComposition(composition)
-                progress = 0f
+                progress = 0.25f
                 setBounds(0, 0, sizePx, sizePx)
             }
             val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
@@ -89,12 +75,123 @@ object WidgetUtils {
         isNight: Boolean = false,
         sizePx: Int = 128
     ): ImageProvider {
-        val lottieBitmap = getLottieIconBitmap(context, word, isNight, sizePx)
-        return if (lottieBitmap != null) {
-            ImageProvider(lottieBitmap)
-        } else {
-            ImageProvider(getIconRes(word))
+        val lottieBitmap = getLottieIconBitmap(context, word ?: SimpleWeatherWord.SUNNY, isNight, sizePx)
+            ?: getLottieIconBitmap(context, SimpleWeatherWord.SUNNY, false, sizePx)
+            ?: Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        return ImageProvider(lottieBitmap)
+    }
+
+    fun getWindIconProvider(sizePx: Int = 64): ImageProvider {
+        val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val scale = sizePx / 48f
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 3.2f * scale
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
         }
+
+        // Top wind swirl
+        val topPath = Path().apply {
+            moveTo(8f * scale, 17f * scale)
+            lineTo(27f * scale, 17f * scale)
+            val oval = RectF(22.5f * scale, 8f * scale, 31.5f * scale, 17f * scale)
+            arcTo(oval, 90f, -260f, false)
+        }
+        canvas.drawPath(topPath, paint)
+
+        // Middle wind swirl
+        val midPath = Path().apply {
+            moveTo(5f * scale, 24f * scale)
+            lineTo(36f * scale, 24f * scale)
+            val oval = RectF(31.5f * scale, 15f * scale, 40.5f * scale, 24f * scale)
+            arcTo(oval, 90f, -260f, false)
+        }
+        canvas.drawPath(midPath, paint)
+
+        // Bottom wind swirl
+        val botPath = Path().apply {
+            moveTo(12f * scale, 31f * scale)
+            lineTo(29f * scale, 31f * scale)
+            val oval = RectF(24.5f * scale, 31f * scale, 33.5f * scale, 40f * scale)
+            arcTo(oval, -90f, 260f, false)
+        }
+        canvas.drawPath(botPath, paint)
+
+        return ImageProvider(bitmap)
+    }
+
+    fun getRainIconProvider(sizePx: Int = 64): ImageProvider {
+        val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val s = sizePx.toFloat()
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+        }
+
+        val dropPath = Path().apply {
+            moveTo(s * 0.50f, s * 0.14f)
+            cubicTo(
+                s * 0.50f, s * 0.14f,
+                s * 0.22f, s * 0.48f,
+                s * 0.22f, s * 0.64f
+            )
+            cubicTo(
+                s * 0.22f, s * 0.795f,
+                s * 0.345f, s * 0.88f,
+                s * 0.50f, s * 0.88f
+            )
+            cubicTo(
+                s * 0.655f, s * 0.88f,
+                s * 0.78f, s * 0.795f,
+                s * 0.78f, s * 0.64f
+            )
+            cubicTo(
+                s * 0.78f, s * 0.48f,
+                s * 0.50f, s * 0.14f,
+                s * 0.50f, s * 0.14f
+            )
+            close()
+        }
+        canvas.drawPath(dropPath, paint)
+
+        return ImageProvider(bitmap)
+    }
+
+    fun createRainNotificationIconBitmap(sizePx: Int = 96): Bitmap {
+        val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val s = sizePx.toFloat()
+
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+        }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = s * 0.08f
+            strokeCap = Paint.Cap.ROUND
+        }
+
+        // Cloud silhouette
+        val cloudPath = Path().apply {
+            addCircle(s * 0.34f, s * 0.42f, s * 0.16f, Path.Direction.CW)
+            addCircle(s * 0.52f, s * 0.33f, s * 0.20f, Path.Direction.CW)
+            addCircle(s * 0.68f, s * 0.44f, s * 0.14f, Path.Direction.CW)
+            addRect(s * 0.34f, s * 0.38f, s * 0.68f, s * 0.58f, Path.Direction.CW)
+        }
+        canvas.drawPath(cloudPath, fillPaint)
+
+        // Rain drops below cloud
+        canvas.drawLine(s * 0.34f, s * 0.68f, s * 0.30f, s * 0.84f, strokePaint)
+        canvas.drawLine(s * 0.51f, s * 0.68f, s * 0.47f, s * 0.86f, strokePaint)
+        canvas.drawLine(s * 0.67f, s * 0.68f, s * 0.63f, s * 0.84f, strokePaint)
+
+        return bitmap
     }
 
     fun serializeLocation(location: LocationIdentifier): String {
@@ -106,6 +203,17 @@ object WidgetUtils {
             Json.decodeFromString<LocationIdentifier>(json)
         } catch (e: Exception) {
             null
+        }
+    }
+
+    suspend fun updateWidgetById(context: Context, glanceId: GlanceId) {
+        val manager = GlanceAppWidgetManager(context)
+        if (manager.getGlanceIds(DailyWeatherWidget::class.java).contains(glanceId)) {
+            DailyWeatherWidget().update(context, glanceId)
+            return
+        }
+        if (manager.getGlanceIds(WeatherWidget::class.java).contains(glanceId)) {
+            WeatherWidget().update(context, glanceId)
         }
     }
 }
@@ -130,11 +238,13 @@ class RefreshWidgetAction : ActionCallback {
         }
         val selectedLocation = if (locJson != null) WidgetUtils.deserializeLocation(locJson) ?: savedDefault else savedDefault
 
-        val manager = WidgetCacheManager(context)
-        manager.refreshIfNeeded(selectedLocation, forceRefresh = true)
+        val manager = GlanceAppWidgetManager(context)
+        val isDaily = manager.getGlanceIds(DailyWeatherWidget::class.java).contains(glanceId)
 
-        WeatherWidget().update(context, glanceId)
-        DailyWeatherWidget().update(context, glanceId)
+        val cacheManager = WidgetCacheManager(context)
+        cacheManager.refreshIfNeeded(selectedLocation, forceRefresh = true, includeMultiDay = isDaily)
+
+        WidgetUtils.updateWidgetById(context, glanceId)
         Log.d("RefreshWidgetAction", "Widget refresh complete for glanceId: $glanceId")
     }
 }

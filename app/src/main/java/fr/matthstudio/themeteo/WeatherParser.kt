@@ -37,6 +37,7 @@ import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -330,16 +331,13 @@ class WeatherParser(
         }
 
         val resultList = mutableListOf<DailySynopticForecastUI>()
-        val today = LocalDate.now()
 
         var currentDate = startDate
         while (!currentDate.isAfter(endDate)) {
             val targetDate = currentDate
-            val daysDiff = ChronoUnit.DAYS.between(today, targetDate).toInt()
-
-            // Find matching long term day or scenarios by date or day number offset
+            // Find matching long term day or scenarios by date
             val matchingDay = extendedForecast.longTermDays.find { day ->
-                day.date == targetDate || day.dayNumber == daysDiff || day.scenarios.any { scenario ->
+                day.date == targetDate || day.scenarios.any { scenario ->
                     scenario.steps.any { step ->
                         step.time.toLocalDate() == targetDate
                     }
@@ -422,13 +420,20 @@ class WeatherParser(
         extendedForecast: ExtendedForecastUI?,
         startDate: LocalDate,
         endDate: LocalDate,
+        lat: Double,
+        lon: Double,
         zoneId: ZoneId
     ): List<DailyForecastUI> {
         val resultList = mutableListOf<DailyForecastUI>()
         val today = LocalDate.now()
+        val sunCalculator = FullSunCalculator(lat, lon, zoneId)
+        val sunTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
         var currentDate = startDate
         while (!currentDate.isAfter(endDate)) {
             val daysDiff = ChronoUnit.DAYS.between(today, currentDate)
+            val sunData = sunCalculator.getDailySunData(currentDate)
+            val sunriseStr = sunData.sunrise.format(sunTimeFormatter)
+            val sunsetStr = sunData.sunset.format(sunTimeFormatter)
 
             val shortSteps = shortForecast?.steps?.filter { step ->
                 step.time.atZone(ZoneId.of("UTC")).withZoneSameInstant(zoneId).toLocalDate() == currentDate
@@ -444,8 +449,6 @@ class WeatherParser(
                         step.time.toLocalDate() == currentDate
                     }
                 }
-            } ?: extendedForecast?.longTermDays?.find { day ->
-                day.dayNumber == daysDiff.toInt()
             }
 
             val isShortFromYesterday = shortForecast?.runHour?.toLocalDate()?.isBefore(today) ?: false
@@ -482,8 +485,8 @@ class WeatherParser(
                         maxWindSpeed = maxWind,
                         maxWindGust = maxGust,
                         dominantWindDirection = windDir,
-                        sunrise = "",
-                        sunset = ""
+                        sunrise = sunriseStr,
+                        sunset = sunsetStr
                     )
                 }
 
@@ -507,8 +510,8 @@ class WeatherParser(
                         maxWindSpeed = maxWind,
                         maxWindGust = maxGust,
                         dominantWindDirection = windDir,
-                        sunrise = "",
-                        sunset = ""
+                        sunrise = sunriseStr,
+                        sunset = sunsetStr
                     )
                 }
 
@@ -554,8 +557,8 @@ class WeatherParser(
                         maxWindSpeed = mainScenario.maxWindSpeed,
                         maxWindGust = maxGust,
                         dominantWindDirection = mainScenario.dominantWindDirection,
-                        sunrise = "",
-                        sunset = "",
+                        sunrise = sunriseStr,
+                        sunset = sunsetStr,
                         scenario = mainScenario,
                         scenarios = allScenarios
                     )
@@ -581,8 +584,8 @@ class WeatherParser(
                         maxWindSpeed = maxWind,
                         maxWindGust = maxGust,
                         dominantWindDirection = windDir,
-                        sunrise = "",
-                        sunset = ""
+                        sunrise = sunriseStr,
+                        sunset = sunsetStr
                     )
                 }
 
@@ -606,8 +609,8 @@ class WeatherParser(
                         maxWindSpeed = maxWind,
                         maxWindGust = maxGust,
                         dominantWindDirection = windDir,
-                        sunrise = "",
-                        sunset = ""
+                        sunrise = sunriseStr,
+                        sunset = sunsetStr
                     )
                 }
 
@@ -642,7 +645,7 @@ class WeatherParser(
             val cachedShort = weatherCache.getCachedShortIfUsable(shortPointIndex)
             val cachedExt = weatherCache.getCachedExtendedIfUsable(extPointIndex)
             if (cachedShort != null || cachedExt != null) {
-                val cachedList = buildDailyForecastList(cachedShort, cachedExt, startDate, endDate, zoneId)
+                val cachedList = buildDailyForecastList(cachedShort, cachedExt, startDate, endDate, lat, lon, zoneId)
                 if (cachedList.isNotEmpty()) {
                     emit(WeatherDataState.SuccessDaily(cachedList))
                     hasEmittedData = true
@@ -676,7 +679,7 @@ class WeatherParser(
 
         Log.d("WeatherParser", "Got short and extended forecast in ${duration.toMillis()} ms")
 
-        val resultList = buildDailyForecastList(shortForecast, extendedForecast, startDate, endDate, zoneId)
+        val resultList = buildDailyForecastList(shortForecast, extendedForecast, startDate, endDate, lat, lon, zoneId)
 
         if (resultList.isNotEmpty()) {
             emit(WeatherDataState.SuccessDaily(resultList))

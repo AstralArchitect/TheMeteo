@@ -10,8 +10,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.Build
 import android.os.PowerManager
 import android.util.Log
+import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -27,6 +29,8 @@ import fr.matthstudio.themeteo.data.TemperatureUnit
 import fr.matthstudio.themeteo.data.ThemeMode
 import fr.matthstudio.themeteo.data.WindUnit
 import fr.matthstudio.themeteo.notifications.WeatherNotificationWorker
+import fr.matthstudio.themeteo.widget.DailyWeatherWidgetReceiver
+import fr.matthstudio.themeteo.widget.WeatherWidgetReceiver
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -61,6 +65,21 @@ class TheMeteo : Application(), ImageLoaderFactory, Configuration.Provider {
         setupWorkManager()
         setupAppStateManager()
         setupPowerSaveModeListener()
+        setupWidgetPreviews()
+    }
+
+    private fun setupWidgetPreviews() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            applicationScope.launch(Dispatchers.IO) {
+                try {
+                    val manager = GlanceAppWidgetManager(this@TheMeteo)
+                    manager.setWidgetPreviews(WeatherWidgetReceiver::class)
+                    manager.setWidgetPreviews(DailyWeatherWidgetReceiver::class)
+                } catch (e: Exception) {
+                    Log.e("TheMeteo", "Error setting widget previews", e)
+                }
+            }
+        }
     }
 
     private fun setupPowerSaveModeListener() {

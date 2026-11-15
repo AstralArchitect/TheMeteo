@@ -34,9 +34,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.rounded.Air
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.WaterDrop
-import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -60,38 +59,44 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.datastore.preferences.core.edit
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.state.getAppWidgetState
 import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.glance.appwidget.updateAll
 import androidx.glance.state.PreferencesGlanceStateDefinition
 import fr.matthstudio.themeteo.AppStateManager
-import fr.matthstudio.themeteo.DefaultScreen
 import fr.matthstudio.themeteo.LocationIdentifier
 import fr.matthstudio.themeteo.R
-import fr.matthstudio.themeteo.TheMeteo
-import fr.matthstudio.themeteo.UserSettings
-import fr.matthstudio.themeteo.data.ForecastType
 import fr.matthstudio.themeteo.data.TemperatureUnit
 import fr.matthstudio.themeteo.data.ThemeMode
 import fr.matthstudio.themeteo.data.WindUnit
+import fr.matthstudio.themeteo.forecastMainActivity.LottieWeatherIcon
+import fr.matthstudio.themeteo.forecastMainActivity.SimpleWeatherWord
+import fr.matthstudio.themeteo.forecastMainActivity.getLottieIconPath
 import fr.matthstudio.themeteo.ui.theme.TheMeteoTheme
+import fr.matthstudio.themeteo.utilClasses.UnitConverter
 import fr.matthstudio.themeteo.widget.DailyWeatherWidget
 import fr.matthstudio.themeteo.widget.WeatherWidget
 import fr.matthstudio.themeteo.widget.WidgetUtils
 import kotlinx.coroutines.launch
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle as JavaTextStyle
+import java.util.Locale
 
 class WidgetSettingsActivity : ComponentActivity() {
     private var appWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
@@ -199,8 +204,7 @@ fun WidgetSettingsScreen(
                 updateAppWidgetState(context, glanceId) { prefs ->
                     prefs[WidgetUtils.KEY_LOCATION] = WidgetUtils.serializeLocation(location)
                 }
-                WeatherWidget().update(context, glanceId)
-                DailyWeatherWidget().update(context, glanceId)
+                WidgetUtils.updateWidgetById(context, glanceId)
             }
         }
     }
@@ -213,8 +217,7 @@ fun WidgetSettingsScreen(
                 updateAppWidgetState(context, glanceId) { prefs ->
                     prefs[WidgetUtils.KEY_COLOR_THEME] = theme
                 }
-                WeatherWidget().update(context, glanceId)
-                DailyWeatherWidget().update(context, glanceId)
+                WidgetUtils.updateWidgetById(context, glanceId)
             }
         }
     }
@@ -225,11 +228,12 @@ fun WidgetSettingsScreen(
             scope.launch {
                 val glanceId = GlanceAppWidgetManager(context).getGlanceIdBy(appWidgetId)
                 updateAppWidgetState(context, glanceId) { prefs ->
-                    prefs[WidgetUtils.KEY_TRANSPARENCY] = transparency
+                    prefs[WidgetUtils.KEY_TRANSPARENCY] = transp
                 }
-                WeatherWidget().update(context, glanceId)
-                DailyWeatherWidget().update(context, glanceId)
+                WidgetUtils.updateWidgetById(context, glanceId)
             }
+        } else {
+            triggerWidgetUpdate()
         }
     }
 
@@ -370,24 +374,42 @@ fun WidgetSettingsScreen(
                     .padding(16.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    val previewLocationName = when (val loc = settings.defaultLocation) {
-                        is LocationIdentifier.CurrentUserLocation -> stringResource(R.string.current_location)
-                        is LocationIdentifier.Saved -> loc.location.name
+                val currentCityName by AppStateManager.currentCityName.collectAsState()
+                val currentPreviewLocationName = when (val loc = selectedLocation) {
+                    is LocationIdentifier.CurrentUserLocation -> {
+                        if (!currentCityName.isNullOrBlank()) currentCityName!!
+                        else stringResource(R.string.current_location)
                     }
+                    is LocationIdentifier.Saved -> loc.location.name
+                }
+                val dailyPreviewLocationName = when (val loc = selectedLocation) {
+                    is LocationIdentifier.CurrentUserLocation -> {
+                        if (!currentCityName.isNullOrBlank()) "$currentCityName (GPS)"
+                        else "${stringResource(R.string.current_location)} (GPS)"
+                    }
+                    is LocationIdentifier.Saved -> loc.location.name
+                }
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
                     WidgetPreviewCard(
                         title = "Current Weather (2x1)",
-                        locationName = previewLocationName,
+                        locationName = currentPreviewLocationName,
                         transparency = transparency,
                         isDaily = false,
-                        theme = selectedTheme
+                        theme = selectedTheme,
+                        tempUnit = settings.temperatureUnit,
+                        windUnit = settings.windUnit
                     )
                     WidgetPreviewCard(
                         title = "Daily Forecast (3x2)",
-                        locationName = previewLocationName,
+                        locationName = dailyPreviewLocationName,
                         transparency = transparency,
                         isDaily = true,
-                        theme = selectedTheme
+                        theme = selectedTheme,
+                        tempUnit = settings.temperatureUnit,
+                        windUnit = settings.windUnit
                     )
                 }
             }
@@ -402,11 +424,8 @@ fun WidgetSettingsScreen(
             )
             Slider(
                 value = transparency.toFloat(),
-                onValueChange = { 
-                    scope.launch { 
-                        saveTransparencyToWidget(it.toInt())
-                        triggerWidgetUpdate()
-                    }
+                onValueChange = {
+                    saveTransparencyToWidget(it.toInt())
                 },
                 valueRange = 0f..100f,
                 steps = 10
@@ -433,87 +452,371 @@ fun ThemeOption(label: String, color: Color, isSelected: Boolean, onClick: () ->
             contentAlignment = Alignment.Center
         ) {
             if (isSelected) {
-                Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(24.dp))
+                Icon(
+                    Icons.Rounded.Check,
+                    null,
+                    tint = if (color.luminance() > 0.5f) Color.Black else Color.White,
+                    modifier = Modifier.size(24.dp)
+                )
             }
         }
         Text(label, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp))
     }
 }
 
+private data class DailyPreviewSample(
+    val dayOffset: Long,
+    val word: SimpleWeatherWord,
+    val maxTempC: Float,
+    val minTempC: Float,
+    val precipSum: Float,
+    val precipProb: Int,
+    val windSpeedMs: Float
+)
+
 @Composable
-fun WidgetPreviewCard(title: String, locationName: String, transparency: Int, isDaily: Boolean, theme: String) {
+fun WidgetPreviewCard(
+    title: String,
+    locationName: String,
+    transparency: Int,
+    isDaily: Boolean,
+    theme: String,
+    tempUnit: TemperatureUnit = TemperatureUnit.CELSIUS,
+    windUnit: WindUnit = WindUnit.KPH
+) {
     val alpha = (100 - transparency) / 100f
-    
-    val backgroundColor = when(theme) {
+
+    val backgroundColor = when (theme) {
         WidgetUtils.THEME_BLUE -> Color(0xFFE3F2FD)
         WidgetUtils.THEME_GREEN -> Color(0xFFE8F5E9)
         WidgetUtils.THEME_WARM -> Color(0xFFFFF3E0)
         WidgetUtils.THEME_DARK -> Color(0xFF1C1B1F)
         WidgetUtils.THEME_LIGHT -> Color(0xFFF9FAEF)
         WidgetUtils.THEME_SYSTEM -> MaterialTheme.colorScheme.secondaryContainer
-        WidgetUtils.THEME_SYSTEM_INVERTED -> MaterialTheme.colorScheme.onSecondaryContainer
+        WidgetUtils.THEME_SYSTEM_INVERTED -> MaterialTheme.colorScheme.onSurface
         else -> MaterialTheme.colorScheme.secondaryContainer
     }
 
-    val contentColor = when(theme) {
+    val contentColor = when (theme) {
         WidgetUtils.THEME_DARK -> Color.White
         WidgetUtils.THEME_LIGHT -> Color.Black
-        WidgetUtils.THEME_BLUE, WidgetUtils.THEME_GREEN, WidgetUtils.THEME_WARM -> 
+        WidgetUtils.THEME_BLUE, WidgetUtils.THEME_GREEN, WidgetUtils.THEME_WARM ->
             if (transparency < 50) Color.Black else Color.White
-        WidgetUtils.THEME_SYSTEM -> if (transparency < 75) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.surface
-        WidgetUtils.THEME_SYSTEM_INVERTED -> if (transparency > 75) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.surface
-        else -> Color.White
+        WidgetUtils.THEME_SYSTEM_INVERTED ->
+            if (transparency > 75) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.surface
+        else ->
+            if (transparency < 75) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.surface
     }
 
-    // Dynamic sizing for preview as well
-    val baseTextSize = if (isDaily) 13.sp else 14.sp
+    val variantColor = when (theme) {
+        WidgetUtils.THEME_DARK -> Color(0xFFCAC4D0)
+        WidgetUtils.THEME_LIGHT -> Color(0xFF49454F)
+        WidgetUtils.THEME_BLUE, WidgetUtils.THEME_GREEN, WidgetUtils.THEME_WARM ->
+            if (transparency < 50) Color(0xFF3F4948) else Color(0xFFE6E1E5)
+        WidgetUtils.THEME_SYSTEM_INVERTED ->
+            if (transparency > 75) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.surfaceVariant
+        else ->
+            if (transparency < 75) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.surfaceVariant
+    }
+
+    val cardAlpha = (0.18f + 0.82f * alpha).coerceIn(0.18f, 1f)
+    val cardBackgroundColor = when (theme) {
+        WidgetUtils.THEME_DARK -> Color(0xFF2B2930).copy(alpha = cardAlpha)
+        WidgetUtils.THEME_LIGHT -> Color.White.copy(alpha = cardAlpha)
+        WidgetUtils.THEME_BLUE, WidgetUtils.THEME_GREEN, WidgetUtils.THEME_WARM -> {
+            if (transparency < 50) Color.White.copy(alpha = (0.72f * cardAlpha).coerceAtLeast(0.45f))
+            else Color.Black.copy(alpha = 0.28f)
+        }
+        WidgetUtils.THEME_SYSTEM_INVERTED -> {
+            if (transparency > 75) MaterialTheme.colorScheme.surface.copy(alpha = 0.35f)
+            else MaterialTheme.colorScheme.surface.copy(alpha = (0.14f * cardAlpha).coerceAtLeast(0.12f))
+        }
+        else -> {
+            if (transparency < 75) MaterialTheme.colorScheme.surface.copy(alpha = (0.65f * cardAlpha).coerceAtLeast(0.35f))
+            else Color.Black.copy(alpha = 0.24f)
+        }
+    }
+
+    val rainTint = when (theme) {
+        WidgetUtils.THEME_DARK -> Color(0xFF64B5F6)
+        WidgetUtils.THEME_LIGHT -> Color(0xFF1976D2)
+        WidgetUtils.THEME_BLUE, WidgetUtils.THEME_GREEN, WidgetUtils.THEME_WARM ->
+            if (transparency < 50) Color(0xFF1976D2) else Color(0xFF64B5F6)
+        else -> Color(0xFF1976D2)
+    }
+
+    val maxTempColor = when (theme) {
+        WidgetUtils.THEME_DARK -> Color(0xFFEF5350)
+        WidgetUtils.THEME_LIGHT -> Color(0xFFD32F2F)
+        WidgetUtils.THEME_BLUE, WidgetUtils.THEME_GREEN, WidgetUtils.THEME_WARM ->
+            if (transparency < 50) Color(0xFFD32F2F) else Color(0xFFEF5350)
+        WidgetUtils.THEME_SYSTEM_INVERTED ->
+            if (transparency > 75) Color(0xFFD32F2F) else Color(0xFFEF5350)
+        else ->
+            if (transparency < 75) Color(0xFFD32F2F) else Color(0xFFEF5350)
+    }
+
+    val minTempColor = when (theme) {
+        WidgetUtils.THEME_DARK -> Color(0xFF64B5F6)
+        WidgetUtils.THEME_LIGHT -> Color(0xFF1976D2)
+        WidgetUtils.THEME_BLUE, WidgetUtils.THEME_GREEN, WidgetUtils.THEME_WARM ->
+            if (transparency < 50) Color(0xFF1976D2) else Color(0xFF64B5F6)
+        WidgetUtils.THEME_SYSTEM_INVERTED ->
+            if (transparency > 75) Color(0xFF1976D2) else Color(0xFF64B5F6)
+        else ->
+            if (transparency < 75) Color(0xFF1976D2) else Color(0xFF64B5F6)
+    }
+
+    val baseTextSize = 12.sp
     val bigTextSize = 24.sp
-    val smallTextSize = (baseTextSize.value - 2).sp
+    val smallTextSize = 10.sp
 
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(title, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.7f), modifier = Modifier.padding(bottom = 4.dp))
+        Text(
+            title,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White.copy(alpha = 0.7f),
+            modifier = Modifier.padding(bottom = 4.dp)
+        )
         Surface(
-            modifier = if (isDaily) Modifier.size(width = 240.dp, height = 160.dp) else Modifier.size(width = 180.dp, height = 90.dp),
+            modifier = if (isDaily) {
+                Modifier.width(270.dp).wrapContentHeight()
+            } else {
+                Modifier.width(210.dp).wrapContentHeight()
+            },
             color = backgroundColor.copy(alpha = alpha),
             contentColor = contentColor,
-            shape = RoundedCornerShape(28.dp)
+            shape = RoundedCornerShape(16.dp)
         ) {
             if (!isDaily) {
-                // Small Widget Preview
+                // Aperçu fidèle au WeatherWidget (2x1)
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
-                    modifier = Modifier.padding(8.dp)
+                    modifier = Modifier.padding(10.dp)
                 ) {
-                    Text(locationName, style = MaterialTheme.typography.labelSmall.copy(fontSize = smallTextSize, fontWeight = FontWeight.Medium))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(painter = painterResource(id = R.drawable.clear_day), contentDescription = null, modifier = Modifier.size(40.dp), tint = Color.Unspecified)
-                        Spacer(modifier = Modifier.width(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Spacer(modifier = Modifier.width(22.dp))
+                        Text(
+                            text = locationName,
+                            color = contentColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = variantColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        LottieWeatherIcon(
+                            iconPath = getLottieIconPath(SimpleWeatherWord.PARTLY_CLOUDY, isNight = false, darkTheme = false),
+                            animate = false,
+                            modifier = Modifier.size(54.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
                         Column {
-                            Text("22°", style = MaterialTheme.typography.headlineMedium.copy(fontSize = bigTextSize, fontWeight = FontWeight.Bold))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(imageVector = Icons.Rounded.Air, contentDescription = null, modifier = Modifier.size(12.dp), tint = Color(0xFFAED581))
-                                Text(" 12", style = MaterialTheme.typography.labelSmall.copy(fontSize = baseTextSize))
-                            }
+                            Text(
+                                text = UnitConverter.formatTemperature(22f, tempUnit, roundToInt = true),
+                                color = contentColor,
+                                fontSize = bigTextSize,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${UnitConverter.formatTemperature(24f, tempUnit, roundToInt = true)} / ${UnitConverter.formatTemperature(15f, tempUnit, roundToInt = true)}",
+                                color = variantColor,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium
+                            )
                         }
+                    }
+
+                    Spacer(modifier = Modifier.height(2.dp))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Air,
+                            contentDescription = null,
+                            tint = variantColor,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = UnitConverter.formatWind(12f, windUnit),
+                            color = variantColor,
+                            fontSize = 11.sp
+                        )
                     }
                 }
             } else {
-                // Daily Widget Preview
-                Column(modifier = Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(locationName, style = MaterialTheme.typography.labelSmall.copy(fontSize = baseTextSize, fontWeight = FontWeight.Bold))
-                    Spacer(modifier = Modifier.height(8.dp))
-                    repeat(3) { // Show 3 days in preview
-                        Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Mon.", style = MaterialTheme.typography.labelSmall.copy(fontSize = baseTextSize), modifier = Modifier.width(35.dp))
-                            Icon(painter = painterResource(id = R.drawable.clear_day), contentDescription = null, modifier = Modifier.size(20.dp), tint = Color.Unspecified)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.width(40.dp)) {
-                                Icon(imageVector = Icons.Rounded.WaterDrop, contentDescription = null, modifier = Modifier.size(10.dp), tint = Color(0xFF64B5F6))
-                                Text("0.5", style = MaterialTheme.typography.labelSmall.copy(fontSize = smallTextSize))
+                // Aperçu fidèle au DailyWeatherWidget (cartes de jours scrollables)
+                val today = remember { LocalDate.now() }
+                val locale = remember { Locale.getDefault() }
+                val dateFormatter = remember(locale) { DateTimeFormatter.ofPattern("d MMM", locale) }
+                val todayLabel = stringResource(R.string.today)
+                val samples = remember {
+                    listOf(
+                        DailyPreviewSample(0, SimpleWeatherWord.SUNNY, 24f, 15f, 0f, 5, 3.3f),
+                        DailyPreviewSample(1, SimpleWeatherWord.PARTLY_CLOUDY, 22f, 14f, 0f, 45, 4.2f),
+                        DailyPreviewSample(2, SimpleWeatherWord.RAINY1, 19f, 12f, 3.2f, 80, 5.5f),
+                        DailyPreviewSample(3, SimpleWeatherWord.CLOUDY, 20f, 13f, 0f, 15, 2.8f)
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.padding(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Spacer(modifier = Modifier.width(22.dp))
+                        Text(
+                            text = locationName,
+                            color = contentColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = variantColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    val maxOfAll = remember(samples) { samples.maxOfOrNull { it.maxTempC } ?: Float.MAX_VALUE }
+                    val minOfAll = remember(samples) { samples.minOfOrNull { it.minTempC } ?: -Float.MAX_VALUE }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        samples.forEach { sample ->
+                            val date = today.plusDays(sample.dayOffset)
+                            val dayName = if (sample.dayOffset == 0L) todayLabel
+                            else date.dayOfWeek.getDisplayName(JavaTextStyle.SHORT, locale)
+                                .replaceFirstChar { it.uppercase(locale) }
+                            val dateText = date.format(dateFormatter)
+                            val maxTemp = UnitConverter.formatTemperature(sample.maxTempC, tempUnit, roundToInt = true, showUnitSymbol = false)
+                            val minTemp = UnitConverter.formatTemperature(sample.minTempC, tempUnit, roundToInt = true, showUnitSymbol = false)
+                            val hasRain = sample.precipSum >= 0.1f || sample.precipProb >= 20
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(cardBackgroundColor, RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.width(56.dp)) {
+                                    Text(
+                                        text = dayName,
+                                        color = contentColor,
+                                        fontSize = baseTextSize,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = dateText,
+                                        color = variantColor,
+                                        fontSize = smallTextSize,
+                                        maxLines = 1
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.width(4.dp))
+
+                                LottieWeatherIcon(
+                                    iconPath = getLottieIconPath(sample.word, isNight = false, darkTheme = false),
+                                    animate = false,
+                                    modifier = Modifier.size(28.dp)
+                                )
+
+                                Spacer(modifier = Modifier.width(6.dp))
+
+                                Column(modifier = Modifier.weight(1f)) {
+                                    if (hasRain) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.WaterDrop,
+                                                contentDescription = null,
+                                                tint = rainTint,
+                                                modifier = Modifier.size(11.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(3.dp))
+                                            Text(
+                                                text = if (sample.precipSum >= 0.1f) "${sample.precipSum} mm" else "${sample.precipProb}%",
+                                                color = variantColor,
+                                                fontSize = smallTextSize,
+                                                maxLines = 1
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Air,
+                                            contentDescription = null,
+                                            tint = variantColor,
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text(
+                                            text = UnitConverter.formatWind(sample.windSpeedMs, windUnit),
+                                            color = variantColor,
+                                            fontSize = smallTextSize,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.width(4.dp))
+
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = maxTemp,
+                                        color = if (sample.maxTempC >= maxOfAll) maxTempColor else contentColor,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = " / ",
+                                        color = variantColor,
+                                        fontSize = baseTextSize,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = minTemp,
+                                        color = if (sample.minTempC <= minOfAll) minTempColor else variantColor,
+                                        fontSize = baseTextSize,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
                             }
-                            Spacer(modifier = Modifier.weight(1f))
-                            Text("24° / 15°", style = MaterialTheme.typography.labelSmall.copy(fontSize = baseTextSize))
                         }
                     }
                 }

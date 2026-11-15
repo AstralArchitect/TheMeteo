@@ -181,6 +181,7 @@ enum class SimpleWeatherWord {
     RAINY1,       // Pluvieux
     DRIZZLY,      // Bruine
     MIST,         // Brume
+    FREEZING_FOG, // Brouillard givrant
     FOGGY,        // Brouillard
     CLOUDY,       // Nuageux
     VEILED,       // Ciel voilé
@@ -228,7 +229,8 @@ fun weatherCodeToSimpleWord(code: Int?): SimpleWeatherWord? {
         5 -> SimpleWeatherWord.MIST                   // Mist
         in 10..12 -> SimpleWeatherWord.FOGGY     // Mist/Shallow fog
         in 13..19 -> SimpleWeatherWord.CLOUDY    // Lightning, Squalls, etc.
-        in 40..49 -> SimpleWeatherWord.FOGGY     // Fog
+        in 40..47 -> SimpleWeatherWord.FOGGY     // Fog
+        48, 49 -> SimpleWeatherWord.FREEZING_FOG // Freezing fog
         in 50..59 -> SimpleWeatherWord.DRIZZLY   // Drizzle
         60, 61 -> SimpleWeatherWord.RAINY1       // Pluie faible continue
         62, 63 -> SimpleWeatherWord.RAINY1       // Pluie modérée continue
@@ -491,24 +493,6 @@ fun DailyForecastRow(
             ) {
                 Text(
                     text = UnitConverter.formatTemperature(
-                        dayReading.minTemperature,
-                        userSettings.temperatureUnit,
-                        true,
-                        showUnitSymbol = false
-                    ),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = if (dayReading.minTemperature <= minTemp) Color(0xFF2196F3) else MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.End
-                )
-                Text(
-                    text = "/",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 2.dp)
-                )
-                Text(
-                    text = UnitConverter.formatTemperature(
                         dayReading.maxTemperature,
                         userSettings.temperatureUnit,
                         true,
@@ -519,6 +503,24 @@ fun DailyForecastRow(
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Start
                 )
+                Text(
+                    text = "/",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 2.dp)
+                )
+                Text(
+                    text = UnitConverter.formatTemperature(
+                        dayReading.minTemperature,
+                        userSettings.temperatureUnit,
+                        true,
+                        showUnitSymbol = false
+                    ),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (dayReading.minTemperature <= minTemp) Color(0xFF2196F3) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.End
+                )
             }
         }
 
@@ -527,30 +529,6 @@ fun DailyForecastRow(
                 expandedContent()
             }
         }
-    }
-}
-
-@Composable
-fun EnsembleIconSmall(wmo: Int?, animated: Boolean) {
-    if (wmo == null) return
-    val weatherWord = weatherCodeToSimpleWord(wmo)!!
-
-    LottieWeatherIcon(
-        iconPath = getLottieIconPath(weatherWord, false, isSystemInDarkTheme()),
-        animate = animated,
-        modifier = Modifier.size(30.dp)
-    )
-}
-
-// Helper function for UV levels
-@Composable
-fun getUVDescription(uv: Int): String {
-    return when {
-        uv < 3 -> stringResource(R.string.uv_low)
-        uv < 6 -> stringResource(R.string.uv_moderate)
-        uv < 8 -> stringResource(R.string.uv_high)
-        uv < 11 -> stringResource(R.string.uv_very_high)
-        else -> stringResource(R.string.uv_extreme)
     }
 }
 

@@ -45,3 +45,8 @@
 # ===================================================================
 -keep class io.ktor.** { *; }
 -dontwarn java.lang.management.**
+
+# ===================================================================
+# Jetpack Glance ActionCallback
+# ===================================================================
+-keep class * implements androidx.glance.appwidget.action.ActionCallback { public <init>(); }

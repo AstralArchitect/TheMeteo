@@ -59,6 +59,8 @@ class FullSunCalculator(val lat: Double, val lon: Double, val zoneId: ZoneId = Z
         )
     }
 
+    fun getDailySunData(date: LocalDate): DailySunData = calculateDailyData(date)
+
     private fun calculateDailyData(date: LocalDate): DailySunData {
         val dayOfYear = date.dayOfYear
         val declination = 23.45 * sin(degToRad * (360.0 / 365.0 * (dayOfYear + 284)))

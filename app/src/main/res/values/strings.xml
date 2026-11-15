@@ -91,6 +91,7 @@
     <string name="mixed_rain_snow">Mixed Rain Snow</string>
     <string name="dust_storm">Dust Storm</string>
     <string name="haze">Haze</string>
+    <string name="freezing_fog">Freezing Fog</string>
     <string name="foggy">Foggy</string>
     <string name="cloudy">Cloudy</string>
     <string name="sunny_cloudy">Sunny Cloudy</string>

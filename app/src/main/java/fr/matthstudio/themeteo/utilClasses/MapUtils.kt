@@ -12,6 +12,31 @@ import kotlin.math.pow
 import kotlin.math.tan
 
 object MapUtils {
+    fun lonToNormalizedX(lon: Double): Double = (lon + 180.0) / 360.0
+
+    fun latToNormalizedY(lat: Double): Double {
+        val clampedLat = lat.coerceIn(-85.05112878, 85.05112878)
+        val latRad = clampedLat * PI / 180.0
+        return (1.0 - ln(tan(latRad) + 1.0 / cos(latRad)) / PI) / 2.0
+    }
+
+    fun getTileXY(lat: Double, lon: Double, zoom: Int): Pair<Int, Int> {
+        val n = 2.0.pow(zoom.toDouble())
+        val maxIndex = n.toInt() - 1
+        val x = (lonToNormalizedX(lon) * n).toInt().coerceIn(0, maxIndex)
+        val y = (latToNormalizedY(lat) * n).toInt().coerceIn(0, maxIndex)
+        return x to y
+    }
+
+    /**
+     * Returns a CartoDB tile URL for the given tile indices and zoom level.
+     */
+    fun getCartoTileUrl(x: Int, y: Int, zoom: Int, isDark: Boolean): String {
+        val theme = if (isDark) "dark_all" else "light_all"
+        return "https://basemaps.cartocdn.com/$theme/$zoom/$x/$y.png" +
+                "?key=${BuildConfig.CARTODB_API_KEY}"
+    }
+
     /**
      * Returns a CartoDB tile URL for the given coordinates and zoom level.
      *
@@ -21,13 +46,7 @@ object MapUtils {
      * @param isDark Whether to use the dark theme tile set
      */
     fun getCartoTileUrl(lat: Double, lon: Double, zoom: Int, isDark: Boolean): String {
-        val n = 2.0.pow(zoom.toDouble())
-        val x = ((lon + 180.0) / 360.0 * n).toInt()
-        val latRad = lat * PI / 180.0
-        val y = ((1.0 - ln(tan(latRad) + 1.0 / cos(latRad)) / PI) / 2.0 * n).toInt()
-
-        val theme = if (isDark) "dark_all" else "light_all"
-        return "https://basemaps.cartocdn.com/$theme/$zoom/$x/$y.png" +
-                "?key=${BuildConfig.CARTODB_API_KEY}"
+        val (x, y) = getTileXY(lat, lon, zoom)
+        return getCartoTileUrl(x, y, zoom, isDark)
     }
 }

@@ -57,6 +57,7 @@ import fr.matthstudio.themeteo.AppStateManager
 import fr.matthstudio.themeteo.DefaultScreen
 import fr.matthstudio.themeteo.LocationIdentifier
 import fr.matthstudio.themeteo.R
+import fr.matthstudio.themeteo.ShortTermStepUI
 import fr.matthstudio.themeteo.TheMeteo
 import fr.matthstudio.themeteo.UserSettings
 import fr.matthstudio.themeteo.WeatherDataState
@@ -144,6 +145,44 @@ class WeatherWidget : GlanceAppWidget() {
         }
     }
 
+    override suspend fun providePreview(context: Context, widgetCategory: Int) {
+        val sampleTime = LocalDateTime.now().withMinute(0).withSecond(0).withNano(0)
+        val sampleStep = ShortTermStepUI(
+            time = sampleTime,
+            wmoCode = 2,
+            temperature = 22f,
+            apparentTemperature = 22f,
+            pressure = 1016f,
+            windSpeed = 12f,
+            windDirection = 180f,
+            windGust = 20f,
+            precipitation = 0f,
+            snowfall = 0f,
+            precipitationProbability = 10,
+            thunderstormProbability = 0,
+            humidity = 55,
+            cloudCoverLow = 20,
+            cloudCoverMid = 15,
+            cloudCoverHigh = 0,
+            cloudCoverTotal = 35
+        )
+        provideContent {
+            GlanceTheme {
+                WeatherWidgetContent(
+                    state = WeatherDataState.SuccessShortTermHourly(listOf(sampleStep)),
+                    todayMax = 24f,
+                    todayMin = 15f,
+                    tempUnit = TemperatureUnit.CELSIUS,
+                    windUnit = WindUnit.KPH,
+                    locationName = "Paris",
+                    selectedLocation = LocationIdentifier.CurrentUserLocation,
+                    transparency = 0,
+                    theme = WidgetUtils.THEME_SYSTEM
+                )
+            }
+        }
+    }
+
     @SuppressLint("RestrictedApi")
     @androidx.compose.runtime.Composable
     internal fun WeatherWidgetContent(
@@ -162,9 +201,9 @@ class WeatherWidget : GlanceAppWidget() {
         
         // Dynamic sizing based on widget size
         val dimensionUsed = min(size.width, size.height)
-        val baseTextSize = (dimensionUsed.value / 12f).sp
-        val bigTextSize = (dimensionUsed.value / 6.5f).sp
-        val smallTextSize = (baseTextSize.value - 2).sp
+        val baseTextSize = (dimensionUsed.value / 12f).coerceIn(11f, 16f).sp
+        val bigTextSize = (dimensionUsed.value / 6.5f).coerceIn(20f, 30f).sp
+        val smallTextSize = (baseTextSize.value - 2).coerceIn(9f, 14f).sp
 
         val backgroundProvider = when(theme) {
             WidgetUtils.THEME_BLUE -> ColorProvider(Color(0xFFE3F2FD))
@@ -313,7 +352,7 @@ class WeatherWidget : GlanceAppWidget() {
                                 // Wind with Icon
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Image(
-                                        provider = ImageProvider(R.drawable.wind),
+                                        provider = WidgetUtils.getWindIconProvider(),
                                         contentDescription = null,
                                         modifier = GlanceModifier.size(21.dp),
                                         colorFilter = ColorFilter.tint(textColorVariantProvider)
@@ -333,7 +372,7 @@ class WeatherWidget : GlanceAppWidget() {
                                     Spacer(modifier = GlanceModifier.width(8.dp))
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Image(
-                                            provider = ImageProvider(R.drawable.rainy_1),
+                                            provider = WidgetUtils.getRainIconProvider(),
                                             contentDescription = null,
                                             modifier = GlanceModifier.size(21.dp),
                                             colorFilter = ColorFilter.tint(ColorProvider(Color(0xFF64B5F6)))

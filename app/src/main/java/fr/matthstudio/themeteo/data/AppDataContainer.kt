@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStore
 import fr.matthstudio.themeteo.WeatherParser
 import fr.matthstudio.themeteo.WeatherService
+import fr.matthstudio.themeteo.rainMapActivity.RadarRepository
 import fr.matthstudio.themeteo.telemetry.TelemetryManager
 import fr.matthstudio.themeteo.telemetry.TelemetryManagerImpl
 import kotlinx.coroutines.CoroutineScope
@@ -33,6 +34,7 @@ interface AppContainer {
     val vigilanceDomainProvider: VigilanceDomainProvider
     val weatherService: WeatherService
     val weatherParser: WeatherParser
+    val radarRepository: RadarRepository
 }
 
 class AppDataContainer(private val context: Context) : AppContainer {
@@ -78,5 +80,9 @@ class AppDataContainer(private val context: Context) : AppContainer {
 
     override val weatherParser: WeatherParser by lazy {
         WeatherParser(context.applicationContext as Application, applicationScope)
+    }
+
+    override val radarRepository: RadarRepository by lazy {
+        RadarRepository(context.applicationContext)
     }
 }

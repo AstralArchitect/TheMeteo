@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Nature
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material.icons.rounded.WbTwilight
 import fr.matthstudio.themeteo.data.TemperatureUnit
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -156,6 +157,19 @@ fun BlurredBackground(state: SimpleWeatherWord?, isNight: Boolean = false) {
                 Color(0xFFB0BEC5).copy(alpha = 0.8f),
                 Color(0xFFCFD8DC).copy(alpha = 0.6f),
                 Color(0xFF90A4AE).copy(alpha = 0.5f)
+            )
+        }
+        SimpleWeatherWord.FREEZING_FOG -> if (isNight) {
+            Color(0xFF101820) to listOf(
+                Color(0xFF263849).copy(alpha = 0.7f),
+                Color(0xFF1E3A5F).copy(alpha = 0.6f),
+                Color(0xFF37474F).copy(alpha = 0.4f)
+            )
+        } else {
+            Color(0xFF455A64) to listOf(
+                Color(0xFFB3E5FC).copy(alpha = 0.8f),
+                Color(0xFFCFD8DC).copy(alpha = 0.6f),
+                Color(0xFF80DEEA).copy(alpha = 0.5f)
             )
         }
         SimpleWeatherWord.FOGGY, SimpleWeatherWord.CLOUDY -> if (isNight) {
@@ -358,7 +372,7 @@ fun HourlyForecastCard(hourlyForecast: WeatherDataState, context: Context, viewM
             val hasScrolled = remember { mutableStateOf(false) }
 
             LaunchedEffect(hourlyForecast) {
-                if (hourlyForecast is WeatherDataState.SuccessShortTermHourly && !hasScrolled.value) {
+                if (true && !hasScrolled.value) {
                     val data = hourlyForecast.data
                     val now = LocalDateTime.now().withMinute(0).withSecond(0).withNano(0)
                     val targetIndex = data.indexOfFirst { it.time.withMinute(0).withSecond(0).withNano(0) == now }
@@ -730,13 +744,6 @@ fun SunriseSunsetCard(modifier: Modifier, event1: NextSunEvent, event2: NextSunE
 }
 
 
-// --- Daily Forecast Card ---
-@Composable
-fun DailyForecastCard(viewModel: WeatherViewModel, context: Context) {
-    val dailyForecast by viewModel.dailyForecast.collectAsState()
-    DailyForecastCard(dailyForecast = dailyForecast, viewModel = viewModel, context = context)
-}
-
 @Composable
 fun DailyForecastCard(
     dailyForecast: WeatherDataState,
@@ -809,6 +816,7 @@ fun DailyForecastCard(
 
             val maxTempOverDays = dailyData.take(nDays).maxOf { it.maxTemperature }
             val minTempOverDays = dailyData.take(nDays).minOf { it.minTemperature }
+            var variable: ChosenVar by remember { mutableStateOf(ChosenVar.TEMPERATURE) }
 
             dailyData.take(nDays).forEachIndexed { index, dayReading ->
                 DailyForecastRow(
@@ -893,18 +901,57 @@ fun DailyForecastCard(
                                         text = stringResource(R.string.temperature),
                                         style = MaterialTheme.typography.labelMedium
                                     )
-                                    AdvancedGraph(
-                                        state,
-                                        userSettings.roundToInt,
-                                        userSettings.temperatureUnit,
-                                        userSettings.windUnit,
-                                        GraphType.TEMP,
-                                        Color(0xFFFFF176),
-                                        scrollState = scrollState,
-                                        contentWidth = 700.dp,
-                                        contentHeight = 80.dp,
-                                        compactHourFormat = false
-                                    )
+                                    when (variable) {
+                                        ChosenVar.TEMPERATURE -> AdvancedGraph(
+                                            state,
+                                            userSettings.roundToInt,
+                                            userSettings.temperatureUnit,
+                                            userSettings.windUnit,
+                                            GraphType.TEMP,
+                                            Color(0xFFFFF176),
+                                            scrollState = scrollState,
+                                            contentWidth = 700.dp,
+                                            contentHeight = 80.dp,
+                                            compactHourFormat = false
+                                        )
+                                        ChosenVar.APPARENT_TEMPERATURE -> AdvancedGraph(
+                                            state,
+                                            userSettings.roundToInt,
+                                            userSettings.temperatureUnit,
+                                            userSettings.windUnit,
+                                            GraphType.A_TEMP,
+                                            Color(0xFFFFB300),
+                                            scrollState = scrollState,
+                                            contentWidth = 700.dp,
+                                            contentHeight = 80.dp,
+                                            compactHourFormat = false
+                                        )
+                                        ChosenVar.PRECIPITATION -> AdvancedGraph(
+                                            state,
+                                            userSettings.roundToInt,
+                                            userSettings.temperatureUnit,
+                                            userSettings.windUnit,
+                                            GraphType.PRECIPITATION,
+                                            Color(0xFF039BE5),
+                                            scrollState = scrollState,
+                                            contentWidth = 700.dp,
+                                            contentHeight = 80.dp,
+                                            compactHourFormat = false
+                                        )
+                                        ChosenVar.WIND -> AdvancedGraph(
+                                            state,
+                                            userSettings.roundToInt,
+                                            userSettings.temperatureUnit,
+                                            userSettings.windUnit,
+                                            GraphType.WIND_SPEED,
+                                            Color(0xFF7CB342),
+                                            scrollState = scrollState,
+                                            contentWidth = 700.dp,
+                                            contentHeight = 80.dp,
+                                            compactHourFormat = false
+                                        )
+                                    }
+
                                     WeatherIconGraph(
                                         viewModel,
                                         state,
@@ -912,24 +959,92 @@ fun DailyForecastCard(
                                         700.dp,
                                         true
                                     )
+
+                                    Row(
+                                        modifier = Modifier
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.SpaceEvenly
+                                    ) {
+                                        ChosenVar.entries.forEach { buttonVariable ->
+                                            val isSelected = variable == buttonVariable
+
+                                            if (buttonVariable == ChosenVar.PRECIPITATION)
+                                                return@forEach
+
+                                            OutlinedButton(
+                                                modifier = Modifier
+                                                    .padding(4.dp),
+                                                enabled = !isSelected,
+                                                onClick = { variable = buttonVariable }
+                                            ) {
+                                                Text(
+                                                    when (buttonVariable) {
+                                                        ChosenVar.TEMPERATURE -> stringResource(R.string.temperature_unit) + " " + UnitConverter.getSymbolWithDegree(userSettings.temperatureUnit)
+                                                        ChosenVar.APPARENT_TEMPERATURE -> stringResource(R.string.a_temperature_unit) + " " + UnitConverter.getSymbolWithDegree(userSettings.temperatureUnit)
+                                                        ChosenVar.PRECIPITATION -> stringResource(R.string.precipitation_unit)
+                                                        ChosenVar.WIND -> stringResource(R.string.wind_speed_unit) + if (userSettings.windUnit == WindUnit.MPH) " mph" else if (userSettings.windUnit == WindUnit.KPH) " kph" else ""
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                                 is WeatherDataState.SuccessMediumTermHourly -> {
                                     Text(
                                         text = stringResource(R.string.temperature),
                                         style = MaterialTheme.typography.labelMedium
                                     )
-                                    AdvancedGraph(
-                                        state,
-                                        userSettings.roundToInt,
-                                        userSettings.temperatureUnit,
-                                        userSettings.windUnit,
-                                        GraphType.TEMP,
-                                        Color(0xFFFFF176),
-                                        scrollState = scrollState,
-                                        contentWidth = 520.dp,
-                                        contentHeight = 80.dp,
-                                        compactHourFormat = false
-                                    )
+                                    when (variable) {
+                                        ChosenVar.TEMPERATURE -> AdvancedGraph(
+                                            state,
+                                            userSettings.roundToInt,
+                                            userSettings.temperatureUnit,
+                                            userSettings.windUnit,
+                                            GraphType.TEMP,
+                                            Color(0xFFFFF176),
+                                            scrollState = scrollState,
+                                            contentWidth = 520.dp,
+                                            contentHeight = 80.dp,
+                                            compactHourFormat = false
+                                        )
+                                        ChosenVar.APPARENT_TEMPERATURE -> AdvancedGraph(
+                                            state,
+                                            userSettings.roundToInt,
+                                            userSettings.temperatureUnit,
+                                            userSettings.windUnit,
+                                            GraphType.A_TEMP,
+                                            Color(0xFFFFB300),
+                                            scrollState = scrollState,
+                                            contentWidth = 520.dp,
+                                            contentHeight = 80.dp,
+                                            compactHourFormat = false
+                                        )
+                                        ChosenVar.PRECIPITATION -> AdvancedGraph(
+                                            state,
+                                            userSettings.roundToInt,
+                                            userSettings.temperatureUnit,
+                                            userSettings.windUnit,
+                                            GraphType.PRECIPITATION,
+                                            Color(0xFF039BE5),
+                                            scrollState = scrollState,
+                                            contentWidth = 520.dp,
+                                            contentHeight = 80.dp,
+                                            compactHourFormat = false
+                                        )
+                                        ChosenVar.WIND -> AdvancedGraph(
+                                            state,
+                                            userSettings.roundToInt,
+                                            userSettings.temperatureUnit,
+                                            userSettings.windUnit,
+                                            GraphType.WIND_SPEED,
+                                            Color(0xFF7CB342),
+                                            scrollState = scrollState,
+                                            contentWidth = 520.dp,
+                                            contentHeight = 80.dp,
+                                            compactHourFormat = false
+                                        )
+                                    }
                                     WeatherIconGraph(
                                         viewModel,
                                         state,
@@ -937,6 +1052,35 @@ fun DailyForecastCard(
                                         520.dp,
                                         false
                                     )
+                                    Row(
+                                        modifier = Modifier
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.SpaceEvenly
+                                    ) {
+                                        ChosenVar.entries.forEach { buttonVariable ->
+                                            val isSelected = variable == buttonVariable
+
+                                            if (buttonVariable == ChosenVar.PRECIPITATION)
+                                                return@forEach
+
+                                            OutlinedButton(
+                                                modifier = Modifier
+                                                    .padding(4.dp),
+                                                enabled = !isSelected,
+                                                onClick = { variable = buttonVariable }
+                                            ) {
+                                                Text(
+                                                    when (buttonVariable) {
+                                                        ChosenVar.TEMPERATURE -> stringResource(R.string.temperature_unit) + " " + UnitConverter.getSymbolWithDegree(userSettings.temperatureUnit)
+                                                        ChosenVar.APPARENT_TEMPERATURE -> stringResource(R.string.a_temperature_unit) + " " + UnitConverter.getSymbolWithDegree(userSettings.temperatureUnit)
+                                                        ChosenVar.WIND -> stringResource(R.string.wind_speed_unit) + if (userSettings.windUnit == WindUnit.MPH) " mph" else if (userSettings.windUnit == WindUnit.KPH) " kph" else ""
+                                                        ChosenVar.PRECIPITATION -> ""
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                                 is WeatherDataState.SuccessLongTermDaily -> {
                                     val longTermDay = state.data.find { it.date == dayReading.date }
@@ -1009,13 +1153,14 @@ fun DailyForecastCard(
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceAround
+                                horizontalArrangement = Arrangement.SpaceAround,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 // Wind
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                        contentDescription = null,
+                                        contentDescription = stringResource(R.string.wind_speed),
                                         modifier = Modifier
                                             .size(18.dp)
                                             .rotate(
@@ -1030,24 +1175,51 @@ fun DailyForecastCard(
                                         ), style = MaterialTheme.typography.labelSmall
                                     )
                                 }
-                                // Sun
+                                // Precipitation
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Icon(
-                                    Icons.Rounded.WaterDrop,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                    tint = MaterialTheme.colorScheme.secondary
-                                )
+                                    Icon(
+                                        Icons.Rounded.WaterDrop,
+                                        contentDescription = stringResource(R.string.precipitation),
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme.secondary
+                                    )
 
-                                val percentage = dayReading.precipitationProbability
-                                val sum = dayReading.precipitationSum.toSmartString()
+                                    val percentage = dayReading.precipitationProbability
+                                    val sum = dayReading.precipitationSum.toSmartString()
 
-                                Text(
-                                    text = if (dayReading.precipitationSum > 0f) "$sum mm / $percentage%" else "$percentage%",
-                                    style = MaterialTheme.typography.labelSmall
-                                )
+                                    Text(
+                                        text = if (dayReading.precipitationSum > 0f) "$sum mm / $percentage%" else "$percentage%",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                                // Sunrise & Sunset
+                                if (dayReading.sunrise.isNotEmpty() && dayReading.sunset.isNotEmpty()) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Icon(
+                                            Icons.Rounded.WbSunny,
+                                            contentDescription = stringResource(R.string.sunrise_no_value),
+                                            modifier = Modifier.size(18.dp),
+                                            tint = Color(0xFFFFB300)
+                                        )
+                                        Text(
+                                            text = dayReading.sunrise,
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Icon(
+                                            Icons.Rounded.WbTwilight,
+                                            contentDescription = stringResource(R.string.sunset_no_value),
+                                            modifier = Modifier.size(18.dp),
+                                            tint = Color(0xFFFF7043)
+                                        )
+                                        Text(
+                                            text = dayReading.sunset,
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                }
                             }
-                        }
                     }
                     }
                 }

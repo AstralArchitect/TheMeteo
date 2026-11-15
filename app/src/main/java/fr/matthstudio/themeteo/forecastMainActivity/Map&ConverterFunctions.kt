@@ -36,6 +36,7 @@ fun getLottieIconPath(word: SimpleWeatherWord, isNight: Boolean = false, darkThe
         SimpleWeatherWord.PARTLY_CLOUDY -> if (isNight) "partly-cloudy-night.json" else "partly-cloudy-day.json"
         SimpleWeatherWord.VEILED -> if (isNight) "veiled-night.json" else "veiled-day.json"
         SimpleWeatherWord.CLOUDY -> "cloudy.json"
+        SimpleWeatherWord.FREEZING_FOG -> "freezing-fog.json"
         SimpleWeatherWord.FOGGY -> "fog.json"//if (isNight) "fog-night.json" else "fog-day.json"
         SimpleWeatherWord.MIST -> if (isNight) "mist-night.json" else "mist-day.json"
         SimpleWeatherWord.DRIZZLY -> "drizzle.json"

@@ -28,6 +28,8 @@ import fr.matthstudio.themeteo.data.ThemeMode
 import fr.matthstudio.themeteo.data.UserLocationsRepository
 import fr.matthstudio.themeteo.data.UserSettingsRepository
 import fr.matthstudio.themeteo.data.WindUnit
+import fr.matthstudio.themeteo.rainMapActivity.RadarPreviewData
+import fr.matthstudio.themeteo.rainMapActivity.RadarRepository
 import fr.matthstudio.themeteo.telemetry.TelemetryManager
 import fr.matthstudio.themeteo.utilClasses.EnvironmentalUIModel
 import fr.matthstudio.themeteo.utilClasses.FullSunCalculator
@@ -35,6 +37,7 @@ import fr.matthstudio.themeteo.utilClasses.FullSunData
 import fr.matthstudio.themeteo.utilClasses.MoonCalculator
 import fr.matthstudio.themeteo.utilClasses.MoonData
 import fr.matthstudio.themeteo.utilClasses.mapToEnvironmentalUI
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
@@ -76,6 +79,7 @@ class WeatherViewModel(
 ) : ViewModel() {
 
     val weatherService: WeatherService = (appContext as TheMeteo).container.weatherService
+    private val radarRepository: RadarRepository = (appContext as TheMeteo).container.radarRepository
 
     // --- 1. ÉTATS PRINCIPAUX EXPOSÉS À L'UI VIA APPSTATEMANAGER ---
 
@@ -447,6 +451,40 @@ class WeatherViewModel(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = System.currentTimeMillis()
+    )
+
+    /**
+     * Télécharge en parallèle la dernière carte de précipitations radar pour l'aperçu de ForecastMainActivity.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val latestRadarPreview: StateFlow<RadarPreviewData?> = combine(
+        isRainRadarAvailable,
+        refreshCounter,
+        fiveMinuteTicker
+    ) { radarAvailable, counter, ticker ->
+        Triple(radarAvailable, counter, ticker)
+    }.distinctUntilChanged().flatMapLatest { (radarAvailable, counter, _) ->
+        if (radarAvailable && BuildConfig.BUILD_TYPE != "foss") {
+            flow<RadarPreviewData?> {
+                try {
+                    val result = radarRepository.fetchLatestRadarFrame(
+                        forceRefreshMetadata = counter > 0
+                    )
+                    if (result != null) {
+                        emit(result)
+                    }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    Log.w("WeatherViewModel", "Failed to load latest radar preview: ${e.message}")
+                }
+            }
+        } else {
+            flowOf(null)
+        }
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        null
     )
 
     /**

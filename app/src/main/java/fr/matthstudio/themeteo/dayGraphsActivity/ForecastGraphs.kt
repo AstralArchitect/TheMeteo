@@ -32,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
@@ -52,6 +53,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import fr.matthstudio.themeteo.AppStateManager
 import fr.matthstudio.themeteo.EnsembleStat
+import fr.matthstudio.themeteo.LocationIdentifier
 import fr.matthstudio.themeteo.ShortTermStepUI
 import fr.matthstudio.themeteo.UserSettings
 import fr.matthstudio.themeteo.WeatherDataState
@@ -63,9 +65,12 @@ import fr.matthstudio.themeteo.forecastMainActivity.LottieWeatherIcon
 import fr.matthstudio.themeteo.forecastMainActivity.SimpleWeatherWord
 import fr.matthstudio.themeteo.forecastMainActivity.getLottieIconPath
 import fr.matthstudio.themeteo.forecastMainActivity.weatherCodeToSimpleWord
+import fr.matthstudio.themeteo.utilClasses.DailySunData
+import fr.matthstudio.themeteo.utilClasses.FullSunCalculator
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
 import fr.matthstudio.themeteo.utilClasses.toPrecipString
 import fr.matthstudio.themeteo.utilClasses.toSmartString
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import kotlin.math.*
@@ -120,6 +125,49 @@ fun GenericGraph(
     )
 }
 
+private fun computeWeightedWindDirection(steps: List<ShortTermStepUI>): Float {
+    if (steps.size == 1) return steps.first().windDirection
+    var sumX = 0.0
+    var sumY = 0.0
+    var totalWeight = 0.0
+    for (step in steps) {
+        val weight = step.windSpeed.toDouble().coerceAtLeast(0.0)
+        val rad = Math.toRadians(step.windDirection.toDouble())
+        sumX += weight * cos(rad)
+        sumY += weight * sin(rad)
+        totalWeight += weight
+    }
+    if (totalWeight <= 0.0) {
+        for (step in steps) {
+            val rad = Math.toRadians(step.windDirection.toDouble())
+            sumX += cos(rad)
+            sumY += sin(rad)
+        }
+    }
+    if (abs(sumX) < 1e-6 && abs(sumY) < 1e-6) {
+        return steps.first().windDirection
+    }
+    val avgDeg = Math.toDegrees(atan2(sumY, sumX)).toFloat()
+    return (avgDeg % 360f + 360f) % 360f
+}
+
+private fun aggregateTwoHourSteps(rawSteps: List<ShortTermStepUI>): List<ShortTermStepUI> {
+    return rawSteps.chunked(2).map { chunk ->
+        val first = chunk.first()
+        if (chunk.size == 1) {
+            first
+        } else {
+            first.copy(
+                windSpeed = chunk.maxOf { it.windSpeed },
+                windGust = chunk.maxOf { it.windGust },
+                windDirection = computeWeightedWindDirection(chunk),
+                precipitation = chunk.sumOf { it.precipitation.toDouble() }.toFloat(),
+                snowfall = chunk.sumOf { it.snowfall.toDouble() }.toFloat()
+            )
+        }
+    }
+}
+
 @Composable
 fun GenericGraphGlobal(
     fullForecast: WeatherDataState,
@@ -137,7 +185,7 @@ fun GenericGraphGlobal(
 ) {
     val rawShortTermData = (fullForecast as? WeatherDataState.SuccessShortTermHourly)?.data
     val shortTermData = if (sparseMode && rawShortTermData != null) {
-        rawShortTermData.filterIndexed { index, _ -> index % 2 == 0 }
+        aggregateTwoHourSteps(rawShortTermData)
     } else {
         rawShortTermData
     }
@@ -172,9 +220,11 @@ fun GenericGraphGlobal(
                 }
                 GraphType.PRECIPITATION_PROB -> shortTermData.map { it.precipitationProbability ?: 0 }
                 GraphType.PRECIPITATION -> {
-                    condForecast = shortTermData.map { it.precipitationCond }
-                    if (isExpertMode) {
-                        q90Forecast = shortTermData.map { it.precipitationQ90 }
+                    if (!sparseMode) {
+                        condForecast = shortTermData.map { it.precipitationCond }
+                        if (isExpertMode) {
+                            q90Forecast = shortTermData.map { it.precipitationQ90 }
+                        }
                     }
                     shortTermData.map { it.precipitation }
                 }
@@ -619,7 +669,7 @@ fun WindVectors(
             if (hourlyData.isNotEmpty()) {
                 val canvasWidthPx = with(density) { contentWidth.toPx() }
                 val xPaddingPx = with(density) { xPaddingDp.toPx() }
-                val xStepPx = (canvasWidthPx - 2 * xPaddingPx) / (originalSize - 1)
+                val xStepPx = (canvasWidthPx - 2 * xPaddingPx) / (originalSize - 1).coerceAtLeast(1)
 
                 hourlyData.forEachIndexed { i, allVarsReading ->
                     val xPosPx = xPaddingPx + (i * (if(sparseMode) 2 else 1) * xStepPx)
@@ -682,6 +732,15 @@ fun WeatherIconGraphGlobal(
         rawHourlyList
     }
     val sunData by AppStateManager.sunData.collectAsState()
+    val selectedLocation by AppStateManager.selectedLocation.collectAsState()
+    val currentGpsPosition by AppStateManager.currentGpsPosition.collectAsState()
+    val fallbackSunCalculator = remember(selectedLocation, currentGpsPosition) {
+        val coords = when (val loc = selectedLocation) {
+            is LocationIdentifier.Saved -> Pair(loc.location.latitude, loc.location.longitude)
+            is LocationIdentifier.CurrentUserLocation -> currentGpsPosition?.let { Pair(it.latitude, it.longitude) }
+        }
+        coords?.let { (lat, lon) -> FullSunCalculator(lat, lon) }
+    }
 
     val density = LocalDensity.current
     val iconsSize: Dp = if (!showPairsOnly) 63.6.dp else 57.82.dp
@@ -697,6 +756,7 @@ fun WeatherIconGraphGlobal(
 
             val canvasWidthPx = with(density) { contentWidth.toPx() }
             val xStepPx = (canvasWidthPx - 2 * xPaddingPx) / (hourlyList.size - 1).coerceAtLeast(1)
+            val fallbackDailySunMap = mutableMapOf<LocalDate, DailySunData>()
 
             for ((i, step) in hourlyList.withIndex()) {
                 val stepTime = step.first
@@ -706,7 +766,11 @@ fun WeatherIconGraphGlobal(
 
                 val weatherWord = weatherCodeToSimpleWord(wmoCode)
 
-                val dailySun = sunData?.dailyData?.find { it.date == stepTime.toLocalDate() }
+                val stepDate = stepTime.toLocalDate()
+                val dailySun = sunData?.dailyData?.find { it.date == stepDate }
+                    ?: fallbackSunCalculator?.let { calc ->
+                        fallbackDailySunMap.getOrPut(stepDate) { calc.getDailySunData(stepDate) }
+                    }
                 val isNightStep = if (dailySun != null) {
                     stepTime.isBefore(dailySun.sunrise) || stepTime.isAfter(dailySun.sunset)
                 } else {

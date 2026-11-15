@@ -80,31 +80,10 @@
             android:exported="false"
             android:label="@string/title_activity_day_graphs"
             android:theme="@style/AppTheme.Compose" />
-        <activity
-            android:name=".satImgs.DocActivity"
-            android:exported="false"
-            android:label="@string/title_activity_full_screen_sat_image"
-            android:theme="@style/AppTheme.Compose" />
-        <activity
-            android:name=".satImgs.MapActivity"
-            android:exported="true"
-            android:label="MapActivity"
-            android:theme="@style/AppTheme" />
         <activity android:name=".rainMapActivity.RainMapActivity"
-            android:exported="true"
-            android:theme="@style/AppTheme.Compose"/>
-        <activity android:name=".testActivity.TestPipelineActivity"
-            android:exported="true"
-            android:theme="@style/AppTheme.Compose"/>
-        <activity android:name=".testActivity.TestMediumTermActivity"
-            android:exported="true"
-            android:theme="@style/AppTheme.Compose"/>
-        <activity android:name=".testActivity.TestIconPreviewActivity"
-            android:exported="true"
-            android:theme="@style/AppTheme.Compose"/>
-        <activity android:name=".utilsActivities.CreditActivity"
-            android:exported="true"
-            android:theme="@style/AppTheme.Compose"/>
+            android:exported="false"
+            android:label="RainMapActivity"
+            android:theme="@style/AppTheme.Compose" />
 
         <receiver android:name=".widget.WeatherWidgetReceiver"
             android:exported="true">

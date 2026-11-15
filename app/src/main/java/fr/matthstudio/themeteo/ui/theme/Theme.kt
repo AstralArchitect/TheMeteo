@@ -469,9 +469,9 @@ fun getWeatherColorScheme(wmo: Int?, isNight: Boolean, darkTheme: Boolean): andr
                 if (darkTheme) sunnyDarkScheme else sunnyLightScheme
             }
         }
-        2, 3, 45, 48 -> if (darkTheme) cloudyDarkScheme else cloudyLightScheme // Partly cloudy, overcast, veiled, fog
+        2, 3, 45 -> if (darkTheme) cloudyDarkScheme else cloudyLightScheme // Partly cloudy, overcast, fog
         51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82 -> if (darkTheme) rainyDarkScheme else rainyLightScheme // Drizzle, Rain, Showers
-        71, 73, 75, 77, 85, 86 -> if (darkTheme) snowyDarkScheme else snowyLightScheme // Snow
+        48, 49, 71, 73, 75, 77, 85, 86 -> if (darkTheme) snowyDarkScheme else snowyLightScheme // Freezing fog, Snow
         95, 96, 99 -> if (darkTheme) stormyDarkScheme else stormyLightScheme // Thunderstorm
         else -> if (darkTheme) darkScheme else lightScheme
     }

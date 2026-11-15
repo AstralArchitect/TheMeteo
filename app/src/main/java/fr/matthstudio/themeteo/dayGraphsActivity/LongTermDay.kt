@@ -68,6 +68,7 @@ import fr.matthstudio.themeteo.forecastMainActivity.SimpleWeatherWord
 import fr.matthstudio.themeteo.forecastMainActivity.getLottieIconPath
 import fr.matthstudio.themeteo.forecastMainActivity.weatherCodeToSimpleWord
 import fr.matthstudio.themeteo.ui.theme.TheMeteoTheme
+import fr.matthstudio.themeteo.utilClasses.FullSunCalculator
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -114,6 +115,7 @@ fun getWeatherWordDescription(word: SimpleWeatherWord): String {
         SimpleWeatherWord.RAINY1, SimpleWeatherWord.RAINY2, SimpleWeatherWord.RAIN_SHOWER, SimpleWeatherWord.RAIN_SHOWER1, SimpleWeatherWord.RAIN_SHOWER2 -> stringResource(R.string.pluie)
         SimpleWeatherWord.DRIZZLY -> stringResource(R.string.drizzle)
         SimpleWeatherWord.MIST -> stringResource(R.string.haze)
+        SimpleWeatherWord.FREEZING_FOG -> stringResource(R.string.freezing_fog)
         SimpleWeatherWord.FOGGY -> stringResource(R.string.brouillard)
         SimpleWeatherWord.CLOUDY -> stringResource(R.string.nuageux)
         SimpleWeatherWord.VEILED -> stringResource(R.string.voil)
@@ -147,6 +149,16 @@ fun LongTermDayPreview(
     val settings by AppStateManager.userSettings.collectAsState()
     val animate = settings?.enableAnimatedIcons == true && !isBatterySaverActive
     val isDark = isSystemInDarkTheme()
+    val selectedLocation by AppStateManager.selectedLocation.collectAsState()
+    val currentGpsPosition by AppStateManager.currentGpsPosition.collectAsState()
+    val userZone = remember { ZoneId.systemDefault() }
+    val sunCalculator = remember(selectedLocation, currentGpsPosition, userZone) {
+        val coords = when (val loc = selectedLocation) {
+            is LocationIdentifier.Saved -> Pair(loc.location.latitude, loc.location.longitude)
+            is LocationIdentifier.CurrentUserLocation -> currentGpsPosition?.let { Pair(it.latitude, it.longitude) }
+        }
+        coords?.let { (lat, lon) -> FullSunCalculator(lat, lon, userZone) }
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -248,7 +260,21 @@ fun LongTermDayPreview(
                     scenario.steps.forEach { step ->
                         val wmoCode = if (step.wmoCode != 0) step.wmoCode else scenario.wmoCode
                         val weatherWord = weatherCodeToSimpleWord(wmoCode) ?: SimpleWeatherWord.SUNNY
-                        val isNight = step.time.hour !in 6..21
+                        val localTime = remember(step.time, userZone) {
+                            try {
+                                step.time.atZone(ZoneId.of("UTC")).withZoneSameInstant(userZone).toLocalDateTime()
+                            } catch (e: Exception) {
+                                step.time
+                            }
+                        }
+                        val isNight = remember(localTime, sunCalculator) {
+                            if (sunCalculator != null) {
+                                val dailySun = sunCalculator.getDailySunData(localTime.toLocalDate())
+                                localTime.isBefore(dailySun.sunrise) || localTime.isAfter(dailySun.sunset)
+                            } else {
+                                localTime.hour !in 6..21
+                            }
+                        }
 
                         Column(
                             modifier = Modifier.weight(1f),
