@@ -735,7 +735,7 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                     }
 
                     item {
-                        RainAlertCard(hourlyForecast)
+                        RainAlertCard(hourlyForecast, rainWithinHour)
                     }
 
                     items(tempOrder, key = { it.name }) { cardType ->

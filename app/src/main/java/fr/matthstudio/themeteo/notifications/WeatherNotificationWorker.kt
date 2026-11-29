@@ -9,20 +9,25 @@ import android.util.Log
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import fr.matthstudio.themeteo.AppStateManager
 import fr.matthstudio.themeteo.LocationIdentifier
 import fr.matthstudio.themeteo.R
 import fr.matthstudio.themeteo.TheMeteo
 import fr.matthstudio.themeteo.data.AlertStateRepository
 import fr.matthstudio.themeteo.data.GpsCoordinates
+import java.time.Duration
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
@@ -41,32 +46,34 @@ class WeatherNotificationWorker(
     private val notificationHelper = NotificationHelper(context)
 
     override suspend fun doWork(): Result {
-        Log.d("WeatherWorker", "Starting background weather check")
+        val isFollowUp = inputData.getBoolean(KEY_IS_FOLLOW_UP, false)
+        Log.d("WeatherWorker", "Starting background weather check (isFollowUp=$isFollowUp)")
 
         val userSettings = app.container.userSettingsRepository
         val enableVigilance = userSettings.enableVigilanceNotifications.first()
         val enableRain = userSettings.enableRainNotifications.first()
+
+        if (!enableRain) {
+            notificationHelper.cancelAllRainNotifications()
+            cancelFollowUpWork(applicationContext)
+        }
 
         if (!enableVigilance && !enableRain) {
             Log.d("WeatherWorker", "All weather notifications disabled; skipping network checks")
             return Result.success()
         }
 
-        val intervalMinutes = getScheduledIntervalMinutes(applicationContext)
-        val is15MinMode = intervalMinutes == 15L
-
         val userLocations = app.container.userLocationsRepository
         val alertState = app.container.alertStateRepository
 
-        // Résout la position GPS une seule fois à la demande si la permission est accordée
-        val currentGpsCoords: GpsCoordinates? = AppStateManager.currentGpsPosition.value
-            ?: if (app.container.locationProvider.checkLocationPermission()) {
-                app.container.locationProvider.getCurrentLocation()?.also {
-                    AppStateManager.updateGpsPosition(it)
-                }
-            } else {
-                null
-            }
+        // Résout la position GPS à la demande si la permission est accordée
+        val currentGpsCoords: GpsCoordinates? = if (app.container.locationProvider.checkLocationPermission()) {
+            app.container.locationProvider.getCurrentLocation()?.also {
+                AppStateManager.updateGpsPosition(it)
+            } ?: AppStateManager.currentGpsPosition.value
+        } else {
+            AppStateManager.currentGpsPosition.value
+        }
 
         // 1. Collect locations
         val savedLocations = userLocations.savedLocations.first()
@@ -79,12 +86,20 @@ class WeatherNotificationWorker(
         savedLocations.forEach { allLocations.add(LocationIdentifier.Saved(it)) }
 
         // 2. Fetch data and analyze
-        // En mode 15mn, SEULEMENT la pluie dans l'heure est téléchargée
-        if (!is15MinMode && enableVigilance) {
-            checkVigilance(allLocations, currentGpsCoords, alertState)
+        // En suivi ciblé pluie (follow-up), on ne télécharge que la pluie.
+        // En exécution périodique, on vérifie aussi la vigilance au moins toutes les ~55 min
+        // même lorsque l'intervalle pluie est passé à 15 min.
+        if (!isFollowUp && enableVigilance) {
+            val nowMs = System.currentTimeMillis()
+            val lastVigilanceCheck = getLastVigilanceCheckTime(applicationContext)
+            val intervalMinutes = getScheduledIntervalMinutes(applicationContext)
+            if (intervalMinutes >= 60L || (nowMs - lastVigilanceCheck >= VIGILANCE_MIN_INTERVAL_MS)) {
+                checkVigilance(allLocations, currentGpsCoords, alertState)
+                setLastVigilanceCheckTime(applicationContext, nowMs)
+            }
         }
         if (enableRain) {
-            checkRain(defaultLocation, currentGpsCoords, alertState, is15MinMode)
+            checkRain(defaultLocation, currentGpsCoords, alertState)
         }
 
         return Result.success()
@@ -155,8 +170,7 @@ class WeatherNotificationWorker(
     private suspend fun checkRain(
         defaultLocation: LocationIdentifier,
         currentGpsCoords: GpsCoordinates?,
-        alertStateRepository: AlertStateRepository,
-        is15MinMode: Boolean
+        alertStateRepository: AlertStateRepository
     ) {
         val targets = mutableListOf<LocationIdentifier>()
         targets.add(defaultLocation)
@@ -166,10 +180,24 @@ class WeatherNotificationWorker(
 
         val lastNotifications = alertStateRepository.lastRainNotifications.first()
         val lastDismissals = alertStateRepository.lastRainDismissals.first()
-        val now = System.currentTimeMillis()
+        val nowMs = System.currentTimeMillis()
+        val zoneId = ZoneId.systemDefault()
+        val nowZdt = ZonedDateTime.now(zoneId)
+        val nowUtc = LocalDateTime.now(ZoneOffset.UTC)
+        val currentHourUtc = nowUtc.withMinute(0).withSecond(0).withNano(0)
 
-        var isRainDetectedInAnyLocation = false
+        var isRainSoonInAnyLocation = false
+        var minFollowUpDelayMs: Long? = null
+        val activeNotifiedLocationKeys = HashSet<String>()
         val seenCoordKeys = HashSet<Pair<Int, Int>>()
+
+        fun considerFollowUp(delayMs: Long) {
+            val clamped = delayMs.coerceAtLeast(MIN_FOLLOW_UP_DELAY_MS)
+            val current = minFollowUpDelayMs
+            if (current == null || clamped < current) {
+                minFollowUpDelayMs = clamped
+            }
+        }
 
         for (location in targets) {
             val coords = resolveCoords(location, currentGpsCoords) ?: continue
@@ -179,84 +207,238 @@ class WeatherNotificationWorker(
             val lastNotifTime = lastNotifications[locationKey] ?: 0L
             val lastDismissTime = lastDismissals[locationKey] ?: 0L
 
-            // Si l'utilisateur a supprimé la notification après l'avoir reçue, délai de 6h
-            // Sinon (notification pas supprimée), mise à jour toutes les 5 minutes
+            // Si l'utilisateur a supprimé la notification après l'avoir reçue, délai de 6h à partir du dismiss.
+            // Sinon, autorise le rafraîchissement à chaque exécution (anti-doublon minimal d'1 min).
             val isDismissedAfterNotif = lastDismissTime > lastNotifTime
-            val requiredCooldown = if (isDismissedAfterNotif) {
-                6 * 60 * 60 * 1000L // 6 heures si supprimée
+            val canSendNotification = if (isDismissedAfterNotif) {
+                nowMs - lastDismissTime >= DISMISS_COOLDOWN_MS
             } else {
-                5 * 60 * 1000L // 5 minutes si conservée (mise à jour)
+                nowMs - lastNotifTime >= UPDATE_MIN_INTERVAL_MS
             }
 
-            val canSendNotification = (now - lastNotifTime >= requiredCooldown)
+            val locationStr = if (location is LocationIdentifier.Saved) {
+                location.location.name
+            } else {
+                applicationContext.getString(R.string.current_location)
+            }
 
-            // 1. Check rain within the hour (Météo-France)
-            val rainWithinHour = weatherService.getRainWithinHour(coords.latitude, coords.longitude)
-            val rainForecast1h = rainWithinHour?.properties?.forecast?.firstOrNull { it.rainIntensity > 1 }
-
-            if (rainForecast1h != null) {
-                isRainDetectedInAnyLocation = true
-                if (canSendNotification) {
-                    val timeStr = try {
-                        val zdt = OffsetDateTime.parse(rainForecast1h.time)
-                        val local = zdt.atZoneSameInstant(ZoneId.systemDefault())
-                        String.format("%02d:%02d", local.hour, local.minute)
+            // 1. Vérification Météo-France "Pluie dans l'heure" (données fraîches sans cache RAM périmé)
+            val rainWithinHour = weatherService.getRainWithinHour(
+                lat = coords.latitude,
+                lon = coords.longitude,
+                forceRefresh = true
+            )
+            val parsedMfSlots: List<Pair<ZonedDateTime, Int>> = rainWithinHour
+                ?.takeIf { it.properties.rainProductAvailable == 1 }
+                ?.properties
+                ?.forecast
+                ?.mapNotNull { slot ->
+                    try {
+                        val localZdt = OffsetDateTime.parse(slot.time).atZoneSameInstant(zoneId)
+                        localZdt to slot.rainIntensity
                     } catch (e: Exception) {
-                        rainForecast1h.time
+                        null
                     }
-                    val locationStr = if (location is LocationIdentifier.Saved) location.location.name else applicationContext.getString(R.string.current_location)
-                    val message = applicationContext.getString(R.string.rain_at_format, "$timeStr ($locationStr)")
-                    notificationHelper.showRainNotification(applicationContext.getString(R.string.rain_alert_title), message, locationKey, location)
-                    alertStateRepository.updateRainNotificationTime(locationKey, now)
                 }
-                continue
+                ?.takeIf { slots ->
+                    slots.isNotEmpty() && !slots.last().first.isBefore(nowZdt.minusMinutes(10))
+                }
+                ?: emptyList()
+
+            val hasValidMfForecast = parsedMfSlots.isNotEmpty()
+
+            if (hasValidMfForecast) {
+                val currentSlot = parsedMfSlots.lastOrNull { (time, _) ->
+                    !time.isAfter(nowZdt) && !time.isBefore(nowZdt.minusMinutes(15))
+                } ?: parsedMfSlots.firstOrNull { (time, _) ->
+                    !time.isBefore(nowZdt.minusMinutes(15)) && !time.isAfter(nowZdt.plusMinutes(5))
+                }
+
+                val isRainingNow = currentSlot != null && currentSlot.second > 1
+
+                if (isRainingNow) {
+                    isRainSoonInAnyLocation = true
+                    activeNotifiedLocationKeys.add(locationKey)
+
+                    val endSlot = parsedMfSlots.firstOrNull { (time, intensity) ->
+                        time.isAfter(nowZdt) && intensity <= 1
+                    }
+                    val msUntilEnd = endSlot?.let {
+                        Duration.between(nowZdt, it.first).toMillis()
+                    }
+                    val timeoutMs = (msUntilEnd ?: ONGOING_RAIN_TIMEOUT_MS)
+                        .coerceIn(10 * 60 * 1000L, 40 * 60 * 1000L)
+
+                    if (canSendNotification) {
+                        val message = "${applicationContext.getString(R.string.rain_ongoing)} ($locationStr)"
+                        notificationHelper.showRainNotification(
+                            title = applicationContext.getString(R.string.rain_alert_title),
+                            message = message,
+                            locationKey = locationKey,
+                            location = location,
+                            timeoutAfterMs = timeoutMs
+                        )
+                        alertStateRepository.updateRainNotificationTime(locationKey, nowMs)
+                    }
+
+                    // Planifie une revérification à la fin prévue (ou 15 min max) pour nettoyer/mettre à jour
+                    val endFollowUpMs = (msUntilEnd ?: (15 * 60 * 1000L)).coerceAtMost(15 * 60 * 1000L)
+                    considerFollowUp(endFollowUpMs)
+                    continue
+                }
+
+                // Pas de pluie en cours : cherche le premier créneau STRICTEMENT futur avec pluie
+                val nextFutureMfRain = parsedMfSlots.firstOrNull { (time, intensity) ->
+                    time.isAfter(nowZdt) && intensity > 1
+                }
+
+                if (nextFutureMfRain != null) {
+                    isRainSoonInAnyLocation = true
+                    activeNotifiedLocationKeys.add(locationKey)
+
+                    val msUntilRain = Duration.between(nowZdt, nextFutureMfRain.first).toMillis()
+                    // Expire automatiquement 5 min après l'heure annoncée si Doze empêche le rafraîchissement
+                    val timeoutMs = (msUntilRain + 5 * 60 * 1000L)
+                        .coerceIn(10 * 60 * 1000L, 45 * 60 * 1000L)
+
+                    if (canSendNotification) {
+                        val timeStr = String.format("%02d:%02d", nextFutureMfRain.first.hour, nextFutureMfRain.first.minute)
+                        val message = applicationContext.getString(R.string.rain_at_format, "$timeStr ($locationStr)")
+                        notificationHelper.showRainNotification(
+                            title = applicationContext.getString(R.string.rain_alert_title),
+                            message = message,
+                            locationKey = locationKey,
+                            location = location,
+                            timeoutAfterMs = timeoutMs
+                        )
+                        alertStateRepository.updateRainNotificationTime(locationKey, nowMs)
+                    }
+
+                    // Revérifie à l'heure prévue (plafonné à 15 min) pour basculer vers "Pluie en cours" ou annuler
+                    considerFollowUp(msUntilRain.coerceAtMost(15 * 60 * 1000L))
+                    continue
+                }
             }
 
-            // 2. Check short term forecast (AROME / IFS) for the next 6 hours via le cache partagé (uniquement si NON en mode 15mn)
-            if (!is15MinMode) {
-                val shortForecast = weatherParser.getCachedOrFetchShortTerm(coords.latitude, coords.longitude)
-                if (shortForecast != null) {
-                    val currentTime = LocalDateTime.now(ZoneOffset.UTC)
-
-                    val nextRainStep = shortForecast.steps.firstOrNull { step ->
-                        step.time.isAfter(currentTime) &&
-                        step.time.isBefore(currentTime.plusHours(6)) &&
-                        step.precipitation > 0.1f
+            // 2. Vérification court terme (AROME / IFS) sur 6h via le cache partagé.
+            // Si Météo-France a déjà confirmé l'absence de pluie dans l'heure, on ne regarde qu'après son horizon.
+            val shortForecast = weatherParser.getCachedOrFetchShortTerm(coords.latitude, coords.longitude)
+            if (shortForecast != null) {
+                if (!hasValidMfForecast) {
+                    val currentStep = shortForecast.steps.find {
+                        it.time.withMinute(0).withSecond(0).withNano(0) == currentHourUtc
                     }
-
-                    if (nextRainStep != null) {
-                        if (nextRainStep.time.isBefore(currentTime.plusHours(1))) {
-                            isRainDetectedInAnyLocation = true
-                        }
+                    if (currentStep != null && currentStep.precipitation > 0.1f) {
+                        isRainSoonInAnyLocation = true
+                        activeNotifiedLocationKeys.add(locationKey)
 
                         if (canSendNotification) {
-                            val localTime = nextRainStep.time.atZone(ZoneOffset.UTC)
-                                .withZoneSameInstant(ZoneId.systemDefault())
-                            val timeStr = String.format("%02d:%02d", localTime.hour, localTime.minute)
-                            val locationStr = if (location is LocationIdentifier.Saved) location.location.name else applicationContext.getString(R.string.current_location)
-                            val message = applicationContext.getString(R.string.rain_at_format, "$timeStr ($locationStr)")
-                            notificationHelper.showRainNotification(applicationContext.getString(R.string.rain_alert_title), message, locationKey, location)
-                            alertStateRepository.updateRainNotificationTime(locationKey, now)
+                            val message = "${applicationContext.getString(R.string.rain_ongoing)} ($locationStr)"
+                            notificationHelper.showRainNotification(
+                                title = applicationContext.getString(R.string.rain_alert_title),
+                                message = message,
+                                locationKey = locationKey,
+                                location = location,
+                                timeoutAfterMs = ONGOING_RAIN_TIMEOUT_MS
+                            )
+                            alertStateRepository.updateRainNotificationTime(locationKey, nowMs)
                         }
+
+                        considerFollowUp(15 * 60 * 1000L)
+                        continue
                     }
                 }
+
+                val minStepUtc = if (hasValidMfForecast) {
+                    parsedMfSlots.last().first.withZoneSameInstant(ZoneOffset.UTC).toLocalDateTime()
+                } else {
+                    nowUtc
+                }
+
+                val nextRainStep = shortForecast.steps.firstOrNull { step ->
+                    step.time.isAfter(minStepUtc) &&
+                        step.time.isBefore(nowUtc.plusHours(6)) &&
+                        step.precipitation > 0.1f
+                }
+
+                if (nextRainStep != null) {
+                    activeNotifiedLocationKeys.add(locationKey)
+
+                    val localTime = nextRainStep.time.atZone(ZoneOffset.UTC)
+                        .withZoneSameInstant(zoneId)
+                    val msUntilRain = Duration.between(nowZdt, localTime).toMillis()
+
+                    // Bascule en mode 15 min dès que la pluie approche à moins de 2h
+                    // pour affiner avec le radar Météo-France avant qu'elle n'arrive.
+                    if (msUntilRain <= 2 * 60 * 60 * 1000L) {
+                        isRainSoonInAnyLocation = true
+                    }
+
+                    // Expire juste après l'heure prévue (ou 65 min max) pour ne jamais rester périmée
+                    val timeoutMs = minOf(msUntilRain + 5 * 60 * 1000L, 65 * 60 * 1000L)
+                        .coerceAtLeast(10 * 60 * 1000L)
+
+                    if (canSendNotification) {
+                        val timeStr = String.format("%02d:%02d", localTime.hour, localTime.minute)
+                        val message = applicationContext.getString(R.string.rain_at_format, "$timeStr ($locationStr)")
+                        notificationHelper.showRainNotification(
+                            title = applicationContext.getString(R.string.rain_alert_title),
+                            message = message,
+                            locationKey = locationKey,
+                            location = location,
+                            timeoutAfterMs = timeoutMs
+                        )
+                        alertStateRepository.updateRainNotificationTime(locationKey, nowMs)
+                    }
+
+                    // Planifie une revérification juste quand la pluie entre dans la fenêtre 1h Météo-France
+                    val followUpMs = if (msUntilRain > 55 * 60 * 1000L) {
+                        msUntilRain - 50 * 60 * 1000L
+                    } else {
+                        msUntilRain.coerceAtMost(15 * 60 * 1000L)
+                    }
+                    considerFollowUp(followUpMs)
+                    continue
+                }
             }
+
+            // Aucune pluie en cours ni prévue dans les 6h pour cette localisation : annule la notification si présente
+            notificationHelper.cancelRainNotification(locationKey)
         }
 
-        // Ajustement dynamique de l'intervalle WorkManager :
-        // Si de la pluie est détectée dans l'heure -> intervalle court de 15 minutes (minimum WorkManager)
-        // Si aucune pluie n'est prévue -> retour à l'intervalle normal de 60 minutes (1 heure)
-        if (isRainDetectedInAnyLocation) {
+        // Supprime toute notification de pluie devenue obsolète (ancienne localisation ou sans tag)
+        notificationHelper.cancelStaleRainNotifications(activeNotifiedLocationKeys)
+
+        // Ajustement dynamique de l'intervalle WorkManager + suivi ciblé :
+        // Si de la pluie est détectée dans les 2h -> intervalle court de 15 min (minimum WorkManager)
+        // Si aucune pluie proche -> retour à l'intervalle normal de 60 min
+        if (isRainSoonInAnyLocation) {
             updateWorkInterval(applicationContext, 15)
         } else {
             updateWorkInterval(applicationContext, 60)
+        }
+
+        val nextFollowUp = minFollowUpDelayMs
+        if (nextFollowUp != null) {
+            scheduleRainFollowUp(applicationContext, nextFollowUp)
+        } else {
+            cancelFollowUpWork(applicationContext)
         }
     }
 
     companion object {
         const val WORK_NAME = "WeatherAlertWork"
+        private const val WORK_NAME_RAIN_FOLLOWUP = "WeatherRainFollowUpWork"
+        private const val KEY_IS_FOLLOW_UP = "is_follow_up"
         private const val PREFS_NAME = "weather_worker_prefs"
         private const val KEY_INTERVAL_MINUTES = "interval_minutes"
+        private const val KEY_LAST_VIGILANCE_CHECK_MS = "last_vigilance_check_ms"
+
+        private const val DISMISS_COOLDOWN_MS = 6 * 60 * 60 * 1000L
+        private const val UPDATE_MIN_INTERVAL_MS = 60 * 1000L
+        private const val ONGOING_RAIN_TIMEOUT_MS = 30 * 60 * 1000L
+        private const val MIN_FOLLOW_UP_DELAY_MS = 5 * 60 * 1000L
+        private const val VIGILANCE_MIN_INTERVAL_MS = 55 * 60 * 1000L
 
         @Volatile
         private var currentScheduledIntervalMinutes: Long = -1L
@@ -270,6 +452,16 @@ class WeatherNotificationWorker(
             return currentScheduledIntervalMinutes
         }
 
+        private fun getLastVigilanceCheckTime(context: Context): Long {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return prefs.getLong(KEY_LAST_VIGILANCE_CHECK_MS, 0L)
+        }
+
+        private fun setLastVigilanceCheckTime(context: Context, timestampMs: Long) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit().putLong(KEY_LAST_VIGILANCE_CHECK_MS, timestampMs).apply()
+        }
+
         fun ensureWorkScheduled(context: Context) {
             val intervalMinutes = getScheduledIntervalMinutes(context)
             enqueuePeriodicWork(context, intervalMinutes, ExistingPeriodicWorkPolicy.KEEP)
@@ -277,8 +469,11 @@ class WeatherNotificationWorker(
 
         fun cancelWork(context: Context) {
             try {
-                WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
+                val wm = WorkManager.getInstance(context)
+                wm.cancelUniqueWork(WORK_NAME)
+                wm.cancelUniqueWork(WORK_NAME_RAIN_FOLLOWUP)
                 currentScheduledIntervalMinutes = -1L
+                NotificationHelper(context).cancelAllRainNotifications()
             } catch (e: Throwable) {
                 Log.e("WeatherWorker", "Failed cancelling WorkManager task: ${e.message}")
             }
@@ -296,6 +491,37 @@ class WeatherNotificationWorker(
             Log.d("WeatherWorker", "Intervalle dynamique WorkManager changé à $intervalMinutes minutes")
         }
 
+        private fun scheduleRainFollowUp(context: Context, delayMs: Long) {
+            try {
+                val constraints = Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .build()
+
+                val followUpRequest = OneTimeWorkRequestBuilder<WeatherNotificationWorker>()
+                    .setInitialDelay(delayMs.coerceAtLeast(MIN_FOLLOW_UP_DELAY_MS), TimeUnit.MILLISECONDS)
+                    .setConstraints(constraints)
+                    .setInputData(workDataOf(KEY_IS_FOLLOW_UP to true))
+                    .build()
+
+                WorkManager.getInstance(context).enqueueUniqueWork(
+                    WORK_NAME_RAIN_FOLLOWUP,
+                    ExistingWorkPolicy.REPLACE,
+                    followUpRequest
+                )
+                Log.d("WeatherWorker", "Suivi pluie planifié dans ${delayMs / 60_000} min")
+            } catch (e: Throwable) {
+                Log.e("WeatherWorker", "Failed scheduling rain follow-up work: ${e.message}")
+            }
+        }
+
+        private fun cancelFollowUpWork(context: Context) {
+            try {
+                WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME_RAIN_FOLLOWUP)
+            } catch (e: Throwable) {
+                Log.e("WeatherWorker", "Failed cancelling follow-up work: ${e.message}")
+            }
+        }
+
         private fun enqueuePeriodicWork(
             context: Context,
             intervalMinutes: Long,
@@ -306,9 +532,17 @@ class WeatherNotificationWorker(
                     .setRequiredNetworkType(NetworkType.CONNECTED)
                     .build()
 
-                val weatherWorkRequest = PeriodicWorkRequestBuilder<WeatherNotificationWorker>(
-                    intervalMinutes, TimeUnit.MINUTES
-                )
+                val weatherWorkRequest = if (intervalMinutes <= 15L) {
+                    PeriodicWorkRequestBuilder<WeatherNotificationWorker>(
+                        15L, TimeUnit.MINUTES,
+                        5L, TimeUnit.MINUTES
+                    )
+                } else {
+                    PeriodicWorkRequestBuilder<WeatherNotificationWorker>(
+                        intervalMinutes, TimeUnit.MINUTES,
+                        15L, TimeUnit.MINUTES
+                    )
+                }
                     .setConstraints(constraints)
                     .build()
 

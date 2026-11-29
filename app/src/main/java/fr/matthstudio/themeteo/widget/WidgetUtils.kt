@@ -24,6 +24,7 @@ import androidx.glance.state.PreferencesGlanceStateDefinition
 import com.airbnb.lottie.LottieCompositionFactory
 import com.airbnb.lottie.LottieDrawable
 import fr.matthstudio.themeteo.LocationIdentifier
+import fr.matthstudio.themeteo.R
 import fr.matthstudio.themeteo.TheMeteo
 import fr.matthstudio.themeteo.forecastMainActivity.SimpleWeatherWord
 import fr.matthstudio.themeteo.forecastMainActivity.getLottieIconPath
@@ -194,6 +195,59 @@ object WidgetUtils {
         return bitmap
     }
 
+    fun getSunIconProvider(sizePx: Int = 40): ImageProvider {
+        val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val s = sizePx.toFloat()
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = s * 0.085f
+            strokeCap = Paint.Cap.ROUND
+        }
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+        }
+        val cx = s * 0.5f
+        val cy = s * 0.5f
+        canvas.drawCircle(cx, cy, s * 0.21f, fillPaint)
+        for (i in 0 until 8) {
+            val angle = Math.toRadians(i * 45.0)
+            val x1 = cx + ((s * 0.31f) * kotlin.math.cos(angle).toFloat())
+            val y1 = cy + ((s * 0.31f) * kotlin.math.sin(angle).toFloat())
+            val x2 = cx + ((s * 0.42f) * kotlin.math.cos(angle).toFloat())
+            val y2 = cy + ((s * 0.42f) * kotlin.math.sin(angle).toFloat())
+            canvas.drawLine(x1, y1, x2, y2, strokePaint)
+        }
+        return ImageProvider(bitmap)
+    }
+
+    fun simpleWeatherWordToLabel(context: Context, word: SimpleWeatherWord?): String {
+        val resId = when (word) {
+            SimpleWeatherWord.SUNNY -> R.string.clear
+            SimpleWeatherWord.MOSTLY_CLEAR, SimpleWeatherWord.PARTLY_CLOUDY -> R.string.sunny_spells
+            SimpleWeatherWord.VEILED -> R.string.voil
+            SimpleWeatherWord.CLOUDY -> R.string.cloudy
+            SimpleWeatherWord.FOGGY -> R.string.foggy
+            SimpleWeatherWord.FREEZING_FOG -> R.string.freezing_fog
+            SimpleWeatherWord.MIST -> R.string.haze
+            SimpleWeatherWord.DRIZZLY -> R.string.drizzle
+            SimpleWeatherWord.RAINY1, SimpleWeatherWord.RAINY2,
+            SimpleWeatherWord.RAIN_SHOWER, SimpleWeatherWord.RAIN_SHOWER1, SimpleWeatherWord.RAIN_SHOWER2 -> R.string.rainy
+            SimpleWeatherWord.SNOWY1 -> R.string.light_snow
+            SimpleWeatherWord.SNOWY2, SimpleWeatherWord.SNOWY3 -> R.string.heavy_snow
+            SimpleWeatherWord.SNOWY_MIX -> R.string.mixed_rain_snow
+            SimpleWeatherWord.HAIL -> R.string.hail
+            SimpleWeatherWord.STORMY -> R.string.stormy
+            SimpleWeatherWord.STORMY_HAIL -> R.string.thunder_with_hail
+            SimpleWeatherWord.EXTREME_STORMY -> R.string.heavy_thunder
+            SimpleWeatherWord.EXTREME_STORMY_HAIL -> R.string.heavy_thunder_with_hail
+            null -> R.string.clear
+        }
+        return context.getString(resId)
+    }
+
     fun serializeLocation(location: LocationIdentifier): String {
         return Json.encodeToString(location)
     }
@@ -210,6 +264,10 @@ object WidgetUtils {
         val manager = GlanceAppWidgetManager(context)
         if (manager.getGlanceIds(DailyWeatherWidget::class.java).contains(glanceId)) {
             DailyWeatherWidget().update(context, glanceId)
+            return
+        }
+        if (manager.getGlanceIds(TodayTomorrowWeatherWidget::class.java).contains(glanceId)) {
+            TodayTomorrowWeatherWidget().update(context, glanceId)
             return
         }
         if (manager.getGlanceIds(WeatherWidget::class.java).contains(glanceId)) {
@@ -239,10 +297,11 @@ class RefreshWidgetAction : ActionCallback {
         val selectedLocation = if (locJson != null) WidgetUtils.deserializeLocation(locJson) ?: savedDefault else savedDefault
 
         val manager = GlanceAppWidgetManager(context)
-        val isDaily = manager.getGlanceIds(DailyWeatherWidget::class.java).contains(glanceId)
+        val isMultiDay = manager.getGlanceIds(DailyWeatherWidget::class.java).contains(glanceId) ||
+            manager.getGlanceIds(TodayTomorrowWeatherWidget::class.java).contains(glanceId)
 
         val cacheManager = WidgetCacheManager(context)
-        cacheManager.refreshIfNeeded(selectedLocation, forceRefresh = true, includeMultiDay = isDaily)
+        cacheManager.refreshIfNeeded(selectedLocation, forceRefresh = true, includeMultiDay = isMultiDay)
 
         WidgetUtils.updateWidgetById(context, glanceId)
         Log.d("RefreshWidgetAction", "Widget refresh complete for glanceId: $glanceId")

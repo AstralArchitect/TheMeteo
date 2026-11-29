@@ -114,8 +114,8 @@ class WeatherWidget : GlanceAppWidget() {
             val cityName = data?.cityName ?: currentCityNameState
             val locationName = when (selectedLocation) {
                 is LocationIdentifier.CurrentUserLocation -> {
-                    if (!cityName.isNullOrBlank()) cityName
-                    else context.getString(R.string.current_location)
+                    if (!cityName.isNullOrBlank()) "$cityName • GPS"
+                    else "${context.getString(R.string.current_location)} - GPS"
                 }
                 is LocationIdentifier.Saved -> selectedLocation.location.name
             }

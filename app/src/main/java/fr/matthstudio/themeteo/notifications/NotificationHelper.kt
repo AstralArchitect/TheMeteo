@@ -26,9 +26,11 @@ class NotificationHelper(private val context: Context) {
     companion object {
         const val CHANNEL_VIGILANCE_YELLOW = "channel_vigilance_yellow"
         const val CHANNEL_VIGILANCE_HIGH = "channel_vigilance_high"
-        const val CHANNEL_RAIN = "channel_rain"
+        private const val LEGACY_CHANNEL_RAIN = "channel_rain"
+        const val CHANNEL_RAIN = "channel_rain_v2"
         const val VIGILANCE_NOTIFICATION_ID = 1001
         const val RAIN_NOTIFICATION_ID = 1002
+        const val DEFAULT_RAIN_TIMEOUT_MS = 30 * 60 * 1000L
     }
 
     init {
@@ -55,12 +57,13 @@ class NotificationHelper(private val context: Context) {
         val rainChannel = NotificationChannel(
             CHANNEL_RAIN,
             context.getString(R.string.rain_channel_name),
-            NotificationManager.IMPORTANCE_LOW
+            NotificationManager.IMPORTANCE_DEFAULT
         ).apply {
             description = context.getString(R.string.rain_channel_description)
         }
 
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        notificationManager.deleteNotificationChannel(LEGACY_CHANNEL_RAIN)
         notificationManager.createNotificationChannel(yellowVigilanceChannel)
         notificationManager.createNotificationChannel(highVigilanceChannel)
         notificationManager.createNotificationChannel(rainChannel)
@@ -108,7 +111,13 @@ class NotificationHelper(private val context: Context) {
         }
     }
 
-    fun showRainNotification(title: String, message: String, locationKey: String? = null, location: LocationIdentifier? = null) {
+    fun showRainNotification(
+        title: String,
+        message: String,
+        locationKey: String? = null,
+        location: LocationIdentifier? = null,
+        timeoutAfterMs: Long = DEFAULT_RAIN_TIMEOUT_MS
+    ) {
         val intent = Intent(context, LauncherActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
             val locExtra = when {
@@ -132,9 +141,10 @@ class NotificationHelper(private val context: Context) {
                 putExtra(NotificationDismissReceiver.EXTRA_LOCATION_KEY, locationKey)
             }
         }
+        val deleteRequestCode = locationKey?.hashCode() ?: RAIN_NOTIFICATION_ID
         val deletePendingIntent = PendingIntent.getBroadcast(
             context,
-            RAIN_NOTIFICATION_ID,
+            deleteRequestCode,
             deleteIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -143,24 +153,50 @@ class NotificationHelper(private val context: Context) {
             .setSmallIcon(IconCompat.createWithBitmap(WidgetUtils.createRainNotificationIconBitmap()))
             .setContentTitle(title)
             .setContentText(message)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setOnlyAlertOnce(true)
-            .setAutoCancel(true)
+            .setAutoCancel(false)
+            .setTimeoutAfter(timeoutAfterMs.coerceAtLeast(60_000L))
             .setContentIntent(pendingIntent)
             .setDeleteIntent(deletePendingIntent)
 
         with(NotificationManagerCompat.from(context)) {
             try {
-                notify(RAIN_NOTIFICATION_ID, builder.build())
+                if (locationKey != null) {
+                    // Supprime une éventuelle ancienne notification sans tag
+                    cancel(RAIN_NOTIFICATION_ID)
+                    notify(locationKey, RAIN_NOTIFICATION_ID, builder.build())
+                } else {
+                    notify(RAIN_NOTIFICATION_ID, builder.build())
+                }
             } catch (e: SecurityException) {
                 // Permission not granted
             }
         }
     }
 
-    fun cancelRainNotification() {
+    fun cancelRainNotification(locationKey: String? = null) {
         with(NotificationManagerCompat.from(context)) {
-            cancel(RAIN_NOTIFICATION_ID)
+            if (locationKey != null) {
+                cancel(locationKey, RAIN_NOTIFICATION_ID)
+            } else {
+                cancel(RAIN_NOTIFICATION_ID)
+            }
         }
+    }
+
+    fun cancelStaleRainNotifications(activeTags: Set<String>) {
+        val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        notificationManager.activeNotifications
+            .filter { it.id == RAIN_NOTIFICATION_ID && (it.tag == null || it.tag !in activeTags) }
+            .forEach { notificationManager.cancel(it.tag, it.id) }
+    }
+
+    fun cancelAllRainNotifications() {
+        val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        notificationManager.activeNotifications
+            .filter { it.id == RAIN_NOTIFICATION_ID }
+            .forEach { notificationManager.cancel(it.tag, it.id) }
+        notificationManager.cancel(RAIN_NOTIFICATION_ID)
     }
 }

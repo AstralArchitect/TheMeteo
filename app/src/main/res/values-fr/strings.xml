@@ -128,6 +128,16 @@
     <string name="sun_moon_details">Détails Soleil &amp; Lune</string>
     <string name="sun_path">Trajectoire du Soleil</string>
     <string name="solar_noon">Midi Solaire</string>
+    <string name="night_duration">Durée de la nuit</string>
+    <string name="zenith">Zénith</string>
+    <string name="golden_hour_morning">Heure Dorée Matin</string>
+    <string name="golden_hour_evening">Heure Dorée Soir</string>
+    <string name="polar_day">Jour Polaire (24h)</string>
+    <string name="polar_night">Nuit Polaire (24h)</string>
+    <string name="elevation_format">ÉLÉV : %1$s°</string>
+    <string name="azimuth_format">AZIMUT : %1$s°</string>
+    <string name="azimuth_short_format">Az : %1$s°</string>
+    <string name="distance_km_format">Distance : %1$s km</string>
     <string name="moon_phase">Phase de la Lune</string>
     <string name="moon_phase_new_moon">Nouvelle Lune</string>
     <string name="moon_phase_waxing_crescent">Premier Croissant</string>
@@ -332,6 +342,7 @@
     <string name="expert_mode_title">Mode Expert</string>
     <string name="expert_mode_desc">Afficher les données avancées telles que les centiles d\'incertitude et les nuages par couches.</string>
     <string name="rain_at_format">Pluie à %s</string>
+    <string name="rain_ongoing">Pluie en cours</string>
 
     <string name="scenarios">Scénarios :</string>
     <string name="neige">Neige</string>
@@ -343,4 +354,11 @@
     <string name="thunder_with_hail">Orage avec Grêle</string>
     <string name="heavy_thunder">Orage Fort</string>
     <string name="heavy_thunder_with_hail">Orage Fort avec Grêle</string>
+
+    <!-- Widget Résumé Aujourd'hui & Demain -->
+    <string name="today_tomorrow_widget_description">Résumé Aujourd\'hui &amp; Demain</string>
+    <string name="today_full">Aujourd\'hui</string>
+    <string name="tomorrow_full">Demain</string>
+    <string name="feels_like_short">Ressenti</string>
+    <string name="period_afternoon_short">Après-m.</string>
 </resources>

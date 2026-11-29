@@ -178,7 +178,8 @@ data class GeocodingResult(
     val longitude: Double = 0.0,
     @SerialName("country_code") val countryCode: String? = null,
     val country: String? = null,
-    @SerialName("admin1") val region: String? = null
+    @SerialName("admin1") val region: String? = null,
+    val timezone: String? = null
 )
 
 sealed class SearchState {
@@ -490,6 +491,26 @@ class WeatherService(
         }
     }
 
+    private val timezoneCache = ConcurrentHashMap<Pair<Double, Double>, String>()
+    private val timezoneMutex = Mutex()
+    private var timezoneDiskCache: CityNameDiskCache? = null
+
+    private fun getOrCreateTimezoneDiskCache(context: Context): CityNameDiskCache {
+        return timezoneDiskCache ?: synchronized(this) {
+            timezoneDiskCache ?: CityNameDiskCache(
+                context.applicationContext,
+                fileName = "timezones_lru.json"
+            ).also {
+                timezoneDiskCache = it
+            }
+        }
+    }
+
+    fun getCachedTimezone(latitude: Double, longitude: Double): String? {
+        val key = Pair(roundCoord2(latitude), roundCoord2(longitude))
+        return timezoneCache[key]
+    }
+
     private val departmentCodeCache = ConcurrentHashMap<Pair<Double, Double>, String>()
 
     private val airQualityCache = ConcurrentHashMap<Pair<Double, Double>, TimedEntry<AirQualityInfo>>()
@@ -692,6 +713,51 @@ class WeatherService(
     }
 
     /**
+     * Résout le fuseau horaire IANA (ex: "Europe/Paris", "Asia/Tokyo") pour des coordonnées données.
+     */
+    suspend fun getTimezoneFromCoords(latitude: Double, longitude: Double, context: Context): String? {
+        val key = Pair(roundCoord2(latitude), roundCoord2(longitude))
+        timezoneCache[key]?.let { return it }
+
+        return timezoneMutex.withLock {
+            timezoneCache[key]?.let { return@withLock it }
+
+            val diskCache = getOrCreateTimezoneDiskCache(context)
+            val diskCached = diskCache.get(latitude, longitude)
+            if (diskCached != null) {
+                val isValid = runCatching { java.time.ZoneId.of(diskCached) }.isSuccess
+                if (isValid) {
+                    timezoneCache[key] = diskCached
+                    return@withLock diskCached
+                }
+            }
+
+            try {
+                val response = client.get("https://api.open-meteo.com/v1/forecast") {
+                    parameter("latitude", latitude)
+                    parameter("longitude", longitude)
+                    parameter("timezone", "auto")
+                    parameter("forecast_days", 1)
+                }
+                if (response.status.value == 200) {
+                    val bodyText = response.bodyAsText()
+                    val jsonObj = jsonParser.parseToJsonElement(bodyText) as? JsonObject
+                    val tz = jsonObj?.get("timezone")?.jsonPrimitive?.contentOrNull
+                    if (!tz.isNullOrBlank() && runCatching { java.time.ZoneId.of(tz) }.isSuccess) {
+                        timezoneCache[key] = tz
+                        diskCache.put(latitude, longitude, tz)
+                        tz
+                    } else null
+                } else null
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                Log.e("WeatherService", "Erreur lors de la récupération du fuseau horaire : ${e.message}")
+                null
+            }
+        }
+    }
+
+    /**
      * Récupère les prévisions de pollen auprès de l'API Google Maps Pollen.
      */
     suspend fun getPollenForecast(latitude: Double, longitude: Double, context: Context): PollenResponse? {
@@ -862,11 +928,17 @@ class WeatherService(
     /**
      * Récupère les prévisions de pluie dans l'heure de Météo-France.
      */
-    suspend fun getRainWithinHour(lat: Double, lon: Double): MeteoFranceRainResponse? {
+    suspend fun getRainWithinHour(
+        lat: Double,
+        lon: Double,
+        forceRefresh: Boolean = false
+    ): MeteoFranceRainResponse? {
         val key = Pair(roundCoord3(lat), roundCoord3(lon))
         val now = System.currentTimeMillis()
-        rainWithinHourCache[key]?.takeIf { now - it.timestampMs < RAIN_WITHIN_HOUR_TTL_MS }?.let {
-            return it.value
+        if (!forceRefresh) {
+            rainWithinHourCache[key]?.takeIf { now - it.timestampMs < RAIN_WITHIN_HOUR_TTL_MS }?.let {
+                return it.value
+            }
         }
 
         val url = "https://webservice.meteofrance.com/v3/rain"

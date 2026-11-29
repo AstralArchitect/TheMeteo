@@ -30,6 +30,7 @@ import fr.matthstudio.themeteo.data.ThemeMode
 import fr.matthstudio.themeteo.data.WindUnit
 import fr.matthstudio.themeteo.notifications.WeatherNotificationWorker
 import fr.matthstudio.themeteo.widget.DailyWeatherWidgetReceiver
+import fr.matthstudio.themeteo.widget.TodayTomorrowWeatherWidgetReceiver
 import fr.matthstudio.themeteo.widget.WeatherWidgetReceiver
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -75,6 +76,7 @@ class TheMeteo : Application(), ImageLoaderFactory, Configuration.Provider {
                     val manager = GlanceAppWidgetManager(this@TheMeteo)
                     manager.setWidgetPreviews(WeatherWidgetReceiver::class)
                     manager.setWidgetPreviews(DailyWeatherWidgetReceiver::class)
+                    manager.setWidgetPreviews(TodayTomorrowWeatherWidgetReceiver::class)
                 } catch (e: Exception) {
                     Log.e("TheMeteo", "Error setting widget previews", e)
                 }
@@ -165,6 +167,9 @@ class TheMeteo : Application(), ImageLoaderFactory, Configuration.Provider {
                     }
                 }
 
+                if (!settings.enableRainNotifications) {
+                    fr.matthstudio.themeteo.notifications.NotificationHelper(this@TheMeteo).cancelAllRainNotifications()
+                }
                 if (settings.enableRainNotifications || settings.enableVigilanceNotifications) {
                     WeatherNotificationWorker.ensureWorkScheduled(this@TheMeteo)
                 } else {

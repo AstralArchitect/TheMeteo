@@ -72,6 +72,7 @@ import fr.matthstudio.themeteo.utilClasses.toPrecipString
 import fr.matthstudio.themeteo.utilClasses.toSmartString
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.math.*
 
@@ -767,7 +768,7 @@ fun WeatherIconGraphGlobal(
                 val weatherWord = weatherCodeToSimpleWord(wmoCode)
 
                 val stepDate = stepTime.toLocalDate()
-                val dailySun = sunData?.dailyData?.find { it.date == stepDate }
+                val dailySun = sunData?.takeIf { it.zoneId == ZoneId.systemDefault() }?.dailyData?.find { it.date == stepDate }
                     ?: fallbackSunCalculator?.let { calc ->
                         fallbackDailySunMap.getOrPut(stepDate) { calc.getDailySunData(stepDate) }
                     }

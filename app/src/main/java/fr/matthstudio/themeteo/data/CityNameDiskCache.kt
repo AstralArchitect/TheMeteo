@@ -30,10 +30,11 @@ data class CityDiskEntry(
  */
 class CityNameDiskCache(
     private val context: Context,
-    private val maxEntries: Int = 100
+    private val maxEntries: Int = 100,
+    private val fileName: String = "city_names_lru.json"
 ) {
     private val mutex = Mutex()
-    private val cacheFile = File(context.cacheDir, "city_names_lru.json")
+    private val cacheFile = File(context.cacheDir, fileName)
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = false }
 
     // Map ordonnée en RAM basée sur l'ordre d'accès (accessOrder = true).
@@ -102,7 +103,7 @@ class CityNameDiskCache(
                     CityDiskEntry(key = k, name = v, lastAccessed = now)
                 }
                 val content = json.encodeToString(entries)
-                val tempFile = File(context.cacheDir, "city_names_lru.json.tmp")
+                val tempFile = File(context.cacheDir, "$fileName.tmp")
                 tempFile.writeText(content)
                 if (tempFile.exists()) {
                     tempFile.renameTo(cacheFile)

@@ -148,6 +148,16 @@
     <string name="sun_moon_details">Sun &amp; Moon Details</string>
     <string name="sun_path">Sun Path</string>
     <string name="solar_noon">Solar Noon</string>
+    <string name="night_duration">Night Duration</string>
+    <string name="zenith">Zenith</string>
+    <string name="golden_hour_morning">Morning Golden Hour</string>
+    <string name="golden_hour_evening">Evening Golden Hour</string>
+    <string name="polar_day">Polar Day (24h)</string>
+    <string name="polar_night">Polar Night (24h)</string>
+    <string name="elevation_format">ELEV: %1$s°</string>
+    <string name="azimuth_format">AZIMUTH: %1$s°</string>
+    <string name="azimuth_short_format">Az: %1$s°</string>
+    <string name="distance_km_format">Distance: %1$s km</string>
     <string name="moon_phase">Moon Phase</string>
     <string name="moon_phase_new_moon">New Moon</string>
     <string name="moon_phase_waxing_crescent">Waxing Crescent</string>
@@ -356,6 +366,7 @@
     <string name="expert_mode_title">Expert Mode</string>
     <string name="expert_mode_desc">Show advanced forecast data such as uncertainty percentiles and cloud layers.</string>
     <string name="rain_at_format">Rain at %s</string>
+    <string name="rain_ongoing">Rain ongoing</string>
     <string name="scenarios">Scenarios :</string>
     <string name="neige">Snow</string>
     <string name="brouillard">Fog</string>
@@ -369,4 +380,11 @@
     <string name="thunder_with_hail">Thunderstorm with Hail</string>
     <string name="heavy_thunder_with_hail">Heavy Thunderstorm with Hail</string>
     <string name="sunny_spells">Sunny Spells</string>
+
+    <!-- Today & Tomorrow Summary Widget -->
+    <string name="today_tomorrow_widget_description">Today Summary &amp; Tomorrow</string>
+    <string name="today_full">Today</string>
+    <string name="tomorrow_full">Tomorrow</string>
+    <string name="feels_like_short">Feels like</string>
+    <string name="period_afternoon_short">Aft.</string>
 </resources>

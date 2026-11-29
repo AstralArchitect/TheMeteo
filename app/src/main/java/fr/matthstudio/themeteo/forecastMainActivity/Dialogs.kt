@@ -12,6 +12,7 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.fadeIn
@@ -21,6 +22,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -491,19 +493,30 @@ fun AirQualityDetailsDialog(viewModel: WeatherViewModel, onDismiss: () -> Unit) 
 fun SunMoonDetailsDialog(viewModel: WeatherViewModel, onDismiss: () -> Unit) {
     // Ticker temps réel (1 seconde) lorsque le dialogue Soleil & Lune est ouvert
     LaunchedEffect(Unit) {
+        viewModel.recalculateSunMoonNow(onlyCurrentPosition = false)
         while (isActive) {
-            viewModel.recalculateSunMoonNow()
             delay(1000L)
+            viewModel.recalculateSunMoonNow(onlyCurrentPosition = true)
         }
     }
 
     // Animation state
     val visibleState = remember { MutableTransitionState(false).apply { targetState = true } }
     val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
+    val sunData by viewModel.sunData.collectAsState()
 
     fun animateAndDismiss() {
         visibleState.targetState = false
-        onDismiss()
+    }
+
+    LaunchedEffect(visibleState.isIdle, visibleState.currentState, visibleState.targetState) {
+        if (visibleState.isIdle && !visibleState.currentState && !visibleState.targetState) {
+            onDismiss()
+        }
+    }
+
+    BackHandler(enabled = visibleState.targetState) {
+        animateAndDismiss()
     }
 
     Box(
@@ -514,7 +527,10 @@ fun SunMoonDetailsDialog(viewModel: WeatherViewModel, onDismiss: () -> Unit) {
                     alpha = 0.6f
                 )
             )
-            .clickable { animateAndDismiss() },
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { animateAndDismiss() },
         contentAlignment = Alignment.Center
     ) {
         AnimatedVisibility(
@@ -527,7 +543,11 @@ fun SunMoonDetailsDialog(viewModel: WeatherViewModel, onDismiss: () -> Unit) {
                     .padding(32.dp)
                     .fillMaxWidth()
                     .height(LocalConfiguration.current.screenHeightDp.dp * 0.8f)
-                    .clickable(enabled = false) { },
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        enabled = false
+                    ) { },
                 shape = RoundedCornerShape(28.dp),
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 6.dp
@@ -538,9 +558,19 @@ fun SunMoonDetailsDialog(viewModel: WeatherViewModel, onDismiss: () -> Unit) {
                 ) {
                     Text(
                         stringResource(R.string.sun_details),
-                        style = MaterialTheme.typography.headlineSmall,
-                        modifier = Modifier.padding(bottom = 16.dp)
+                        style = MaterialTheme.typography.headlineSmall
                     )
+                    sunData?.zoneId?.let { zone ->
+                        val offsetId = remember(zone) {
+                            java.time.ZonedDateTime.now(zone).offset.id.let { if (it == "Z") "UTC" else "UTC$it" }
+                        }
+                        Text(
+                            text = "${zone.id} ($offsetId)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp, bottom = 14.dp)
+                        )
+                    } ?: Spacer(modifier = Modifier.height(16.dp))
 
                     Column(
                         modifier = Modifier

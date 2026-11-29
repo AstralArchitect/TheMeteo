@@ -38,8 +38,10 @@ import fr.matthstudio.themeteo.utilClasses.MoonCalculator
 import fr.matthstudio.themeteo.utilClasses.MoonData
 import fr.matthstudio.themeteo.utilClasses.mapToEnvironmentalUI
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,9 +58,11 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import java.util.Calendar
 import kotlin.math.roundToInt
@@ -631,27 +635,101 @@ class WeatherViewModel(
         _searchQuery.value = ""
     }
 
+    private data class SunMoonCacheKey(
+        val lat: Double,
+        val lon: Double,
+        val zoneId: ZoneId,
+        val date: LocalDate
+    )
+
+    private var lastFullSunMoonKey: SunMoonCacheKey? = null
+    private var fullSunMoonJob: Job? = null
+
     /**
-     * Recalcule instantanément les positions astronomiques (Soleil & Lune) à la seconde près
-     * pour la localisation actuellement sélectionnée par l'utilisateur.
+     * Recalcule les positions astronomiques (Soleil & Lune) dans le fuseau horaire du lieu.
+     * Lorsque [onlyCurrentPosition] est vrai et que le lieu, le fuseau et la date n'ont pas changé,
+     * seules les positions instantanées sont recalculées (évite les 1440 itérations lunaires à chaque seconde).
      */
-    fun recalculateSunMoonNow() {
+    fun recalculateSunMoonNow(onlyCurrentPosition: Boolean = false) {
         val location = AppStateManager.selectedLocation.value
         val coords = when (location) {
             is LocationIdentifier.Saved -> GpsCoordinates(location.location.latitude, location.location.longitude)
             is LocationIdentifier.CurrentUserLocation -> AppStateManager.currentGpsPosition.value
         } ?: return
 
-        val sunCalc = FullSunCalculator(coords.latitude, coords.longitude)
-        val sunData = sunCalc.getCompleteSunData()
-        AppStateManager.updateSunData(sunData)
-        AppStateManager.updateIsNight(sunData.currentPosition.elevation <= 0.0)
+        val lat = (coords.latitude * 1000.0).roundToInt() / 1000.0
+        val lon = (coords.longitude * 1000.0).roundToInt() / 1000.0
 
-        val moonCalc = MoonCalculator(coords.latitude, coords.longitude)
-        val currentPos = moonCalc.getMoonPosition(LocalDateTime.now())
-        val dailyEvents = moonCalc.getDailyEvents(LocalDate.now())
-        val moonData = MoonData(dailyEvents = dailyEvents, currentPosition = currentPos)
-        AppStateManager.updateMoonData(moonData)
+        val savedTz = (location as? LocationIdentifier.Saved)?.location?.timezone
+        val cachedTz = weatherService.getCachedTimezone(lat, lon)
+        val immediateZoneStr = savedTz ?: cachedTz
+        val immediateZone = immediateZoneStr?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+            ?: ZoneId.systemDefault()
+
+        val todayInZone = LocalDate.now(immediateZone)
+        val cacheKey = SunMoonCacheKey(lat, lon, immediateZone, todayInZone)
+        val existingSun = AppStateManager.sunData.value
+        val existingMoon = AppStateManager.moonData.value
+
+        if (onlyCurrentPosition &&
+            lastFullSunMoonKey == cacheKey &&
+            existingSun != null &&
+            existingMoon != null &&
+            existingSun.zoneId == immediateZone &&
+            existingMoon.zoneId == immediateZone &&
+            immediateZoneStr != null
+        ) {
+            val nowInZone = LocalDateTime.now(immediateZone)
+            val sunPos = FullSunCalculator(lat, lon, immediateZone).getCurrentPosition(nowInZone)
+            val moonPos = MoonCalculator(lat, lon, immediateZone).getMoonPosition(nowInZone)
+            AppStateManager.updateSunData(existingSun.copy(currentPosition = sunPos))
+            AppStateManager.updateIsNight(sunPos.elevation <= 0.0)
+            AppStateManager.updateMoonData(existingMoon.copy(currentPosition = moonPos))
+            return
+        }
+
+        if (fullSunMoonJob?.isActive == true && onlyCurrentPosition) {
+            return
+        }
+
+        fullSunMoonJob?.cancel()
+        fullSunMoonJob = viewModelScope.launch {
+            val resolvedTzStr = immediateZoneStr ?: weatherService.getTimezoneFromCoords(lat, lon, appContext)
+            val targetZone = resolvedTzStr?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: immediateZone
+
+            if (resolvedTzStr != null && location is LocationIdentifier.Saved && location.location.timezone != resolvedTzStr) {
+                userLocationsRepository.updateLocationTimezone(
+                    location.location.latitude,
+                    location.location.longitude,
+                    resolvedTzStr
+                )
+                AppStateManager.updateSelectedLocation(
+                    LocationIdentifier.Saved(location.location.copy(timezone = resolvedTzStr))
+                )
+            }
+
+            val targetDate = LocalDate.now(targetZone)
+            val (sunData, moonData) = withContext(Dispatchers.Default) {
+                val sunCalc = FullSunCalculator(lat, lon, targetZone)
+                val sData = sunCalc.getCompleteSunData(targetDate)
+
+                val moonCalc = MoonCalculator(lat, lon, targetZone)
+                val currentPos = moonCalc.getMoonPosition(LocalDateTime.now(targetZone))
+                val dailyEvents = moonCalc.getDailyEvents(targetDate)
+                val mData = MoonData(
+                    dailyEvents = dailyEvents,
+                    currentPosition = currentPos,
+                    zoneId = targetZone,
+                    isNorthernHemisphere = lat >= 0.0
+                )
+                Pair(sData, mData)
+            }
+
+            lastFullSunMoonKey = SunMoonCacheKey(lat, lon, targetZone, targetDate)
+            AppStateManager.updateSunData(sunData)
+            AppStateManager.updateIsNight(sunData.currentPosition.elevation <= 0.0)
+            AppStateManager.updateMoonData(moonData)
+        }
     }
 
     /**

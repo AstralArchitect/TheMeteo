@@ -544,41 +544,52 @@ fun Sun(viewModel: WeatherViewModel, onShowSunMoonDetails: () -> Unit) {
         // variable to determine if the sun card can be shown
         var isSunOk = true
         // --- Logic for calculating next two sun events ---
-        val now = LocalDateTime.now()
+        val now = LocalDateTime.now(sunData!!.zoneId)
 
         val allEvents = mutableListOf<NextSunEvent>()
 
         // Today's events (Data index 1 for FullSunCalculator)
         val todayReading = data.getOrNull(1) ?: return
-        allEvents.add(
-            NextSunEvent(
-                stringResource(R.string.sunrise),
-                todayReading.sunrise,
-                stringResource(R.string.today)
-            )
-        )
-        allEvents.add(
-            NextSunEvent(
-                stringResource(R.string.sunset),
-                todayReading.sunset,
-                stringResource(R.string.today)
-            )
-        )
+        val todaySunrise = todayReading.sunrise
+        val todaySunset = if (todayReading.sunset.isBefore(todaySunrise)) {
+            todayReading.sunset.plusHours(24)
+        } else {
+            todayReading.sunset
+        }
 
-        // Tomorrow's events (Data index 2)
-        val tomorrowReading = data.getOrNull(2)
-        tomorrowReading?.let {
+        if (!todayReading.isPolarDay && !todayReading.isPolarNight) {
             allEvents.add(
                 NextSunEvent(
                     stringResource(R.string.sunrise),
-                    it.sunrise,
+                    todaySunrise,
+                    stringResource(R.string.today)
+                )
+            )
+            allEvents.add(
+                NextSunEvent(
+                    stringResource(R.string.sunset),
+                    todaySunset,
+                    if (todaySunset.toLocalDate() == todayReading.date) stringResource(R.string.today) else stringResource(R.string.tomorrow)
+                )
+            )
+        }
+
+        // Tomorrow's events (Data index 2)
+        val tomorrowReading = data.getOrNull(2)
+        tomorrowReading?.takeIf { !it.isPolarDay && !it.isPolarNight }?.let {
+            val tmrwSunrise = it.sunrise
+            val tmrwSunset = if (it.sunset.isBefore(tmrwSunrise)) it.sunset.plusHours(24) else it.sunset
+            allEvents.add(
+                NextSunEvent(
+                    stringResource(R.string.sunrise),
+                    tmrwSunrise,
                     stringResource(R.string.tomorrow)
                 )
             )
             allEvents.add(
                 NextSunEvent(
                     stringResource(R.string.sunset),
-                    it.sunset,
+                    tmrwSunset,
                     stringResource(R.string.tomorrow)
                 )
             )
@@ -591,28 +602,38 @@ fun Sun(viewModel: WeatherViewModel, onShowSunMoonDetails: () -> Unit) {
             .take(2)
 
         var text: String = ""
-        if (futureEvents.isEmpty())
+        if (todayReading.isPolarDay) {
+            text = stringResource(R.string.polar_day)
             isSunOk = false
-        if (futureEvents.size < 2)
+        } else if (todayReading.isPolarNight) {
+            text = stringResource(R.string.polar_night)
             isSunOk = false
+        } else if (futureEvents.size < 2) {
+            isSunOk = false
+        }
 
         if (isSunOk) {
             when (futureEvents[0].type) {
                 stringResource(R.string.sunrise) -> {
-                    if (tomorrowReading != null) {
-                        val duration = Duration.between(
-                            todayReading.sunset,
-                            tomorrowReading.sunrise
-                        )
-                        text =
-                            "${stringResource(R.string.night)} : ${duration.toHours()}h ${duration.toMinutes() % 60}min"
+                    val yesterdayReading = data.getOrNull(0)
+                    val prevSunset = if (now.isBefore(todaySunrise) && yesterdayReading != null) {
+                        if (yesterdayReading.sunset.isBefore(yesterdayReading.sunrise)) {
+                            yesterdayReading.sunset.plusHours(24)
+                        } else {
+                            yesterdayReading.sunset
+                        }
+                    } else {
+                        todaySunset
                     }
+                    val duration = Duration.between(prevSunset, futureEvents[0].dateTime)
+                    text =
+                        "${stringResource(R.string.night)} : ${duration.toHours()}h ${duration.toMinutes() % 60}min"
                 }
 
                 stringResource(R.string.sunset) -> {
                     val duration = Duration.between(
-                        todayReading.sunrise,
-                        todayReading.sunset
+                        todaySunrise,
+                        todaySunset
                     )
                     text =
                         "${stringResource(R.string.day)} : ${duration.toHours()}h ${duration.toMinutes() % 60}min"
@@ -1641,20 +1662,52 @@ fun AdditionalInfos(viewModel: WeatherViewModel, context: Context) {
 
 
 @Composable
-fun RainAlertCard(hourlyForecast: WeatherDataState) {
-    if (hourlyForecast !is WeatherDataState.SuccessShortTermHourly) return
-
+fun RainAlertCard(
+    hourlyForecast: WeatherDataState,
+    rainWithinHour: WeatherDataState = WeatherDataState.Loading
+) {
+    val appContext = LocalContext.current.applicationContext as TheMeteo
     val now = LocalDateTime.now()
-    val next12Hours = hourlyForecast.data.filter { 
-        it.time.isAfter(now) && it.time.isBefore(now.plusHours(12)) 
+    val currentHour = now.withMinute(0).withSecond(0).withNano(0)
+
+    val mfForecast = (rainWithinHour as? WeatherDataState.SuccessRainWithinHour)
+        ?.data?.properties?.forecast
+        ?.takeIf { list -> list.isNotEmpty() && (list.maxOfOrNull { it.rainIntensity } ?: 1) > 1 }
+
+    val mfParsed = mfForecast?.mapNotNull { interval ->
+        interval.time.toEventLocalDateTime(appContext)?.let { time -> time to interval.rainIntensity }
     }
 
-    val firstRain = next12Hours.firstOrNull { it.precipitation > 0.1f }
+    val isRainingFromMf: Boolean? = mfParsed?.takeIf { it.isNotEmpty() }?.let { slots ->
+        val currentSlot = slots.lastOrNull { (time, _) ->
+            !time.isAfter(now) && !time.isBefore(now.minusMinutes(15))
+        } ?: slots.firstOrNull { (time, _) ->
+            !time.isBefore(now.minusMinutes(15)) && !time.isAfter(now.plusMinutes(5))
+        }
+        currentSlot?.let { it.second > 1 }
+    }
 
-    if (firstRain != null) {
-        val formatter = DateTimeFormatter.ofPattern("HH:mm")
-        val rainTime = firstRain.time.format(formatter)
+    val hourlySteps = (hourlyForecast as? WeatherDataState.SuccessShortTermHourly)?.data
+    val currentHourlyStep = hourlySteps?.find {
+        it.time.withMinute(0).withSecond(0).withNano(0) == currentHour
+    }
 
+    val isRainingNow = isRainingFromMf ?: ((currentHourlyStep?.precipitation ?: 0f) > 0.1f)
+
+    val nextRainTime: LocalDateTime? = if (isRainingNow) {
+        null
+    } else {
+        val nextMfRain = mfParsed?.firstOrNull { (time, intensity) ->
+            time.isAfter(now) && intensity > 1
+        }?.first
+
+        nextMfRain ?: hourlySteps
+            ?.filter { it.time.isAfter(now) && it.time.isBefore(now.plusHours(12)) }
+            ?.firstOrNull { it.precipitation > 0.1f }
+            ?.time
+    }
+
+    if (isRainingNow || nextRainTime != null) {
         BentoCard(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1682,17 +1735,28 @@ fun RainAlertCard(hourlyForecast: WeatherDataState) {
                 }
                 Spacer(modifier = Modifier.width(16.dp))
                 Column {
-                    Text(
-                        text = stringResource(R.string.rain_expected),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer
-                    )
-                    Text(
-                        text = stringResource(R.string.rain_at_format, rainTime),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
-                    )
+                    if (isRainingNow) {
+                        Text(
+                            text = stringResource(R.string.rain_ongoing),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    } else if (nextRainTime != null) {
+                        val formatter = DateTimeFormatter.ofPattern("HH:mm")
+                        val rainTime = nextRainTime.format(formatter)
+                        Text(
+                            text = stringResource(R.string.rain_expected),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Text(
+                            text = stringResource(R.string.rain_at_format, rainTime),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                        )
+                    }
                 }
             }
         }

@@ -21,6 +21,7 @@ import fr.matthstudio.themeteo.utilClasses.MoonData
 import fr.matthstudio.themeteo.utilClasses.PollenResponse
 import fr.matthstudio.themeteo.utilClasses.VigilanceInfos
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -32,6 +33,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Duration
 import java.time.LocalDate
@@ -92,20 +94,70 @@ class WeatherParser(
         return Duration.between(now, nextHour).toMillis().coerceAtLeast(1000L) + 50L
     }
 
+    private suspend fun resolveLocationZoneId(lat: Double, lon: Double): ZoneId {
+        val selected = AppStateManager.selectedLocation.value
+        if (selected is LocationIdentifier.Saved) {
+            val saved = selected.location
+            val matchesSelected = kotlin.math.abs(roundTo3Decimals(saved.latitude) - lat) < 0.002 &&
+                kotlin.math.abs(roundTo3Decimals(saved.longitude) - lon) < 0.002
+            if (matchesSelected) {
+                saved.timezone?.let { tz ->
+                    runCatching { ZoneId.of(tz) }.getOrNull()?.let { return it }
+                }
+            }
+        }
+
+        val resolvedTz = weatherService.getTimezoneFromCoords(lat, lon, appContext)
+        if (resolvedTz != null) {
+            val parsedZone = runCatching { ZoneId.of(resolvedTz) }.getOrNull()
+            if (parsedZone != null) {
+                if (selected is LocationIdentifier.Saved) {
+                    val saved = selected.location
+                    val matchesSelected = kotlin.math.abs(roundTo3Decimals(saved.latitude) - lat) < 0.002 &&
+                        kotlin.math.abs(roundTo3Decimals(saved.longitude) - lon) < 0.002
+                    if (matchesSelected && saved.timezone != resolvedTz) {
+                        (appContext as? TheMeteo)?.container?.userLocationsRepository?.updateLocationTimezone(
+                            saved.latitude,
+                            saved.longitude,
+                            resolvedTz
+                        )
+                        AppStateManager.updateSelectedLocation(
+                            LocationIdentifier.Saved(saved.copy(timezone = resolvedTz))
+                        )
+                    }
+                }
+                return parsedZone
+            }
+        }
+
+        return ZoneId.systemDefault()
+    }
+
     suspend fun updateCurrentWmoAndNight(latitude: Double, longitude: Double) {
         val lat = roundTo3Decimals(latitude)
         val lon = roundTo3Decimals(longitude)
         lastResolvedCoords = Pair(lat, lon)
 
-        val sunCalc = FullSunCalculator(lat, lon)
-        val sunData = sunCalc.getCompleteSunData()
+        val locationZone = resolveLocationZoneId(lat, lon)
+
+        val (sunData, moonData) = withContext(Dispatchers.Default) {
+            val sunCalc = FullSunCalculator(lat, lon, locationZone)
+            val sData = sunCalc.getCompleteSunData(LocalDate.now(locationZone))
+
+            val moonCalc = MoonCalculator(lat, lon, locationZone)
+            val currentPos = moonCalc.getMoonPosition(LocalDateTime.now(locationZone))
+            val dailyEvents = moonCalc.getDailyEvents(LocalDate.now(locationZone))
+            val mData = MoonData(
+                dailyEvents = dailyEvents,
+                currentPosition = currentPos,
+                zoneId = locationZone,
+                isNorthernHemisphere = lat >= 0.0
+            )
+            Pair(sData, mData)
+        }
+
         AppStateManager.updateSunData(sunData)
         AppStateManager.updateIsNight(sunData.currentPosition.elevation <= 0.0)
-
-        val moonCalc = MoonCalculator(lat, lon)
-        val currentPos = moonCalc.getMoonPosition(LocalDateTime.now())
-        val dailyEvents = moonCalc.getDailyEvents(LocalDate.now())
-        val moonData = MoonData(dailyEvents = dailyEvents, currentPosition = currentPos)
         AppStateManager.updateMoonData(moonData)
 
         val pointIndex = weatherService.getPointIndex(lon, lat)

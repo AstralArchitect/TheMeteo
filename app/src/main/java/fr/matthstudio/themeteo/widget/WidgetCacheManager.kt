@@ -70,11 +70,23 @@ class WidgetCacheManager(private val context: Context) {
         includeMultiDay: Boolean = true
     ): WidgetWeatherData? {
         val current = getWidgetData(location).first()
-        val now = LocalDateTime.now().toEpochSecond(ZoneOffset.UTC)
+        val nowDateTime = LocalDateTime.now()
+        val now = nowDateTime.toEpochSecond(ZoneOffset.UTC)
+        val today = nowDateTime.toLocalDate()
+        val tomorrow = today.plusDays(1)
         val hasNeededDaily = !includeMultiDay || (current?.daily != null && current.daily.size > 1)
+        val hasTomorrowHourly = !includeMultiDay ||
+            (current?.hourly?.any { it.time.toLocalDate() == tomorrow } == true)
+        val cacheAgeSeconds = if (current != null) now - current.lastUpdatedEpochSeconds else Long.MAX_VALUE
 
-        // Ne rafraîchir que si nécessaire (1 heure = 3600 secondes)
-        if (!forceRefresh && current != null && hasNeededDaily && current.locationIdentifier == location && (now - current.lastUpdatedEpochSeconds) < CACHE_EXPIRATION_MINUTES * 60) {
+        // Ne rafraîchir que si nécessaire (1 heure = 3600 secondes, ou données de demain manquantes après 2 min)
+        if (!forceRefresh &&
+            current != null &&
+            hasNeededDaily &&
+            (hasTomorrowHourly || cacheAgeSeconds < 120) &&
+            current.locationIdentifier == location &&
+            cacheAgeSeconds < CACHE_EXPIRATION_MINUTES * 60
+        ) {
             return current
         }
 
@@ -104,19 +116,65 @@ class WidgetCacheManager(private val context: Context) {
             }
 
             val weatherParser = app.container.weatherParser
-            val startTime = LocalDateTime.now().withMinute(0).withSecond(0).withNano(0)
+            val dayStart = today.atStartOfDay()
 
             var hourly: List<ShortTermStepUI>? = null
-            if (!includeMultiDay || current?.hourly == null || forceRefresh || (now - (current.lastUpdatedEpochSeconds)) >= CACHE_EXPIRATION_MINUTES * 60) {
-                weatherParser.getShortTerm(startTime, 24, coords.latitude, coords.longitude).collect { state ->
+            if (!includeMultiDay ||
+                current?.hourly == null ||
+                !hasTomorrowHourly ||
+                forceRefresh ||
+                cacheAgeSeconds >= CACHE_EXPIRATION_MINUTES * 60
+            ) {
+                weatherParser.getShortTerm(dayStart, 48, coords.latitude, coords.longitude).collect { state ->
                     if (state is WeatherDataState.SuccessShortTermHourly) hourly = state.data
                 }
             }
 
             var daily: List<DailyForecastUI>? = null
             val daysToFetch = if (includeMultiDay) 7L else 0L
-            weatherParser.getDaily(startTime.toLocalDate(), daysToFetch, coords.latitude, coords.longitude).collect { state ->
+            weatherParser.getDaily(today, daysToFetch, coords.latitude, coords.longitude).collect { state ->
                 if (state is WeatherDataState.SuccessDaily) daily = state.data
+            }
+
+            // Compléter les créneaux horaires manquants (nuit/matinée passée ou journée de demain) via le moyen terme déjà en cache
+            if (includeMultiDay) {
+                val baseHourly = hourly ?: current?.hourly.orEmpty()
+                val todayHasNight = baseHourly.any { it.time.toLocalDate() == today && it.time.hour in 0..5 }
+                val todayHasMorning = baseHourly.any { it.time.toLocalDate() == today && it.time.hour in 6..11 }
+                val tomorrowHasEvening = baseHourly.any { it.time.toLocalDate() == tomorrow && it.time.hour >= 18 }
+                if (!todayHasNight || !todayHasMorning || !tomorrowHasEvening) {
+                    var mediumSteps: List<fr.matthstudio.themeteo.data.MediumTermStepUI>? = null
+                    weatherParser.getMediumTerm(dayStart, dayStart.plusHours(48), coords.latitude, coords.longitude).collect { state ->
+                        if (state is WeatherDataState.SuccessMediumTermHourly) mediumSteps = state.data
+                    }
+                    if (!mediumSteps.isNullOrEmpty()) {
+                        val existingTimes = baseHourly.map { it.time }.toHashSet()
+                        val supplemental = mediumSteps
+                            .filter { it.time !in existingTimes }
+                            .map { m ->
+                                ShortTermStepUI(
+                                    time = m.time,
+                                    wmoCode = m.wmoCode,
+                                    temperature = m.tempP50,
+                                    apparentTemperature = m.apparentTempP50,
+                                    pressure = m.pressureP50,
+                                    windSpeed = m.windSpeedP50,
+                                    windDirection = m.windDirection,
+                                    windGust = m.windGustP50,
+                                    precipitation = m.totalPrecipitation,
+                                    snowfall = m.snowPrecipitation,
+                                    precipitationProbability = m.precipitationProbability,
+                                    thunderstormProbability = m.instabilityProbability,
+                                    humidity = m.humidityP50,
+                                    cloudCoverLow = m.cloudCoverTotal,
+                                    cloudCoverMid = m.cloudCoverTotal,
+                                    cloudCoverHigh = m.cloudCoverTotal,
+                                    cloudCoverTotal = m.cloudCoverTotal
+                                )
+                            }
+                        hourly = (baseHourly + supplemental).sortedBy { it.time }
+                    }
+                }
             }
 
             if (hourly != null || daily != null) {
