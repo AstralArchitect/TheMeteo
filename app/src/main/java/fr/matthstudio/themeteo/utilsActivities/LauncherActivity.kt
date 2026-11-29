@@ -172,8 +172,8 @@ class LauncherActivity : ComponentActivity() {
                         )
                     }
                     OnboardingStep.PRIVACY_POLICY -> {
-                        GcuDialog(
-                            onAccept = {
+                        PrivacyPolicyDialog(
+                            onContinue = {
                                 lifecycleScope.launch {
                                     val resolved = AppStateManager.resolvedPolicyInfo.value
                                     if (resolved != null) {
@@ -181,9 +181,6 @@ class LauncherActivity : ComponentActivity() {
                                     }
                                     checkFirebaseConsent(userSettingsRepo)
                                 }
-                            },
-                            onDecline = {
-                                finish()
                             }
                         )
                     }

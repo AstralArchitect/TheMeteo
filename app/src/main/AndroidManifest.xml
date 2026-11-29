@@ -67,6 +67,11 @@
             android:label="@string/title_activity_settings_activity.kt"
             android:theme="@style/AppTheme.Compose" />
         <activity
+            android:name=".utilsActivities.CreditActivity"
+            android:exported="false"
+            android:label="@string/credits_sources_legal_mentions"
+            android:theme="@style/AppTheme.Compose" />
+        <activity
             android:name=".utilsActivities.WidgetSettingsActivity"
             android:exported="true"
             android:label="@string/widget_settings"
