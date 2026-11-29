@@ -1,6 +1,8 @@
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.Date
+import com.google.protobuf.gradle.*
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
     alias(libs.plugins.android.application)
@@ -9,6 +11,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization") version "2.4.10"
     id("kotlin-parcelize")
     id("com.google.android.libraries.mapsplatform.secrets-gradle-plugin")
+    id("com.google.protobuf") version "0.9.4"
     alias(libs.plugins.google.services)
     alias(libs.plugins.firebase.crashlytics)
 }
@@ -28,24 +31,25 @@ android {
         applicationId = "fr.matthstudio.themeteo"
         minSdk = 26
         targetSdk = 37
-        versionCode = 773
-        versionName = "2.6.1"
+        versionCode = 819
+        versionName = "3.0.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+        }
+    }
+
     buildTypes {
-        // Configuration pour le build de débogage
         debug {
-            // Le suffixe sera ajouté au nom du package de l'application.
             applicationIdSuffix = ".debug"
-            // Le suffixe sera ajouté au nom de la version.
             versionNameSuffix = "-${getBuildDate()}"
-            isDebuggable = true // Cette ligne est implicite pour le debug, mais la laisser est clair
             buildConfigField("Boolean", "FIREBASE_ENABLED", "false")
         }
 
-        // Configuration pour le build de production
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -101,13 +105,38 @@ android {
 
     sourceSets {
         getByName("foss") {
-            java.srcDirs("src/releaseNoFirebase/java")
+            java.directories.add("src/releaseNoFirebase/java")
         }
+    }
+
+    applicationVariants.all {
+        val protoJavaDir = layout.buildDirectory.dir("generated/source/proto/$name/java")
+        val protoKotlinDir = layout.buildDirectory.dir("generated/source/proto/$name/kotlin")
+        addJavaSourceFoldersToModel(protoJavaDir.get().asFile)
+        addJavaSourceFoldersToModel(protoKotlinDir.get().asFile)
     }
 }
 
 kotlin {
     jvmToolchain(17)
+}
+
+protobuf {
+    protoc {
+        artifact = "com.google.protobuf:protoc:4.28.2"
+    }
+    generateProtoTasks {
+        all().forEach {
+            it.builtins {
+                id("java") {
+                    option("lite")
+                }
+                id("kotlin") {
+                    option("lite")
+                }
+            }
+        }
+    }
 }
 
 secrets {
@@ -119,6 +148,8 @@ dependencies {
     // Localisation GPS
     // Google Play Services Location API
     implementation(libs.play.services.location)
+    implementation(libs.playAppUpdate)
+    implementation(libs.playAppUpdateKtx)
     // Pour la gestion des permissions avec Compose
     implementation(libs.accompanist.permissions)
 
@@ -179,6 +210,7 @@ dependencies {
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.room.external.antlr)
     implementation(libs.androidx.ui.graphics)
+    testImplementation("junit:junit:4.13.2")
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
 
@@ -193,12 +225,20 @@ dependencies {
 
 // Disable Google Services and Crashlytics tasks for debug builds
 // and releaseNoFirebase / foss builds
-afterEvaluate {
-    tasks.matching {
-        val taskName = it.name.lowercase()
-        (taskName.contains("googleservices") || taskName.contains("crashlytics")) && 
-        (taskName.contains("debug") || taskName.contains("releasenofirebase") || taskName.contains("foss"))
-    }.configureEach {
+tasks.configureEach {
+    val taskName = name.lowercase()
+    if ((taskName.contains("googleservices") || taskName.contains("crashlytics")) && 
+        (taskName.contains("debug") || taskName.contains("releasenofirebase") || taskName.contains("foss"))) {
         enabled = false
+    }
+}
+
+// Ensure Kotlin compilation tasks depend on their corresponding Protobuf generation tasks
+tasks.withType<KotlinCompile>().configureEach {
+    val compileTaskName = name
+    if (compileTaskName.startsWith("compile") && compileTaskName.endsWith("Kotlin")) {
+        val variantName = compileTaskName.removePrefix("compile").removeSuffix("Kotlin")
+        val protoTaskName = "generate${variantName}Proto"
+        dependsOn(tasks.withType<GenerateProtoTask>().matching { it.name == protoTaskName })
     }
 }

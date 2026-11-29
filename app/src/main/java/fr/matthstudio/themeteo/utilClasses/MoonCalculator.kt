@@ -46,7 +46,9 @@ data class DailyMoonEvents(
 
 data class MoonData(
     val dailyEvents: DailyMoonEvents,
-    val currentPosition: MoonPosition
+    val currentPosition: MoonPosition,
+    val zoneId: ZoneId = ZoneId.systemDefault(),
+    val isNorthernHemisphere: Boolean = true
 )
 
 // --- CALCULATOR ---
@@ -60,7 +62,6 @@ class MoonCalculator(val lat: Double, val lon: Double, val zoneId: ZoneId = Zone
         val epoch = LocalDateTime.of(2000, 1, 1, 12, 0, 0)
         val zdt = dateTime.atZone(zoneId).withZoneSameInstant(ZoneOffset.UTC)
         val epochZdt = epoch.atZone(ZoneOffset.UTC)
-        // Utilisation de la différence en millisecondes pour plus de précision temporelle
         val millis = ChronoUnit.MILLIS.between(epochZdt, zdt)
         return millis / 86400000.0
     }
@@ -77,12 +78,12 @@ class MoonCalculator(val lat: Double, val lon: Double, val zoneId: ZoneId = Zone
         val dt = 385001.0 - 20905.0 * cos(M)
 
         val ra = atan2(sin(l) * cos(23.44 * degToRad) - tan(b) * sin(23.44 * degToRad), cos(l))
-        val dec = asin(sin(b) * cos(23.44 * degToRad) + cos(b) * sin(23.44 * degToRad) * sin(l))
+        val dec = asin((sin(b) * cos(23.44 * degToRad) + cos(b) * sin(23.44 * degToRad) * sin(l)).coerceIn(-1.0, 1.0))
 
         return MoonInternalCoords(ra, dec, dt, l, b)
     }
 
-    fun getMoonPosition(dateTime: LocalDateTime): MoonPosition {
+    fun getMoonPosition(dateTime: LocalDateTime = LocalDateTime.now(zoneId)): MoonPosition {
         val d = getDaysSinceJ2000(dateTime)
         val (ra, dec, distance) = getMoonCoords(d)
 
@@ -93,7 +94,8 @@ class MoonCalculator(val lat: Double, val lon: Double, val zoneId: ZoneId = Zone
         var hRad = asin((sin(lat * degToRad) * sin(dec) + cos(lat * degToRad) * cos(dec) * cos(ha)).coerceIn(-1.0, 1.0))
         val azRad = atan2(sin(ha), cos(ha) * sin(lat * degToRad) - tan(dec) * cos(lat * degToRad))
 
-        hRad -= asin(6371.0 / distance) * cos(hRad) 
+        // Correction de parallaxe horizontale -> élévation topocentrique
+        hRad -= asin((6371.0 / distance).coerceIn(-1.0, 1.0)) * cos(hRad)
 
         var azDeg = azRad * radToDeg + 180.0
         if (azDeg >= 360.0) azDeg -= 360.0
@@ -102,20 +104,14 @@ class MoonCalculator(val lat: Double, val lon: Double, val zoneId: ZoneId = Zone
     }
 
     fun getMoonPhase(date: LocalDate = LocalDate.now(zoneId)): MoonPhase {
-        // On calcule la phase lunaire pour le milieu de la journée
         val dateTime = date.atTime(12, 0)
         val d = getDaysSinceJ2000(dateTime)
         val moonCoords = getMoonCoords(d)
-        
+
         val M = (356.0470 + 0.9856002585 * d) * degToRad
         val L_sun = (280.460 + 0.9856474 * d + 1.915 * sin(M) + 0.020 * sin(2 * M)) * degToRad
-        
-        // Elongation: Moon Longitude - Sun Longitude
+
         val elongation = moonCoords.l - L_sun
-        
-        // Fraction illuminated: (1 - cos(elongation)) / 2 if we approximate phase angle
-        // A more accurate formula for phase angle i: cos(i) = cos(b)*cos(l - L_sun)
-        // elongation here is l-L_sun, but we also have b
         val cosPhi = cos(moonCoords.b) * cos(elongation)
         val fraction = (1 - cosPhi) / 2
 
@@ -145,25 +141,33 @@ class MoonCalculator(val lat: Double, val lon: Double, val zoneId: ZoneId = Zone
      */
     fun getDailyEvents(date: LocalDate = LocalDate.now(zoneId)): DailyMoonEvents {
         val startOfDay = date.atStartOfDay()
-        
+
         var moonrise: LocalDateTime? = null
         var moonset: LocalDateTime? = null
         var riseAz: Double? = null
         var setAz: Double? = null
 
         var previousElevation = getMoonPosition(startOfDay).elevation
-        val horizonOffset = 0.125 
+        // getMoonPosition retourne déjà l'élévation topocentrique (parallaxe soustraite) :
+        // bord supérieur lunaire à l'horizon ≈ -(34' réfraction + 16' demi-diamètre) = -0.833°
+        val horizonOffset = -0.833
 
         for (minutes in 1..1440) {
             val time = startOfDay.plusMinutes(minutes.toLong())
             val pos = getMoonPosition(time)
 
-            if (previousElevation <= horizonOffset && pos.elevation > horizonOffset) {
-                moonrise = time
+            if (moonrise == null && previousElevation <= horizonOffset && pos.elevation > horizonOffset) {
+                val denom = pos.elevation - previousElevation
+                val frac = if (abs(denom) > 1e-9) (horizonOffset - previousElevation) / denom else 0.5
+                val secOffset = (frac * 60.0).roundToLong().coerceIn(0L, 59L)
+                moonrise = startOfDay.plusMinutes((minutes - 1).toLong()).plusSeconds(secOffset)
                 riseAz = pos.azimuth
             }
-            if (previousElevation >= horizonOffset && pos.elevation < horizonOffset) {
-                moonset = time
+            if (moonset == null && previousElevation >= horizonOffset && pos.elevation < horizonOffset) {
+                val denom = pos.elevation - previousElevation
+                val frac = if (abs(denom) > 1e-9) (horizonOffset - previousElevation) / denom else 0.5
+                val secOffset = (frac * 60.0).roundToLong().coerceIn(0L, 59L)
+                moonset = startOfDay.plusMinutes((minutes - 1).toLong()).plusSeconds(secOffset)
                 setAz = pos.azimuth
             }
             previousElevation = pos.elevation

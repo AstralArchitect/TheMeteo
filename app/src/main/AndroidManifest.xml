@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
@@ -18,6 +19,18 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/AppTheme.Compose">
+
+        <!-- Disable default WorkManagerInitializer in Startup Provider -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                android:value="androidx.startup"
+                tools:node="remove" />
+        </provider>
 
         <uses-library
             android:name="org.apache.http.legacy"
@@ -54,6 +67,11 @@
             android:label="@string/title_activity_settings_activity.kt"
             android:theme="@style/AppTheme.Compose" />
         <activity
+            android:name=".utilsActivities.CreditActivity"
+            android:exported="false"
+            android:label="@string/credits_sources_legal_mentions"
+            android:theme="@style/AppTheme.Compose" />
+        <activity
             android:name=".utilsActivities.WidgetSettingsActivity"
             android:exported="true"
             android:label="@string/widget_settings"
@@ -67,22 +85,10 @@
             android:exported="false"
             android:label="@string/title_activity_day_graphs"
             android:theme="@style/AppTheme.Compose" />
-        <activity
-            android:name=".satImgs.DocActivity"
-            android:exported="false"
-            android:label="@string/title_activity_full_screen_sat_image"
-            android:theme="@style/AppTheme.Compose" />
-        <activity
-            android:name=".satImgs.MapActivity"
-            android:exported="true"
-            android:label="MapActivity"
-            android:theme="@style/AppTheme" />
         <activity android:name=".rainMapActivity.RainMapActivity"
-            android:exported="true"
-            android:theme="@style/AppTheme.Compose"/>
-        <activity android:name=".utilsActivities.CreditActivity"
-            android:exported="true"
-            android:theme="@style/AppTheme.Compose"/>
+            android:exported="false"
+            android:label="RainMapActivity"
+            android:theme="@style/AppTheme.Compose" />
 
         <receiver android:name=".widget.WeatherWidgetReceiver"
             android:exported="true">
@@ -102,6 +108,23 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/weather_widget_daily_info" />
+        </receiver>
+
+        <receiver android:name=".widget.TodayTomorrowWeatherWidgetReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/weather_widget_today_tomorrow_info" />
+        </receiver>
+
+        <receiver android:name=".notifications.NotificationDismissReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="fr.matthstudio.themeteo.ACTION_RAIN_NOTIFICATION_DISMISSED" />
+            </intent-filter>
         </receiver>
 
     </application>

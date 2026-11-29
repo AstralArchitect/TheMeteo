@@ -12,13 +12,13 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import fr.matthstudio.themeteo.AllHourlyVarsReading
-import fr.matthstudio.themeteo.DailyReading
+import fr.matthstudio.themeteo.AppStateManager
 import fr.matthstudio.themeteo.LocationIdentifier
+import fr.matthstudio.themeteo.ShortTermStepUI
 import fr.matthstudio.themeteo.TheMeteo
 import fr.matthstudio.themeteo.WeatherDataState
-import fr.matthstudio.themeteo.getDailyData
-import fr.matthstudio.themeteo.getHourlyData
+import fr.matthstudio.themeteo.data.DailyForecastUI
+import fr.matthstudio.themeteo.data.GpsCoordinates
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -27,16 +27,16 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.time.LocalDateTime
 import java.time.ZoneOffset
-import java.util.Locale
 
 private val Context.widgetDataStore: DataStore<Preferences> by preferencesDataStore(name = "widget_cache")
 
 @Serializable
 data class WidgetWeatherData(
-    val hourly: List<AllHourlyVarsReading>? = null,
-    val daily: List<DailyReading>? = null,
+    val hourly: List<ShortTermStepUI>? = null,
+    val daily: List<DailyForecastUI>? = null,
     val lastUpdatedEpochSeconds: Long,
-    val locationIdentifier: LocationIdentifier
+    val locationIdentifier: LocationIdentifier,
+    val cityName: String? = null
 )
 
 class WidgetCacheManager(private val context: Context) {
@@ -47,49 +47,157 @@ class WidgetCacheManager(private val context: Context) {
         private const val CACHE_EXPIRATION_MINUTES = 60
     }
 
-    suspend fun saveWidgetData(data: WidgetWeatherData) {
+    private fun getKeyForLocation(location: LocationIdentifier): Preferences.Key<String> {
+        val locString = Json.encodeToString(location)
+        return stringPreferencesKey("widget_weather_data_$locString")
+    }
+
+    suspend fun saveWidgetData(location: LocationIdentifier, data: WidgetWeatherData) {
         context.widgetDataStore.edit { prefs ->
-            prefs[KEY_WIDGET_DATA] = json.encodeToString(data)
+            prefs[getKeyForLocation(location)] = json.encodeToString(data)
         }
     }
 
-    fun getWidgetData(): Flow<WidgetWeatherData?> = context.widgetDataStore.data.map { prefs ->
-        prefs[KEY_WIDGET_DATA]?.let { try { json.decodeFromString<WidgetWeatherData>(it) } catch (e: Exception) { null } }
+    fun getWidgetData(location: LocationIdentifier): Flow<WidgetWeatherData?> = context.widgetDataStore.data.map { prefs ->
+        val key = getKeyForLocation(location)
+        prefs[key]?.let { try { json.decodeFromString<WidgetWeatherData>(it) } catch (e: Exception) { null } }
+            ?: prefs[KEY_WIDGET_DATA]?.let { try { json.decodeFromString<WidgetWeatherData>(it) } catch (e: Exception) { null } }
     }
 
-    suspend fun refreshIfNeeded(location: LocationIdentifier): WidgetWeatherData? {
-        val current = getWidgetData().first()
-        val now = LocalDateTime.now().toEpochSecond(ZoneOffset.UTC)
+    suspend fun refreshIfNeeded(
+        location: LocationIdentifier,
+        forceRefresh: Boolean = false,
+        includeMultiDay: Boolean = true
+    ): WidgetWeatherData? {
+        val current = getWidgetData(location).first()
+        val nowDateTime = LocalDateTime.now()
+        val now = nowDateTime.toEpochSecond(ZoneOffset.UTC)
+        val today = nowDateTime.toLocalDate()
+        val tomorrow = today.plusDays(1)
+        val hasNeededDaily = !includeMultiDay || (current?.daily != null && current.daily.size > 1)
+        val hasTomorrowHourly = !includeMultiDay ||
+            (current?.hourly?.any { it.time.toLocalDate() == tomorrow } == true)
+        val cacheAgeSeconds = if (current != null) now - current.lastUpdatedEpochSeconds else Long.MAX_VALUE
 
-        // Ne rafraîchir que si nécessaire (2h)
-        if (current != null && current.locationIdentifier == location && (now - current.lastUpdatedEpochSeconds) < CACHE_EXPIRATION_MINUTES * 120) {
+        // Ne rafraîchir que si nécessaire (1 heure = 3600 secondes, ou données de demain manquantes après 2 min)
+        if (!forceRefresh &&
+            current != null &&
+            hasNeededDaily &&
+            (hasTomorrowHourly || cacheAgeSeconds < 120) &&
+            current.locationIdentifier == location &&
+            cacheAgeSeconds < CACHE_EXPIRATION_MINUTES * 60
+        ) {
             return current
         }
 
         return try {
             val app = context.applicationContext as TheMeteo
-            val startTime = LocalDateTime.now().withMinute(0).withSecond(0).withNano(0)
+            var detectedCityName: String? = current?.cityName
 
-            // Récupération via le cache principal (qui gère le réseau)
-            var hourly: List<AllHourlyVarsReading>? = null
-            app.weatherCache.get(startTime, 24, location).collect { state ->
-                if (state is WeatherDataState.SuccessHourly) hourly = state.data
-                if (state !is WeatherDataState.Loading) return@collect
+            val coords: GpsCoordinates? = when (location) {
+                is LocationIdentifier.CurrentUserLocation -> {
+                    val directCoords = app.container.locationProvider.getCurrentLocation()
+                        ?: AppStateManager.currentGpsPosition.value
+                    if (directCoords != null) {
+                        AppStateManager.updateGpsPosition(directCoords)
+                        val name = app.container.weatherParser.getCityName(directCoords.latitude, directCoords.longitude)
+                        if (name != null) {
+                            detectedCityName = name
+                            AppStateManager.updateCityName(name)
+                        }
+                    }
+                    directCoords
+                }
+                is LocationIdentifier.Saved -> GpsCoordinates(location.location.latitude, location.location.longitude)
             }
 
-            var daily: List<DailyReading>? = null
-            app.weatherCache.get(startTime.toLocalDate(), 7, location).collect { state ->
+            if (coords == null) {
+                return current
+            }
+
+            val weatherParser = app.container.weatherParser
+            val dayStart = today.atStartOfDay()
+
+            var hourly: List<ShortTermStepUI>? = null
+            if (!includeMultiDay ||
+                current?.hourly == null ||
+                !hasTomorrowHourly ||
+                forceRefresh ||
+                cacheAgeSeconds >= CACHE_EXPIRATION_MINUTES * 60
+            ) {
+                weatherParser.getShortTerm(dayStart, 48, coords.latitude, coords.longitude).collect { state ->
+                    if (state is WeatherDataState.SuccessShortTermHourly) hourly = state.data
+                }
+            }
+
+            var daily: List<DailyForecastUI>? = null
+            val daysToFetch = if (includeMultiDay) 7L else 0L
+            weatherParser.getDaily(today, daysToFetch, coords.latitude, coords.longitude).collect { state ->
                 if (state is WeatherDataState.SuccessDaily) daily = state.data
-                if (state !is WeatherDataState.Loading) return@collect
+            }
+
+            // Compléter les créneaux horaires manquants (nuit/matinée passée ou journée de demain) via le moyen terme déjà en cache
+            if (includeMultiDay) {
+                val baseHourly = hourly ?: current?.hourly.orEmpty()
+                val todayHasNight = baseHourly.any { it.time.toLocalDate() == today && it.time.hour in 0..5 }
+                val todayHasMorning = baseHourly.any { it.time.toLocalDate() == today && it.time.hour in 6..11 }
+                val tomorrowHasEvening = baseHourly.any { it.time.toLocalDate() == tomorrow && it.time.hour >= 18 }
+                if (!todayHasNight || !todayHasMorning || !tomorrowHasEvening) {
+                    var mediumSteps: List<fr.matthstudio.themeteo.data.MediumTermStepUI>? = null
+                    weatherParser.getMediumTerm(dayStart, dayStart.plusHours(48), coords.latitude, coords.longitude).collect { state ->
+                        if (state is WeatherDataState.SuccessMediumTermHourly) mediumSteps = state.data
+                    }
+                    if (!mediumSteps.isNullOrEmpty()) {
+                        val existingTimes = baseHourly.map { it.time }.toHashSet()
+                        val supplemental = mediumSteps
+                            .filter { it.time !in existingTimes }
+                            .map { m ->
+                                ShortTermStepUI(
+                                    time = m.time,
+                                    wmoCode = m.wmoCode,
+                                    temperature = m.tempP50,
+                                    apparentTemperature = m.apparentTempP50,
+                                    pressure = m.pressureP50,
+                                    windSpeed = m.windSpeedP50,
+                                    windDirection = m.windDirection,
+                                    windGust = m.windGustP50,
+                                    precipitation = m.totalPrecipitation,
+                                    snowfall = m.snowPrecipitation,
+                                    precipitationProbability = m.precipitationProbability,
+                                    thunderstormProbability = m.instabilityProbability,
+                                    humidity = m.humidityP50,
+                                    cloudCoverLow = m.cloudCoverTotal,
+                                    cloudCoverMid = m.cloudCoverTotal,
+                                    cloudCoverHigh = m.cloudCoverTotal,
+                                    cloudCoverTotal = m.cloudCoverTotal
+                                )
+                            }
+                        hourly = (baseHourly + supplemental).sortedBy { it.time }
+                    }
+                }
             }
 
             if (hourly != null || daily != null) {
-                val newData = WidgetWeatherData(hourly, daily, now, location)
-                saveWidgetData(newData)
+                val mergedDaily = when {
+                    includeMultiDay && daily != null -> daily
+                    !includeMultiDay && current?.daily != null && current.daily.size > 1 && daily != null -> {
+                        listOf(daily.first()) + current.daily.filter { it.date > daily.first().date }
+                    }
+                    else -> daily ?: current?.daily
+                }
+                val newData = WidgetWeatherData(
+                    hourly = hourly ?: current?.hourly,
+                    daily = mergedDaily,
+                    lastUpdatedEpochSeconds = now,
+                    locationIdentifier = location,
+                    cityName = detectedCityName
+                )
+                saveWidgetData(location, newData)
                 newData
             } else current
         } catch (e: Exception) {
-            Log.e("WidgetCache", "Refresh failed", e); current
+            Log.e("WidgetCache", "Refresh failed", e)
+            current
         }
     }
 }

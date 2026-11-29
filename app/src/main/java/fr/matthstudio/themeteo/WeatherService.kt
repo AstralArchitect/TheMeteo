@@ -4,15 +4,16 @@ Copyright (C) 2026  AstralArchitect
  */
 package fr.matthstudio.themeteo
 
-// Commenter lorsqu'on utilise pas le logging
-
 import android.content.Context
-import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Parcelable
 import android.util.Log
+import fr.matthstudio.themeteo.data.CityNameDiskCache
 import fr.matthstudio.themeteo.data.LocalDateSerializer
 import fr.matthstudio.themeteo.data.LocalDateTimeSerializer
+import fr.matthstudio.themeteo.data.VigilanceDomainProvider
+import fr.matthstudio.themeteo.forecastMainActivity.toEventLocalDateTime
+import fr.matthstudio.themeteo.proto.ExtendedForecastPointPayload
+import fr.matthstudio.themeteo.proto.ShortTermPointPayload
 import fr.matthstudio.themeteo.telemetry.TelemetryManager
 import fr.matthstudio.themeteo.utilClasses.AirQualityForecastResponse
 import fr.matthstudio.themeteo.utilClasses.AirQualityInfo
@@ -20,7 +21,6 @@ import fr.matthstudio.themeteo.utilClasses.AirQualityLocation
 import fr.matthstudio.themeteo.utilClasses.AirQualityPeriod
 import fr.matthstudio.themeteo.utilClasses.AirQualityRequest
 import fr.matthstudio.themeteo.utilClasses.AlertStep
-import fr.matthstudio.themeteo.utilClasses.GovernmentInvertedGeocodingAPIResponse
 import fr.matthstudio.themeteo.utilClasses.MeteoFranceRainResponse
 import fr.matthstudio.themeteo.utilClasses.PhenomenonAlert
 import fr.matthstudio.themeteo.utilClasses.PollenResponse
@@ -38,30 +38,57 @@ import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.request.post
+import io.ktor.client.request.prepareGet
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
+import io.ktor.client.statement.readBytes
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentLength
 import io.ktor.http.contentType
 import io.ktor.serialization.kotlinx.json.json
-import kotlinx.coroutines.CancellationException
-import kotlinx.parcelize.Parcelize
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.decodeFromJsonElement
-import java.lang.Math.clamp
-import java.security.MessageDigest
+import java.io.File
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Collections.emptyList
+import java.util.concurrent.CancellationException
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.round
 import kotlin.math.roundToInt
-import java.util.Locale as JavaLocale
+import kotlin.math.sqrt
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.parcelize.Parcelize
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.buildClassSerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Cache
 
-// --- DATA CLASSES (inchangées) ---
+private const val MAPS_GATEWAY_URL = "gateway.19374629.xyz"
+
+// --- DATA CLASSES ---
 @Serializable
 data class PrecipitationData(
     val precipitation: Double?, // en mm
@@ -145,12 +172,14 @@ data class GeocodingResponse(val results: List<GeocodingResult>? = null)
 
 @Serializable
 data class GeocodingResult(
-    val id: Int,
-    val name: String,
-    val latitude: Double,
-    val longitude: Double,
-    @SerialName("country_code") val countryCode: String,
-    @SerialName("admin1") val region: String
+    val id: Int = 0,
+    val name: String = "",
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    @SerialName("country_code") val countryCode: String? = null,
+    val country: String? = null,
+    @SerialName("admin1") val region: String? = null,
+    val timezone: String? = null
 )
 
 sealed class SearchState {
@@ -166,50 +195,364 @@ fun Double?.nanToNull(): Double? {
 }
 
 @Serializable
-data class PolicyUpdateInfo(
-    @SerialName("last_gcu_update") val lastGcuUpdate: String,
-    @SerialName("last_privacy_policy_update") val lastPrivacyPolicyUpdate: String
+data class VersionPolicyInfo(
+    @SerialName("min_build") val minBuild: Int? = null,
+    @SerialName("max_build") val maxBuild: Int? = null,
+    @SerialName("min_version_code") val minVersionCode: Int? = null,
+    @SerialName("blocked_version_codes") val blockedVersionCodes: List<Int> = emptyList(),
+    @SerialName("gcu_url") val gcuUrl: String? = null,
+    @SerialName("terms_url") val termsUrl: String? = null,
+    @SerialName("privacy_policy_url") val privacyPolicyUrl: String? = null,
+    @SerialName("last_gcu_update") val lastGcuUpdate: String? = null,
+    @SerialName("last_privacy_policy_update") val lastPrivacyPolicyUpdate: String? = null
 )
 
-class WeatherService(private val telemetryManager: TelemetryManager? = null) {
+data class ResolvedPolicyInfo(
+    val gcuUrl: String,
+    val privacyPolicyUrl: String,
+    val lastGcuUpdate: String,
+    val lastPrivacyPolicyUpdate: String
+)
+
+@Serializable(with = PolicyUpdateInfoSerializer::class)
+data class PolicyUpdateInfo(
+    val minVersionCode: Int? = null,
+    val blockedVersionCodes: List<Int> = emptyList(),
+    val lastGcuUpdate: String? = null,
+    val lastPrivacyPolicyUpdate: String? = null,
+    val gcuUrl: String? = null,
+    val privacyPolicyUrl: String? = null,
+    val versionList: List<VersionPolicyInfo> = emptyList(),
+    val versionMap: Map<String, VersionPolicyInfo> = emptyMap()
+) {
+    fun isUpdateRequired(versionCode: Int): Boolean {
+        // 1. Check top level requirements
+        if (minVersionCode != null && versionCode < minVersionCode) return true
+        if (versionCode in blockedVersionCodes) return true
+
+        // 2. Check version map rules if key matches
+        for ((key, info) in versionMap) {
+            if (matchesKey(key, versionCode)) {
+                if (info.minVersionCode != null && versionCode < info.minVersionCode) return true
+                if (versionCode in info.blockedVersionCodes) return true
+            }
+        }
+
+        // 3. Check version list rules if bounds match
+        for (info in versionList) {
+            val minOk = info.minBuild == null || versionCode >= info.minBuild
+            val maxOk = info.maxBuild == null || versionCode <= info.maxBuild
+            if (minOk && maxOk) {
+                if (info.minVersionCode != null && versionCode < info.minVersionCode) return true
+                if (versionCode in info.blockedVersionCodes) return true
+            }
+        }
+
+        return false
+    }
+
+    fun getPolicyForVersion(versionCode: Int): ResolvedPolicyInfo? {
+        // 1. Check version map if present (e.g. ">780", "<=780")
+        for ((key, info) in versionMap) {
+            if (matchesKey(key, versionCode)) {
+                val gUrl = info.gcuUrl ?: info.termsUrl ?: gcuUrl ?: return null
+                val pUrl = info.privacyPolicyUrl ?: privacyPolicyUrl ?: gUrl
+                val lastGcu = info.lastGcuUpdate ?: lastGcuUpdate ?: return null
+                val lastPriv = info.lastPrivacyPolicyUpdate ?: lastPrivacyPolicyUpdate ?: return null
+                return ResolvedPolicyInfo(
+                    gcuUrl = gUrl,
+                    privacyPolicyUrl = pUrl,
+                    lastGcuUpdate = lastGcu,
+                    lastPrivacyPolicyUpdate = lastPriv
+                )
+            }
+        }
+
+        // 2. Check version list if present
+        for (info in versionList) {
+            val minOk = info.minBuild == null || versionCode >= info.minBuild
+            val maxOk = info.maxBuild == null || versionCode <= info.maxBuild
+            if (minOk && maxOk) {
+                val gUrl = info.gcuUrl ?: info.termsUrl ?: gcuUrl ?: return null
+                val pUrl = info.privacyPolicyUrl ?: privacyPolicyUrl ?: gUrl
+                val lastGcu = info.lastGcuUpdate ?: lastGcuUpdate ?: return null
+                val lastPriv = info.lastPrivacyPolicyUpdate ?: lastPrivacyPolicyUpdate ?: return null
+                return ResolvedPolicyInfo(
+                    gcuUrl = gUrl,
+                    privacyPolicyUrl = pUrl,
+                    lastGcuUpdate = lastGcu,
+                    lastPrivacyPolicyUpdate = lastPriv
+                )
+            }
+        }
+
+        // 3. Check top level if present
+        if (lastGcuUpdate != null && lastPrivacyPolicyUpdate != null) {
+            val gUrl = gcuUrl ?: return null
+            val pUrl = privacyPolicyUrl ?: gUrl
+            return ResolvedPolicyInfo(
+                gcuUrl = gUrl,
+                privacyPolicyUrl = pUrl,
+                lastGcuUpdate = lastGcuUpdate,
+                lastPrivacyPolicyUpdate = lastPrivacyPolicyUpdate
+            )
+        }
+
+        return null
+    }
+
+    private fun matchesKey(key: String, versionCode: Int): Boolean {
+        return when {
+            key.startsWith(">=") -> versionCode >= (key.substring(2).trim().toIntOrNull() ?: Int.MIN_VALUE)
+            key.startsWith(">") -> versionCode > (key.substring(1).trim().toIntOrNull() ?: Int.MIN_VALUE)
+            key.startsWith("<=") -> versionCode <= (key.substring(2).trim().toIntOrNull() ?: Int.MAX_VALUE)
+            key.startsWith("<") -> versionCode < (key.substring(1).trim().toIntOrNull() ?: Int.MAX_VALUE)
+            key.toIntOrNull() != null -> versionCode == key.toInt()
+            else -> false
+        }
+    }
+}
+
+object PolicyUpdateInfoSerializer : KSerializer<PolicyUpdateInfo> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("fr.matthstudio.themeteo.PolicyUpdateInfo")
+
+    override fun serialize(encoder: Encoder, value: PolicyUpdateInfo) {
+        val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("Expected JsonEncoder")
+        val map = mutableMapOf<String, JsonElement>()
+        value.minVersionCode?.let { map["min_version_code"] = JsonPrimitive(it) }
+        if (value.blockedVersionCodes.isNotEmpty()) {
+            map["blocked_version_codes"] = JsonArray(value.blockedVersionCodes.map { JsonPrimitive(it) })
+        }
+        value.lastGcuUpdate?.let { map["last_gcu_update"] = JsonPrimitive(it) }
+        value.lastPrivacyPolicyUpdate?.let { map["last_privacy_policy_update"] = JsonPrimitive(it) }
+        value.gcuUrl?.let { map["gcu_url"] = JsonPrimitive(it) }
+        value.privacyPolicyUrl?.let { map["privacy_policy_url"] = JsonPrimitive(it) }
+        jsonEncoder.encodeJsonElement(JsonObject(map))
+    }
+
+    override fun deserialize(decoder: Decoder): PolicyUpdateInfo {
+        val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("Expected JsonDecoder")
+        val element = jsonDecoder.decodeJsonElement()
+        if (element !is JsonObject) return PolicyUpdateInfo()
+
+        val json = jsonDecoder.json
+
+        val minVersionCode = element["min_version_code"]?.jsonPrimitive?.intOrNull
+            ?: element["min_version"]?.jsonPrimitive?.intOrNull
+        val blockedVersionCodes = (element["blocked_version_codes"] as? JsonArray)
+            ?.mapNotNull { it.jsonPrimitive.intOrNull } ?: emptyList()
+
+        val lastGcu = element["last_gcu_update"]?.jsonPrimitive?.contentOrNull
+        val lastPrivacy = element["last_privacy_policy_update"]?.jsonPrimitive?.contentOrNull
+        val gcuUrl = element["gcu_url"]?.jsonPrimitive?.contentOrNull ?: element["terms_url"]?.jsonPrimitive?.contentOrNull
+        val privacyUrl = element["privacy_policy_url"]?.jsonPrimitive?.contentOrNull
+
+        var versionList = emptyList<VersionPolicyInfo>()
+        var versionMap = emptyMap<String, VersionPolicyInfo>()
+
+        element["versions"]?.let { vElement ->
+            when (vElement) {
+                is JsonArray -> {
+                    versionList = json.decodeFromJsonElement(ListSerializer(VersionPolicyInfo.serializer()), vElement)
+                }
+                is JsonObject -> {
+                    versionMap = json.decodeFromJsonElement(MapSerializer(String.serializer(), VersionPolicyInfo.serializer()), vElement)
+                }
+                else -> {}
+            }
+        }
+
+        return PolicyUpdateInfo(
+            minVersionCode = minVersionCode,
+            blockedVersionCodes = blockedVersionCodes,
+            lastGcuUpdate = lastGcu,
+            lastPrivacyPolicyUpdate = lastPrivacy,
+            gcuUrl = gcuUrl,
+            privacyPolicyUrl = privacyUrl,
+            versionList = versionList,
+            versionMap = versionMap
+        )
+    }
+}
+
+@Serializable
+data class CDNMeteoMetadata(
+    val format: String,
+    val model: String,
+    val domain: String,
+    @SerialName("window_hours") val windowHours: Int? = null,
+    @SerialName("window_offset_utc") val windowOffsetUtc: Int? = null,
+    @SerialName("point_byte_size") val pointByteSize: Int,
+    @SerialName("total_file_size_bytes") val totalFileSizeBytes: Long,
+    @SerialName("spatial_shape") val spatialShape: List<Int>,
+    val bounds: CDNMetadataBounds,
+    @SerialName("n_steps") val nSteps: Int? = null,
+    @SerialName("base_timestamp_utc") val baseTimestampUtc: Long? = null,
+    @SerialName("base_datetime_utc") val baseDatetimeUtc: String? = null,
+    @SerialName("reference_00z_timestamp_utc") val reference00zTimestampUtc: Long? = null,
+    @SerialName("reference_00z_datetime_utc") val reference00zDatetimeUtc: String? = null,
+    @SerialName("latest_run_datetime_utc") val latestRunDatetimeUtc: String,
+    @SerialName("n_medium_steps") val nMediumSteps: Int? = null,
+    @SerialName("min_hour_offset_from_00z") val minHourOffsetFrom00z: Int? = null,
+    @SerialName("max_hour_offset_from_00z") val maxHourOffsetFrom00z: Int? = null,
+    @SerialName("hour_offsets_from_00z") val hourOffsetsFrom00z: List<Int>? = null,
+    @SerialName("has_aifs_long_term") val hasAifsLongTerm: Boolean? = null,
+    @SerialName("aifs_days") val aifsDays: List<Int>? = null,
+    @SerialName("version") val version: Int = 1,
+    @SerialName("format_version") val formatVersion: Int? = null,
+    @SerialName("aifs_steps_per_day") val aifsStepsPerDay: Int? = null
+)
+
+@Serializable
+data class CDNMetadataBounds(
+    @SerialName("lat_max") val latMax: Double,
+    @SerialName("lat_min") val latMin: Double,
+    @SerialName("lon_min") val lonMin: Double,
+    @SerialName("lon_max") val lonMax: Double,
+    val resolution: Double
+) {
+    fun contains(lat: Double, lon: Double): Boolean {
+        return lat in latMin..latMax && lon in lonMin..lonMax
+    }
+}
+
+class WeatherService(
+    private val telemetryManager: TelemetryManager? = null,
+    private val appContext: Context? = null,
+    externalVigilanceDomainProvider: VigilanceDomainProvider? = null,
+    private val isSharedInstance: Boolean = appContext != null
+) {
+    private data class TimedEntry<T>(val value: T, val timestampMs: Long)
+
+    companion object {
+        private const val VIGILANCE_TTL_MS = 15 * 60 * 1000L
+        private const val AIR_QUALITY_TTL_MS = 30 * 60 * 1000L
+        private const val ENV_FORECAST_TTL_MS = 60 * 60 * 1000L
+        private const val RAIN_WITHIN_HOUR_TTL_MS = 4 * 60 * 1000L
+        private const val METADATA_TTL_MS = 2 * 60 * 1000L
+        private const val POLICY_TTL_MS = 30 * 60 * 1000L
+        private const val NO_DEPT_SENTINEL = "__NONE__"
+    }
+
+    private val vigilanceDomainProvider by lazy {
+        externalVigilanceDomainProvider ?: VigilanceDomainProvider(appContext)
+    }
+
     // On définit la config une seule fois ici
     private val jsonParser = Json {
         ignoreUnknownKeys = true
-        prettyPrint = true
+        prettyPrint = false
         coerceInputValues = true
     }
+
     private val client =
         HttpClient(OkHttp) {
+            engine {
+                config {
+                    appContext?.let { ctx ->
+                        cache(Cache(File(ctx.cacheDir, "okhttp_http_cache"), 20L * 1024L * 1024L))
+                    }
+                }
+            }
             install(ContentNegotiation) {
                 json(jsonParser)
             }
             install(HttpTimeout) {
                 requestTimeoutMillis = 15000 // 15 secondes max
                 connectTimeoutMillis = 10000
+                socketTimeoutMillis = 15000
             }
-            // DÉCOMMENTER CE BLOC POUR LE LOGGING
-            if (BuildConfig.DEBUG)
-            {
+            if (BuildConfig.DEBUG) {
                 install(Logging) {
                     logger = object : Logger {
                         override fun log(message: String) {
-                            Log.d("HTTP Client", message) // Affiche les logs dans Logcat
+                            Log.d("HTTP Client", message)
                         }
                     }
-                    level = LogLevel.ALL // Log toutes les informations, y compris l'URL et le corps de la réponse
+                    // LogLevel.INFO évite de sérialiser/afficher des réponses volumineuses en RAM
+                    level = LogLevel.INFO
                 }
             }
         }
 
+
+
+
+    private val cityNameCache = ConcurrentHashMap<Pair<Double, Double>, String>()
+    private val cityNameMutex = Mutex()
+    private var cityNameDiskCache: CityNameDiskCache? = null
+
+    private fun getOrCreateCityDiskCache(context: Context): CityNameDiskCache {
+        return cityNameDiskCache ?: synchronized(this) {
+            cityNameDiskCache ?: CityNameDiskCache(context.applicationContext).also {
+                cityNameDiskCache = it
+            }
+        }
+    }
+
+    private val timezoneCache = ConcurrentHashMap<Pair<Double, Double>, String>()
+    private val timezoneMutex = Mutex()
+    private var timezoneDiskCache: CityNameDiskCache? = null
+
+    private fun getOrCreateTimezoneDiskCache(context: Context): CityNameDiskCache {
+        return timezoneDiskCache ?: synchronized(this) {
+            timezoneDiskCache ?: CityNameDiskCache(
+                context.applicationContext,
+                fileName = "timezones_lru.json"
+            ).also {
+                timezoneDiskCache = it
+            }
+        }
+    }
+
+    fun getCachedTimezone(latitude: Double, longitude: Double): String? {
+        val key = Pair(roundCoord2(latitude), roundCoord2(longitude))
+        return timezoneCache[key]
+    }
+
+    private val departmentCodeCache = ConcurrentHashMap<Pair<Double, Double>, String>()
+
+    private val airQualityCache = ConcurrentHashMap<Pair<Double, Double>, TimedEntry<AirQualityInfo>>()
+    private val airQualityForecastCache = ConcurrentHashMap<Pair<Double, Double>, TimedEntry<AirQualityForecastResponse>>()
+    private val pollenCache = ConcurrentHashMap<Pair<Double, Double>, TimedEntry<PollenResponse>>()
+    private val rainWithinHourCache = ConcurrentHashMap<Pair<Double, Double>, TimedEntry<MeteoFranceRainResponse>>()
+
+    private val vigilanceMutex = Mutex()
+    private var cachedVigilanceMap: TimedEntry<VigilanceMapResponse>? = null
+
+    private val metadataMutex = Mutex()
+    private var cachedAromeMeta: TimedEntry<CDNMeteoMetadata>? = null
+    private var cachedIfsMeta: TimedEntry<CDNMeteoMetadata>? = null
+    private var cachedExtendedMeta: TimedEntry<CDNMeteoMetadata>? = null
+
+    private val policyMutex = Mutex()
+    private var cachedPolicyInfo: TimedEntry<PolicyUpdateInfo>? = null
+
+    fun clearVolatileCaches() {
+        cachedAromeMeta = null
+        cachedIfsMeta = null
+        cachedExtendedMeta = null
+        cachedVigilanceMap = null
+        airQualityCache.clear()
+        airQualityForecastCache.clear()
+        pollenCache.clear()
+        rainWithinHourCache.clear()
+    }
+
+    private fun roundCoord2(value: Double): Double = round(value * 100.0) / 100.0
+    private fun roundCoord3(value: Double): Double = round(value * 1000.0) / 1000.0
+
     suspend fun searchCity(query: String): List<GeocodingResult>? {
         if (query.isBlank()) return emptyList()
         return try {
-            client.get("https://geocoding-api.open-meteo.com/v1/search") {
+            val response = client.get("https://geocoding-api.open-meteo.com/v1/search") {
                 parameter("name", query)
                 parameter("count", 10)
                 parameter("language", "fr")
                 parameter("format", "json")
-            }.body<GeocodingResponse>().results
+            }.body<GeocodingResponse>()
+            response.results ?: emptyList()
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             Log.e("Geocoder", "Erreur de géocodage : ${e.message}")
@@ -217,56 +560,21 @@ class WeatherService(private val telemetryManager: TelemetryManager? = null) {
             null
         }
     }
-
-    // Fonction pour récupérer l'empreinte SHA-1 de ton app dynamiquement
-    fun getSigningSha1(context: Context): String? {    try {
-        val packageName = context.packageName
-        val packageManager = context.packageManager
-
-        // PackageManager.GET_SIGNATURES est déprécié, mais nécessaire pour les API < 28
-        @Suppress("DEPRECATION")
-        val packageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-        } else {
-            packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
-        }
-
-        val signature = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            packageInfo.signingInfo?.apkContentsSigners?.firstOrNull()
-                ?: packageInfo.signingInfo?.signingCertificateHistory?.firstOrNull()
-        } else {
-            // Pour les anciennes versions, on utilise la méthode dépréciée
-            @Suppress("DEPRECATION")
-            (packageInfo.signatures?.firstOrNull())
-        }
-
-        if (signature == null) {
-            Log.e("SigningInfo", "Impossible de trouver la signature du certificat.")
-            return null
-        }
-
-        val md = MessageDigest.getInstance("SHA-1")
-        val digest = md.digest(signature.toByteArray())
-        // On transforme le tableau de bytes en une chaîne hexadécimale SANS les ":"
-        return digest.joinToString("") { "%02X".format(it) }
-
-    } catch (e: Exception) {
-        telemetryManager?.logException(e)
-        Log.e("SigningInfo", "Erreur lors de la récupération du SHA-1", e)
-        return null
-    }
-    }
-
+    
     suspend fun getAirQuality(latitude: Double, longitude: Double, context: Context): AirQualityInfo? {
-        val url = "https://airquality.googleapis.com/v1/currentConditions:lookup"
-        val sha1 = getSigningSha1(context) ?: return null
-        val packageName = context.packageName
+        val key = Pair(roundCoord2(latitude), roundCoord2(longitude))
+        val now = System.currentTimeMillis()
+        airQualityCache[key]?.takeIf { now - it.timestampMs < AIR_QUALITY_TTL_MS }?.let { return it.value }
+
+        val url = "https://$MAPS_GATEWAY_URL/airquality/v1/currentConditions:lookup"
+
+
 
         return try {
             val response = client.post(url) {
-                parameter("key", BuildConfig.MAPS_API_KEY)
-                header("X-Android-Package", packageName)
-                header("X-Android-Cert", sha1) // Envoie l'empreinte automatiquement
+
+
+
                 // On envoie la position dans le corps de la requête (POST)
                 setBody(
                     AirQualityRequest(
@@ -281,11 +589,13 @@ class WeatherService(private val telemetryManager: TelemetryManager? = null) {
                     )
                 )
                 // Ktor s'occupe de la sérialisation en JSON grâce au plugin ContentNegotiation
-                contentType(io.ktor.http.ContentType.Application.Json)
+                contentType(ContentType.Application.Json)
             }
 
             if (response.status.value == 200) {
-                response.body<AirQualityInfo>()
+                val result = response.body<AirQualityInfo>()
+                airQualityCache[key] = TimedEntry(result, now)
+                result
             } else {
                 val errorBody = response.body<String>()
                 Log.e("AirQuality", "Erreur API Google : ${response.status} - $errorBody")
@@ -301,15 +611,23 @@ class WeatherService(private val telemetryManager: TelemetryManager? = null) {
     }
 
     suspend fun getAirQualityForecast(latitude: Double, longitude: Double, context: Context): AirQualityForecastResponse? {
-        val url = "https://airquality.googleapis.com/v1/forecast:lookup"
-        val sha1 = getSigningSha1(context) ?: return null
-        val packageName = context.packageName
+        val key = Pair(roundCoord2(latitude), roundCoord2(longitude))
+        val now = System.currentTimeMillis()
+        airQualityForecastCache[key]?.takeIf { now - it.timestampMs < ENV_FORECAST_TTL_MS }?.let { return it.value }
+
+        val url = "https://$MAPS_GATEWAY_URL/airquality/v1/forecast:lookup"
+        val nowUtc = java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC).withMinute(0).withSecond(0).withNano(0)
+        // Google Air Quality Forecast requiert strictement que startTime soit dans le futur (prochaine heure UTC)
+        val startTimeStr = nowUtc.plusHours(1).format(java.time.format.DateTimeFormatter.ISO_INSTANT)
+        val endTimeStr = nowUtc.plusHours(72).format(java.time.format.DateTimeFormatter.ISO_INSTANT)
+
+
 
         return try {
             val response = client.post(url) {
-                parameter("key", BuildConfig.MAPS_API_KEY)
-                header("X-Android-Package", packageName)
-                header("X-Android-Cert", sha1)
+
+
+
                 setBody(
                     AirQualityRequest(
                         location = AirQualityLocation(latitude, longitude),
@@ -320,18 +638,20 @@ class WeatherService(private val telemetryManager: TelemetryManager? = null) {
                             "POLLUTANT_CONCENTRATION"
                         ),
                         period = AirQualityPeriod(
-                            startTime = LocalDateTime.now().toString() + "Z",
-                            endTime = LocalDateTime.now().plusDays(3).toString() + "Z"
+                            startTime = startTimeStr,
+                            endTime = endTimeStr
                         ),
                         pageSize = 72,
                         languageCode = java.util.Locale.getDefault().language
                     )
                 )
-                contentType(io.ktor.http.ContentType.Application.Json)
+                contentType(ContentType.Application.Json)
             }
 
             if (response.status.value == 200) {
-                response.body<AirQualityForecastResponse>()
+                val result = response.body<AirQualityForecastResponse>()
+                airQualityForecastCache[key] = TimedEntry(result, now)
+                result
             } else {
                 val errorBody = response.body<String>()
                 Log.e("AirQuality", "Erreur API Google Forecast : ${response.status} - $errorBody")
@@ -345,31 +665,95 @@ class WeatherService(private val telemetryManager: TelemetryManager? = null) {
     }
 
     suspend fun getCityNameFromCoords(latitude: Double, longitude: Double, context: Context): String? {
-        val url = "https://maps.googleapis.com/maps/api/geocode/json"
-        val sha1 = getSigningSha1(context) ?: return null
-        return try {
-            val response = client.get(url) {
-                parameter("latlng", "$latitude,$longitude")
-                parameter("key", BuildConfig.MAPS_API_KEY)
-                parameter("language", java.util.Locale.getDefault().language)
-                parameter("result_type", "locality|sublocality|administrative_area_level_1|administrative_area_level_2")
-                header("X-Android-Package", context.packageName)
-                header("X-Android-Cert", sha1)
+        val key = Pair(roundCoord2(latitude), roundCoord2(longitude))
+        cityNameCache[key]?.let { return it }
+
+        return cityNameMutex.withLock {
+            cityNameCache[key]?.let { return@withLock it }
+
+            val diskCache = getOrCreateCityDiskCache(context)
+            val diskCached = diskCache.get(latitude, longitude)
+            if (diskCached != null) {
+                cityNameCache[key] = diskCached
+                return@withLock diskCached
             }
-            if (response.status.value == 200) {
-                val geocodingResponse = response.body<GoogleGeocodingResponse>()
-                if (geocodingResponse.status == "OK" && geocodingResponse.results.isNotEmpty()) {
-                    val components = geocodingResponse.results.first().addressComponents
-                    components.find { "locality" in it.types }?.longName
-                        ?: components.find { "sublocality" in it.types }?.longName
-                        ?: components.find { "administrative_area_level_2" in it.types }?.longName
-                        ?: components.find { "administrative_area_level_1" in it.types }?.longName
+
+            val url = "https://$MAPS_GATEWAY_URL/maps/api/geocode/json"
+
+            try {
+                val response = client.get(url) {
+                    parameter("latlng", "$latitude,$longitude")
+    
+                    parameter("language", java.util.Locale.getDefault().language)
+                    parameter("result_type", "locality|sublocality|administrative_area_level_1|administrative_area_level_2")
+
+    
+                }
+                if (response.status.value == 200) {
+                    val geocodingResponse = response.body<GoogleGeocodingResponse>()
+                    if (geocodingResponse.status == "OK" && geocodingResponse.results.isNotEmpty()) {
+                        val components = geocodingResponse.results.first().addressComponents
+                        val name = components.find { "locality" in it.types }?.longName
+                            ?: components.find { "sublocality" in it.types }?.longName
+                            ?: components.find { "administrative_area_level_2" in it.types }?.longName
+                            ?: components.find { "administrative_area_level_1" in it.types }?.longName
+                        if (name != null) {
+                            cityNameCache[key] = name
+                            diskCache.put(latitude, longitude, name)
+                        }
+                        name
+                    } else null
                 } else null
-            } else null
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            telemetryManager?.logException(e)
-            null
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                telemetryManager?.logException(e)
+                null
+            }
+        }
+    }
+
+    /**
+     * Résout le fuseau horaire IANA (ex: "Europe/Paris", "Asia/Tokyo") pour des coordonnées données.
+     */
+    suspend fun getTimezoneFromCoords(latitude: Double, longitude: Double, context: Context): String? {
+        val key = Pair(roundCoord2(latitude), roundCoord2(longitude))
+        timezoneCache[key]?.let { return it }
+
+        return timezoneMutex.withLock {
+            timezoneCache[key]?.let { return@withLock it }
+
+            val diskCache = getOrCreateTimezoneDiskCache(context)
+            val diskCached = diskCache.get(latitude, longitude)
+            if (diskCached != null) {
+                val isValid = runCatching { java.time.ZoneId.of(diskCached) }.isSuccess
+                if (isValid) {
+                    timezoneCache[key] = diskCached
+                    return@withLock diskCached
+                }
+            }
+
+            try {
+                val response = client.get("https://api.open-meteo.com/v1/forecast") {
+                    parameter("latitude", latitude)
+                    parameter("longitude", longitude)
+                    parameter("timezone", "auto")
+                    parameter("forecast_days", 1)
+                }
+                if (response.status.value == 200) {
+                    val bodyText = response.bodyAsText()
+                    val jsonObj = jsonParser.parseToJsonElement(bodyText) as? JsonObject
+                    val tz = jsonObj?.get("timezone")?.jsonPrimitive?.contentOrNull
+                    if (!tz.isNullOrBlank() && runCatching { java.time.ZoneId.of(tz) }.isSuccess) {
+                        timezoneCache[key] = tz
+                        diskCache.put(latitude, longitude, tz)
+                        tz
+                    } else null
+                } else null
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                Log.e("WeatherService", "Erreur lors de la récupération du fuseau horaire : ${e.message}")
+                null
+            }
         }
     }
 
@@ -377,17 +761,21 @@ class WeatherService(private val telemetryManager: TelemetryManager? = null) {
      * Récupère les prévisions de pollen auprès de l'API Google Maps Pollen.
      */
     suspend fun getPollenForecast(latitude: Double, longitude: Double, context: Context): PollenResponse? {
+        val key = Pair(roundCoord2(latitude), roundCoord2(longitude))
+        val now = System.currentTimeMillis()
+        pollenCache[key]?.takeIf { now - it.timestampMs < ENV_FORECAST_TTL_MS }?.let { return it.value }
+
         // L'endpoint pour les prévisions (forecast)
-        val url = "https://pollen.googleapis.com/v1/forecast:lookup"
+        val url = "https://$MAPS_GATEWAY_URL/pollen/v1/forecast:lookup"
 
         // Réutilisation de la sécurité SHA-1 et package name comme pour l'Air Quality
-        val sha1 = getSigningSha1(context) ?: return null
-        val packageName = context.packageName
+
+
 
         return try {
             val response = client.get(url) {
                 // Paramètres de l'API Google
-                parameter("key", BuildConfig.MAPS_API_KEY)
+
                 parameter("location.latitude", latitude)
                 parameter("location.longitude", longitude)
                 parameter("days", 3) // Nombre de jours de prévisions (1 à 5)
@@ -395,12 +783,14 @@ class WeatherService(private val telemetryManager: TelemetryManager? = null) {
                 parameter("plantsDescription", "true")
 
                 // Headers de sécurité pour restreindre l'usage de la clé API à votre app
-                header("X-Android-Package", packageName)
-                header("X-Android-Cert", sha1)
+
+
             }
 
             if (response.status.value == 200) {
-                response.body<PollenResponse>()
+                val result = response.body<PollenResponse>()
+                pollenCache[key] = TimedEntry(result, now)
+                result
             } else {
                 val errorBody = response.body<String>()
                 Log.e("PollenAPI", "Erreur API Google : ${response.status} - $errorBody")
@@ -416,14 +806,30 @@ class WeatherService(private val telemetryManager: TelemetryManager? = null) {
     }
 
     /**
-     * Récupère les textes de vigilance spécifiques au département de l'utilisateur.
+     * Récupère la carte nationale de vigilance Météo-France avec mise en cache mémoire + disque (15 min),
+     * afin de ne pas retélécharger le fichier national complet pour chaque ville ou réveil du Worker.
      */
-    suspend fun getVigilanceForLocation(lat: Double, lon: Double): VigilanceInfos? {
-        val departmentCode = getDepartmentCodeFromLocation(lat, lon) ?: return null
+    private suspend fun getNationalVigilanceMap(): VigilanceMapResponse? = vigilanceMutex.withLock {
+        val now = System.currentTimeMillis()
+        cachedVigilanceMap?.takeIf { now - it.timestampMs < VIGILANCE_TTL_MS }?.let {
+            return@withLock it.value
+        }
+
+        val diskFile = appContext?.let { File(it.cacheDir, "vigilance_encours_cache.json") }
+        if (diskFile != null && diskFile.exists() && now - diskFile.lastModified() < VIGILANCE_TTL_MS) {
+            runCatching {
+                val cached = jsonParser.decodeFromString<VigilanceMapResponse>(diskFile.readText())
+                cachedVigilanceMap = TimedEntry(cached, diskFile.lastModified())
+                return@withLock cached
+            }.onFailure {
+                diskFile.delete()
+            }
+        }
+
         val url = "https://public-api.meteofrance.fr/public/DPVigilance/v1/cartevigilance/encours"
         val apiKey = BuildConfig.METEO_FRANCE_VIGILANCE_API_KEY
 
-        return try {
+        try {
             val response = client.get(url) {
                 header("accept", "*/*")
                 header("apikey", apiKey)
@@ -431,69 +837,89 @@ class WeatherService(private val telemetryManager: TelemetryManager? = null) {
 
             if (response.status.value == 200) {
                 val fullResponse = response.body<VigilanceMapResponse>()
-
-                val now = OffsetDateTime.now()
-
-                // 1. On récupère les périodes qui contiennent notre département
-                val periodsWithDept = fullResponse.product.periods.mapNotNull { period ->
-                    val dept = period.timelaps.domainIds.find { it.domainId == departmentCode }
-                    if (dept != null) period to dept else null
+                cachedVigilanceMap = TimedEntry(fullResponse, now)
+                if (diskFile != null) {
+                    runCatching { diskFile.writeText(jsonParser.encodeToString(fullResponse)) }
                 }
-
-                // 2. Fusionner les alertes par phénomène
-                val mergedAlerts = periodsWithDept
-                    .flatMap { (period, dept) ->
-                        dept.phenomenonItems.map { it to period }
-                    }
-                    .filter { (phenom, _) -> phenom.phenomenonMaxColorId > 1 }
-                    .groupBy { (phenom, _) -> phenom.phenomenonId }
-                    .mapNotNull { (id, pairs) ->
-                        // On traite chaque paire (PhenomenonItem, VigilancePeriod)
-                        val steps = pairs.flatMap { (phenom, period) ->
-                            if (phenom.timelapsItems.isEmpty()) {
-                                // Si pas de timelaps détaillés (ex : Crues), on crée un step couvrant toute la période
-                                listOf(AlertStep(period.beginValidityTime, period.endValidityTime, phenom.phenomenonMaxColorId))
-                            } else {
-                                phenom.timelapsItems.map { AlertStep(it.beginTime, it.endTime, it.colorId) }
-                            }
-                        }
-
-                        // Filtrer les steps qui sont terminés
-                        val filteredSteps = steps.filter {
-                            try {
-                                OffsetDateTime.parse(it.endTime).isAfter(now)
-                            } catch (e: Exception) {
-                            if (e is CancellationException) throw e
-                                true
-                            }
-                        }.sortedBy { it.beginTime }
-
-                        if (filteredSteps.isEmpty()) return@mapNotNull null
-
-                        PhenomenonAlert(
-                            phenomenonId = id,
-                            maxColorId = filteredSteps.maxOf { it.colorId },
-                            steps = filteredSteps
-                        )
-                    }
-
-                // 3. Déterminer le maxColorId global sur les alertes restantes (1 par défaut si vide)
-                val globalMaxColor = mergedAlerts.maxOfOrNull { it.maxColorId } ?: 1
-
-                VigilanceInfos(
-                    departmentCode = departmentCode,
-                    maxColorId = globalMaxColor,
-                    alerts = mergedAlerts
-                )
+                fullResponse
             } else {
                 val errorBody = response.body<String>()
                 Log.e("WeatherService", "Erreur API Carte Vigilance : ${response.status} - $errorBody")
                 telemetryManager?.logEvent("api_error", mapOf("api" to "meteo-france-vigilance", "status" to response.status.value, "error" to errorBody))
-                null
+                cachedVigilanceMap?.value
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             Log.e("WeatherService", "Exception lors de la récupération de la carte vigilance", e)
+            telemetryManager?.logException(e)
+            cachedVigilanceMap?.value
+        }
+    }
+
+    /**
+     * Récupère les textes de vigilance spécifiques au département de l'utilisateur.
+     */
+    suspend fun getVigilanceForLocation(lat: Double, lon: Double): VigilanceInfos? {
+        val departmentCode = getDepartmentCodeFromLocation(lat, lon) ?: return null
+        val fullResponse = getNationalVigilanceMap() ?: return null
+
+        return try {
+            val now = OffsetDateTime.now()
+
+            // 1. On récupère les périodes qui contiennent notre département
+            val periodsWithDept = fullResponse.product.periods.mapNotNull { period ->
+                val dept = period.timelaps.domainIds.find { it.domainId == departmentCode }
+                if (dept != null) period to dept else null
+            }
+
+            // 2. Fusionner les alertes par phénomène
+            val mergedAlerts = periodsWithDept
+                .flatMap { (period, dept) ->
+                    dept.phenomenonItems.map { it to period }
+                }
+                .filter { (phenom, _) -> phenom.phenomenonMaxColorId > 1 }
+                .groupBy { (phenom, _) -> phenom.phenomenonId }
+                .mapNotNull { (id, pairs) ->
+                    // On traite chaque paire (PhenomenonItem, VigilancePeriod)
+                    val steps = pairs.flatMap { (phenom, period) ->
+                        if (phenom.timelapsItems.isEmpty()) {
+                            // Si pas de timelaps détaillés (ex : Crues), on crée un step couvrant toute la période
+                            listOf(AlertStep(period.beginValidityTime, period.endValidityTime, phenom.phenomenonMaxColorId))
+                        } else {
+                            phenom.timelapsItems.map { AlertStep(it.beginTime, it.endTime, it.colorId) }
+                        }
+                    }
+
+                    // Filtrer les steps qui sont terminés
+                    val filteredSteps = steps.filter {
+                        try {
+                            OffsetDateTime.parse(it.endTime).isAfter(now)
+                        } catch (e: Exception) {
+                            if (e is CancellationException) throw e
+                            true
+                        }
+                    }.sortedBy { it.beginTime }
+
+                    if (filteredSteps.isEmpty()) return@mapNotNull null
+
+                    PhenomenonAlert(
+                        phenomenonId = id,
+                        maxColorId = filteredSteps.maxOf { it.colorId },
+                        steps = filteredSteps
+                    )
+                }
+
+            // 3. Déterminer le maxColorId global sur les alertes restantes (1 par défaut si vide)
+            val globalMaxColor = mergedAlerts.maxOfOrNull { it.maxColorId } ?: 1
+
+            VigilanceInfos(
+                departmentCode = departmentCode,
+                maxColorId = globalMaxColor,
+                alerts = mergedAlerts
+            )
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.e("WeatherService", "Exception lors du traitement de la carte vigilance", e)
             telemetryManager?.logException(e)
             null
         }
@@ -502,7 +928,19 @@ class WeatherService(private val telemetryManager: TelemetryManager? = null) {
     /**
      * Récupère les prévisions de pluie dans l'heure de Météo-France.
      */
-    suspend fun getRainWithinHour(lat: Double, lon: Double): MeteoFranceRainResponse? {
+    suspend fun getRainWithinHour(
+        lat: Double,
+        lon: Double,
+        forceRefresh: Boolean = false
+    ): MeteoFranceRainResponse? {
+        val key = Pair(roundCoord3(lat), roundCoord3(lon))
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            rainWithinHourCache[key]?.takeIf { now - it.timestampMs < RAIN_WITHIN_HOUR_TTL_MS }?.let {
+                return it.value
+            }
+        }
+
         val url = "https://webservice.meteofrance.com/v3/rain"
         val token = "__Wj7dVSTjV9YGu1guveLyDq0g7S7TfTjaHBTPTpO0kj8__"
 
@@ -514,7 +952,9 @@ class WeatherService(private val telemetryManager: TelemetryManager? = null) {
             }
 
             if (response.status.value == 200) {
-                response.body<MeteoFranceRainResponse>()
+                val result = response.body<MeteoFranceRainResponse>()
+                rainWithinHourCache[key] = TimedEntry(result, now)
+                result
             } else {
                 val errorBody = response.body<String>()
                 Log.e("WeatherService", "Erreur API Rain Within Hour : ${response.status} - $errorBody")
@@ -527,50 +967,59 @@ class WeatherService(private val telemetryManager: TelemetryManager? = null) {
         }
     }
 
-    // Placeholder pour la fonction de localisation du département
+    /**
+     * Récupère le code du département pour des coordonnées (lat, lon).
+     * Utilise l'intersection spatiale avec le GeoJSON officiel de Météo-France (avec enclaves fusionnées).
+     */
     private suspend fun getDepartmentCodeFromLocation(lat: Double, lon: Double): String? {
-        // On commence avec une précision élevée (ex : 6 décimales)
-        // ou la précision actuelle si nécessaire.
-        var precision = 6
+        val key = Pair(roundCoord3(lat), roundCoord3(lon))
+        departmentCodeCache[key]?.let { cached ->
+            return if (cached == NO_DEPT_SENTINEL) null else cached
+        }
 
-        while (precision >= 0) {
-            // Formate les coordonnées avec le nombre de décimales actuel
-            val formattedLat = String.format(JavaLocale.US, "%.${precision}f", lat)
-            val formattedLon = String.format(JavaLocale.US, "%.${precision}f", lon)
+        try {
+            val domainCode = vigilanceDomainProvider.getVigilanceDomain(lat, lon)
+            if (!domainCode.isNullOrBlank()) {
+                val formatted = formatDeptCode(domainCode)
+                departmentCodeCache[key] = formatted
+                Log.d("WeatherService", "Département trouvé via GeoJSON Météo-France : $formatted")
+                return formatted
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.e("WeatherService", "Erreur lors de la recherche spatiale du domaine de vigilance", e)
+        }
 
-            val url = "https://api-adresse.data.gouv.fr/reverse/?lat=$formattedLat&lon=$formattedLon"
-
+        // Fallback secours : API Pluie Météo-France (/v3/rain), limité à la France métropolitaine / Corse
+        if (lat in 41.0..51.5 && lon in -5.5..10.0) {
             try {
-                val response = client.get(url)
-
-                if (response.status.value == 200) {
-                    val fullResponse = response.body<GovernmentInvertedGeocodingAPIResponse>()
-
-                    // Vérifie si on a au moins un résultat
-                    val feature = fullResponse.features.firstOrNull()
-                    if (feature != null) {
-                        // Succès : on renvoie les 2 premiers chiffres du code postal
-                        return feature.properties.postcode.substring(0, 2)
-                    }
-                    // Si la liste est vide, la boucle continue et réduit la précision
+                val rainData = getRainWithinHour(lat, lon)
+                val deptFromRain = rainData?.properties?.frenchDepartment
+                if (!deptFromRain.isNullOrBlank()) {
+                    val formatted = formatDeptCode(deptFromRain)
+                    departmentCodeCache[key] = formatted
+                    Log.d("WeatherService", "Département trouvé via Météo-France Rain API : $formatted")
+                    return formatted
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                Log.e("WeatherService", "Erreur Geocoding à la précision $precision : ${e.message}")
-                telemetryManager?.logException(e)
-                // En cas d'erreur réseau, on peut choisir d'arrêter ou de continuer
-                return null
+                Log.e("WeatherService", "Erreur Météo-France Rain API", e)
             }
-
-            Log.d("WeatherService", "Aucun résultat à $precision décimales, réduction de la précision...")
-            precision--
         }
 
-        // Si on arrive ici, aucune précision n'a donné de résultat
         return null
     }
 
-    suspend fun getCurrentWeather(positions: List<Pair<Double, Double>>) : Map<Pair<Double, Double>, CurrentWeatherReading>? {
+    private fun formatDeptCode(dept: String): String {
+        val trimmed = dept.trim()
+        return if (trimmed.length == 1 && trimmed.all { it.isDigit() }) {
+            "0$trimmed"
+        } else {
+            trimmed
+        }
+    }
+
+    suspend fun getCurrentWeather(positions: List<Pair<Double, Double>>): Map<Pair<Double, Double>, CurrentWeatherReading>? {
         val apiUrl = "https://api.open-meteo.com/v1/forecast"
 
         try {
@@ -622,353 +1071,226 @@ class WeatherService(private val telemetryManager: TelemetryManager? = null) {
         }
     }
 
-    /**
-     * Récupère l'intégralité des prévisions pour une période étendue.
-     * C'est la fonction que le WeatherCache utilisera.
-     */
-    suspend fun getForecast(
-        latitude: Double,
-        longitude: Double,
-        models: List<String>,
-        startDate: LocalDate,
-        endDate: LocalDate
-    ): Map<String, Pair<List<AllHourlyVarsReading>, List<DailyReading>>>? {
-        val apiUrl = "https://api.open-meteo.com/v1/forecast"
-        val localZoneId = ZoneId.systemDefault()
+    fun getPointIndex(lon: Double, lat: Double, forceGlobal: Boolean = false): Long {
+        val AROME = !forceGlobal && shouldUseAROME(lon, lat)
+        return if (AROME) {
+            // Grille France 0.025° (717 x 1121)
+            val rowY = ((55.4 - lat) / 0.025).roundToInt()
+            val colX = ((lon + 12.0) / 0.025).roundToInt()
+            rowY.toLong() * 1121L + colX.toLong()
+        } else {
+            // Grille Mondiale 0.25° (721 x 1440)
+            val rowY = ((90.0 - lat) / 0.25).roundToInt()
+            val colX = ((lon + 180.0) / 0.25).roundToInt() % 1440
+            rowY.toLong() * 1440L + colX.toLong()
+        }
+    }
 
-        return try {
-            val response = client.get(apiUrl) {
-                parameter("latitude", latitude)
-                parameter("longitude", longitude)
-                parameter("models", models.joinToString(","))
-                parameter("hourly", getHourlyVariables().joinToString(","))
-                parameter("daily", getDailyVariables().joinToString(","))
-                parameter("timezone", localZoneId.id)
-                parameter("start_date", startDate.format(DateTimeFormatter.ISO_LOCAL_DATE))
-                parameter("end_date", endDate.format(DateTimeFormatter.ISO_LOCAL_DATE))
-            }
+    fun getRangeForLocation(lon: Double, lat: Double, pointByteSize: Int, forceGlobal: Boolean = false): Pair<Long, Long> {
+        val pointIndex = getPointIndex(lon, lat, forceGlobal)
+        val byteStart = pointIndex * pointByteSize.toLong()
+        val byteEnd = byteStart + pointByteSize.toLong() - 1
+        return Pair(byteStart, byteEnd)
+    }
 
-            Log.d("WeatherService", "Status: ${response.status}")
+    fun shouldUseAROME(lon: Double, lat: Double): Boolean {
+        // 1. Boîte englobante
+        if (lat !in 37.5..55.375) {
+            return false
+        }
 
-            if (response.status.value == 200) {
-                val responseBody = response.body<WeatherApiResponse>()
-                return models.associateWith { model ->
-                    Pair(
-                        parseHourlyData(responseBody, model, models.size > 1) as List<AllHourlyVarsReading>,
-                        parseDailyData(responseBody, model, models.size > 1) as List<DailyReading>
-                    )
-                }
+        // 2. Demi-largeur conique Lambert (symétrique autour du méridien 2.0°E)
+        var halfWidth = 10.175 + (13.875 - 10.175) * ((lat - 37.5) / (54.15 - 37.5))
+
+        // 3. Correction de l'arc conique supérieur (Nord de la France)
+        if (lat > 54.15) {
+            val maxConic = sqrt((55.375 - lat) / 0.006363)
+            halfWidth = halfWidth.coerceAtMost(maxConic)
+        }
+
+        return abs(lon - 2.0) <= halfWidth
+    }
+
+    suspend fun getAromeMetadata(): CDNMeteoMetadata? = metadataMutex.withLock {
+        val now = System.currentTimeMillis()
+        cachedAromeMeta?.takeIf { now - it.timestampMs < METADATA_TTL_MS }?.let { return@withLock it.value }
+
+        val url = "https://weatherdata.19374629.xyz/arome_short_term_metadata.json"
+        try {
+            val response = client.get(url)
+            if (response.status.value / 100 == 2) {
+                val meta = response.body<CDNMeteoMetadata>()
+                cachedAromeMeta = TimedEntry(meta, now)
+                meta
             } else {
-                val errorText = response.body<String>()
-                Log.e("WeatherService", "Erreur API : $errorText")
-                telemetryManager?.logEvent("api_error", mapOf("api" to "open-meteo", "status" to response.status.value, "error" to errorText))
-                return null
+                Log.e("WeatherService", "Error fetching AROME metadata: ${response.status}")
+                throw Exception("Error fetching AROME metadata: ${response.status}")
             }
-
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            Log.e("getForecast", "Erreur lors de la récupération des prévisions complètes: ${e.message}")
+            Log.e("WeatherService", "Exception fetching AROME metadata: ${e.message}")
             telemetryManager?.logException(e)
             null
         }
     }
 
-    suspend fun getEnsembleForecast(
-        latitude: Double,
-        longitude: Double,
-        model: String,
-        startDate: LocalDate,
-        endDate: LocalDate
-    ): Pair<List<AllHourlyVarsReading>, List<DailyReading>>? {
-        val ensembleApiUrl = "https://ensemble-api.open-meteo.com/v1/ensemble"
-        val localZoneId = ZoneId.systemDefault()
-
-        val ensembleVariables = mutableListOf(
-            "temperature_2m", "relative_humidity_2m", "dewpoint_2m", "apparent_temperature",
-            "precipitation", "rain", "snowfall", "windspeed_10m", "wind_direction_10m", "cloudcover",
-            "pressure_msl", "weather_code", "shortwave_radiation_instant", "direct_radiation_instant",
-            "diffuse_radiation_instant", "wind_gusts_10m"
-        )
-
-        // Visibility is only supported by GFS and UKMO ensembles
-        if (model.contains("gfs") || model.contains("ukmo")) {
-            ensembleVariables.add("visibility")
+    /**
+     * Vérifie si les coordonnées fournies sont situées dans le domaine de France
+     * défini par les métadonnées AROME (bounds : latMin <= lat <= latMax && lonMin <= lon <= lonMax).
+     */
+    suspend fun isPointInFranceDomain(lat: Double, lon: Double): Boolean {
+        val meta = getAromeMetadata()
+        val bounds = meta?.bounds
+        return if (bounds != null) {
+            bounds.contains(lat, lon)
+        } else {
+            isPointInFranceDomainSync(lat, lon)
         }
+    }
 
-        // Snow Depth is only supported by GFS, IFS and GEM
-        if (model.contains("gfs") || model.contains("ifs") || model.contains("gem")) {
-            ensembleVariables.add("snow_depth")
+    /**
+     * Vérification synchrone utilisant les métadonnées en cache ou les bornes par défaut du domaine France.
+     */
+    fun isPointInFranceDomainSync(lat: Double, lon: Double): Boolean {
+        val bounds = cachedAromeMeta?.value?.bounds
+        return if (bounds != null) {
+            bounds.contains(lat, lon)
+        } else {
+            lat in 37.5..55.4 && lon in -12.0..16.0
         }
+    }
 
+    suspend fun getIfsMetadata(): CDNMeteoMetadata? = metadataMutex.withLock {
+        val now = System.currentTimeMillis()
+        cachedIfsMeta?.takeIf { now - it.timestampMs < METADATA_TTL_MS }?.let { return@withLock it.value }
+
+        val url = "https://weatherdata.19374629.xyz/ifs_short_term_metadata.json"
+        try {
+            val response = client.get(url)
+            if (response.status.value / 100 == 2) {
+                val meta = response.body<CDNMeteoMetadata>()
+                cachedIfsMeta = TimedEntry(meta, now)
+                meta
+            } else {
+                Log.e("WeatherService", "Error fetching IFS metadata: ${response.status}")
+                throw Exception("Error fetching IFS metadata: ${response.status}")
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.e("WeatherService", "Exception fetching IFS metadata: ${e.message}")
+            telemetryManager?.logException(e)
+            null
+        }
+    }
+
+    suspend fun getExtendedMetadata(): CDNMeteoMetadata? = metadataMutex.withLock {
+        val now = System.currentTimeMillis()
+        cachedExtendedMeta?.takeIf { now - it.timestampMs < METADATA_TTL_MS }?.let { return@withLock it.value }
+
+        val url = "https://weatherdata.19374629.xyz/global_extended_forecast_metadata.json"
+        try {
+            val response = client.get(url)
+            if (response.status.value / 100 == 2) {
+                val meta = response.body<CDNMeteoMetadata>()
+                cachedExtendedMeta = TimedEntry(meta, now)
+                meta
+            } else {
+                Log.e("WeatherService", "Error fetching Extended metadata: ${response.status}")
+                throw Exception("Error fetching Extended metadata: ${response.status}")
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.e("WeatherService", "Exception fetching Extended metadata: ${e.message}")
+            telemetryManager?.logException(e)
+            null
+        }
+    }
+
+    suspend fun downloadShortTermMeta(lon: Double, lat: Double): CDNMeteoMetadata? {
+        val useAROME = shouldUseAROME(lon, lat)
+        return if (useAROME) getAromeMetadata() else getIfsMetadata()
+    }
+
+    suspend fun downloadExtendedMeta(): CDNMeteoMetadata? {
+        return getExtendedMetadata()
+    }
+
+    /**
+     * Télécharge une tranche binaire stricte (HTTP 206 Partial Content uniquement) en streaming,
+     * afin d'interdire tout téléchargement accidentel du fichier complet (1,7 à 6 Go) si un proxy/CDN répond 200 OK.
+     */
+    private suspend fun fetchRangeBytes(url: String, range: Pair<Long, Long>): ByteArray {
+        val expectedLength = (range.second - range.first + 1L)
+        val maxAllowedLength = max(expectedLength * 2L, 65_536L)
+
+        return client.prepareGet(url) {
+            header(HttpHeaders.Range, "bytes=${range.first}-${range.second}")
+            header(HttpHeaders.AcceptEncoding, "identity")
+        }.execute { response ->
+            if (response.status != HttpStatusCode.PartialContent) {
+                throw IllegalStateException("Expected 206 Partial Content for $url, got ${response.status}")
+            }
+            val contentLength = response.contentLength()
+            if (contentLength != null && (contentLength <= 0L || contentLength > maxAllowedLength)) {
+                throw IllegalStateException("Refusing oversized range payload ($contentLength bytes) from $url")
+            }
+            val bytesToRead = (contentLength ?: expectedLength).toInt()
+            response.readBytes(bytesToRead)
+        }
+    }
+
+    suspend fun getShortTermForecast(
+        lon: Double,
+        lat: Double,
+        context: Context,
+        metadata: CDNMeteoMetadata? = null
+    ): Pair<ShortTermPointPayload, LocalDateTime>? {
         return try {
-            // 1. Fetch ensemble members
-            val response = client.get(ensembleApiUrl) {
-                parameter("latitude", latitude)
-                parameter("longitude", longitude)
-                parameter("models", model)
-                parameter("hourly", ensembleVariables.joinToString(","))
-                parameter("timezone", localZoneId.id)
-                parameter("start_date", startDate.format(DateTimeFormatter.ISO_LOCAL_DATE))
-                parameter("end_date", endDate.format(DateTimeFormatter.ISO_LOCAL_DATE))
+            val useAROME = shouldUseAROME(lon, lat)
+            val meta = metadata
+                ?: (if (useAROME) getAromeMetadata() else getIfsMetadata())
+                ?: throw Exception("Failed to get short-term metadata")
+            val range = getRangeForLocation(lon, lat, meta.pointByteSize)
+            val binUrl = if (useAROME) {
+                "https://weatherdata.19374629.xyz/arome_short_term.bin"
+            } else {
+                "https://weatherdata.19374629.xyz/ifs_short_term.bin"
             }
 
-            if (response.status.value != 200) return null
-            val ensembleResponseBody = response.body<WeatherApiResponse>()
-            val times = ensembleResponseBody.getDeterministicHourlyData("time") ?: return null
-            
-            // 2. Calculate stats for each variable
-            val statsMap = ensembleVariables.filter { it != "weather_code" }.associateWith { variable ->
-                val matrix = ensembleResponseBody.getEnsembleData(variable)
-                if (matrix != null) calculateEnsembleStats(matrix) else null
-            }
+            val bytes = fetchRangeBytes(binUrl, range)
+            val response = ShortTermPointPayload.parseFrom(bytes)
+            val runUTC = meta.latestRunDatetimeUtc.toEventLocalDateTime(context)
+                ?: throw Exception("Unable to get LocalDateTime from the metadata")
 
-            val wmoMatrix = ensembleResponseBody.getEnsembleData("weather_code")
-            val wmoStats = if (wmoMatrix != null) calculateWmoEnsembleStats(wmoMatrix) else null
-
-            // 3. Build AllHourlyVarsReading from stats
-            val mergedHourly = times.indices.map { index ->
-                val hourStats = mutableMapOf<String, EnsembleStat>()
-                statsMap.keys.forEach { v ->
-                    statsMap[v]?.getOrNull(index)?.let { hourStats[v] = it }
-                }
-
-                val temp = hourStats["temperature_2m"]?.avg
-                val windSpeed = hourStats["windspeed_10m"]?.avg
-                val windGusts = hourStats["wind_gusts_10m"]?.avg
-                val windDir = hourStats["wind_direction_10m"]?.avg
-                val shortwaveRadiation = hourStats["shortwave_radiation_instant"]?.avg
-                val directRadiation = hourStats["direct_radiation_instant"]?.avg
-                val diffuseRadiation = hourStats["diffuse_radiation_instant"]?.avg
-
-                AllHourlyVarsReading(
-                    time = LocalDateTime.parse(times[index] as String),
-                    temperature = temp,
-                    apparentTemperature = hourStats["apparent_temperature"]?.avg,
-                    precipitationData = PrecipitationData(
-                        precipitation = hourStats["precipitation"]?.avg,
-                        rain = hourStats["rain"]?.avg,
-                        snowfall = hourStats["snowfall"]?.avg,
-                        precipitationProbability = null, 
-                        snowDepth = (hourStats["snow_depth"]?.avg?.times(100.0))?.toInt()
-                    ),
-                    wind = WindData(
-                        windspeed = windSpeed,
-                        windGusts = windGusts,
-                        windDirection = windDir
-                    ),
-                    skyInfo = SkyInfoData(
-                        cloudcoverTotal = hourStats["cloudcover"]?.avg?.toInt(),
-                        cloudcoverLow = null,
-                        cloudcoverMid = null,
-                        cloudcoverHigh = null,
-                        shortwaveRadiation = shortwaveRadiation,
-                        directRadiation = directRadiation,
-                        diffuseRadiation = diffuseRadiation,
-                        opacity = null,
-                        uvIndex = null,
-                        visibility = hourStats["visibility"]?.avg?.toInt()
-                    ),
-                    pressure = hourStats["pressure_msl"]?.avg?.toInt(),
-                    humidity = hourStats["relative_humidity_2m"]?.avg?.toInt(),
-                    dewpoint = hourStats["dewpoint_2m"]?.avg,
-                    wmo = wmoStats?.getOrNull(index)?.worst,
-                    ensembleStats = hourStats,
-                    wmoEnsemble = wmoStats?.getOrNull(index)
-                )
-            }
-
-            // 4. Derive DailyReading from hourly averages
-            val dailyReadings = mergedHourly.groupBy { it.time.toLocalDate() }.map { (date, hourlyList) ->
-                val dailyWmoEnsemble = if (hourlyList.any { it.wmoEnsemble != null }) {
-                    WmoEnsembleStat(
-                        best = hourlyList.mapNotNull { it.wmoEnsemble?.best }.minOrNull() ?: 0,
-                        worst = hourlyList.mapNotNull { it.wmoEnsemble?.worst }.maxOrNull() ?: 0
-                    )
-                } else null
-
-                val dailyPrecip = if (hourlyList.any { it.precipitationData.precipitation != null }) {
-                    hourlyList.mapNotNull { it.precipitationData.precipitation }.sum()
-                } else null
-
-                DailyReading(
-                    date = date,
-                    maxTemperature = hourlyList.mapNotNull { it.temperature }.maxOrNull(),
-                    minTemperature = hourlyList.mapNotNull { it.temperature }.minOrNull(),
-                    precipitation = dailyPrecip,
-                    maxWind = WindData(
-                        windspeed = hourlyList.mapNotNull { it.wind.windspeed }.maxOrNull(),
-                        windGusts = null,
-                        windDirection = hourlyList.firstOrNull { it.wind.windspeed == hourlyList.mapNotNull { h -> h.wind.windspeed }.maxOrNull() }?.wind?.windDirection
-                    ),
-                    maxUvIndex = null,
-                    wmo = dailyWmoEnsemble?.worst,
-                    sunset = "",
-                    sunrise = "",
-                    wmoEnsemble = dailyWmoEnsemble
-                )
-            }
-
-            Pair(mergedHourly, dailyReadings)
-
+            Pair(response, runUTC)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            Log.e("getEnsembleForecast", "Error fetching ensemble forecast: ${e.message}")
-            telemetryManager?.logException(e)
+            Log.e("WeatherService", "Error in getShortTermForecast: ${e.message}")
             null
         }
     }
 
-    private fun getHourlyVariables(): List<String> {
-        return listOf(
-            "temperature_2m", "apparent_temperature", "precipitation", "rain", "showers", "snowfall",
-            "cloudcover", "cloudcover_low", "cloudcover_mid", "cloudcover_high", "weather_code",
-            "windspeed_10m", "wind_direction_10m", "pressure_msl", "relative_humidity_2m", "dewpoint_2m",
-            "precipitation_probability", "snow_depth", "shortwave_radiation_instant", "direct_radiation_instant",
-            "diffuse_radiation_instant", "uv_index", "visibility", "wind_gusts_10m"
-        )
-    }
+    suspend fun getExtendedForecast(
+        lon: Double,
+        lat: Double,
+        context: Context,
+        metadata: CDNMeteoMetadata? = null
+    ): Pair<ExtendedForecastPointPayload, LocalDateTime>? {
+        return try {
+            val meta = metadata ?: getExtendedMetadata() ?: throw Exception("Failed to get metadata from extended forecast")
+            val range = getRangeForLocation(lon, lat, meta.pointByteSize, true)
 
-    private fun getModelPrefixedName(variableName: String, model: String, isMultiModel: Boolean): String {
-        return if (isMultiModel) "${variableName}_$model" else variableName
-    }
+            val bytes = fetchRangeBytes("https://weatherdata.19374629.xyz/global_extended_forecast.bin", range)
+            val response = ExtendedForecastPointPayload.parseFrom(bytes)
 
-    private fun Double?.safeToInt(): Int? {
-        return if (this == null || this.isNaN()) null else this.toInt()
-    }
+            val runUTC = meta.latestRunDatetimeUtc.toEventLocalDateTime(context)
+                ?: throw Exception("Unable to get LocalDateTime from the metadata")
 
-    private fun parseHourlyData(response: WeatherApiResponse, model: String, isMultiModel: Boolean): List<AllHourlyVarsReading>? {
-        try {
-            val times = response.getDeterministicHourlyData("time") ?: return null
-
-            val temp = response.getDeterministicHourlyData(getModelPrefixedName("temperature_2m", model, isMultiModel))
-            val appTemp = response.getDeterministicHourlyData(getModelPrefixedName("apparent_temperature", model, isMultiModel))
-            val precip = response.getDeterministicHourlyData(getModelPrefixedName("precipitation", model, isMultiModel))
-            val precipProb = response.getDeterministicHourlyData(getModelPrefixedName("precipitation_probability", model, isMultiModel))
-            val rain = response.getDeterministicHourlyData(getModelPrefixedName("rain", model, isMultiModel))
-            val showers = response.getDeterministicHourlyData(getModelPrefixedName("showers", model, isMultiModel))
-            val snowfall = response.getDeterministicHourlyData(getModelPrefixedName("snowfall", model, isMultiModel))
-            val snowDepth = response.getDeterministicHourlyData(getModelPrefixedName("snow_depth", model, isMultiModel))
-            val cloud = response.getDeterministicHourlyData(getModelPrefixedName("cloudcover", model, isMultiModel))
-            val cloudLow = response.getDeterministicHourlyData(getModelPrefixedName("cloudcover_low", model, isMultiModel))
-            val cloudMid = response.getDeterministicHourlyData(getModelPrefixedName("cloudcover_mid", model, isMultiModel))
-            val cloudHigh = response.getDeterministicHourlyData(getModelPrefixedName("cloudcover_high", model, isMultiModel))
-            val ghi = response.getDeterministicHourlyData(getModelPrefixedName("shortwave_radiation_instant", model, isMultiModel))
-            val dhi = response.getDeterministicHourlyData(getModelPrefixedName("diffuse_radiation_instant", model, isMultiModel))
-            val dsi = response.getDeterministicHourlyData(getModelPrefixedName("direct_radiation_instant", model, isMultiModel))
-            val wui = response.getDeterministicHourlyData(getModelPrefixedName("uv_index", model, isMultiModel))
-            val visibility = response.getDeterministicHourlyData(getModelPrefixedName("visibility", model, isMultiModel))
-            val windspeed = response.getDeterministicHourlyData(getModelPrefixedName("windspeed_10m", model, isMultiModel))
-            val windDir = response.getDeterministicHourlyData(getModelPrefixedName("wind_direction_10m", model, isMultiModel))
-            val wgust = response.getDeterministicHourlyData(getModelPrefixedName("wind_gusts_10m", model, isMultiModel))
-            val pressure = response.getDeterministicHourlyData(getModelPrefixedName("pressure_msl", model, isMultiModel))
-            val humidity = response.getDeterministicHourlyData(getModelPrefixedName("relative_humidity_2m", model, isMultiModel))
-            val dewpoint = response.getDeterministicHourlyData(getModelPrefixedName("dewpoint_2m", model, isMultiModel))
-            val wmo = response.getDeterministicHourlyData(getModelPrefixedName("weather_code", model, isMultiModel))
-
-            return times.indices.mapNotNull { i ->
-                try {
-                    val ghiVal = (ghi?.getOrNull(i) as? Double).nanToNull()
-                    val dhiVal = (dhi?.getOrNull(i) as? Double).nanToNull()
-                    val o = if (ghiVal != null && dhiVal != null)
-                        (clamp(dhiVal / max(ghiVal, 1.0), 0.0, 1.0) * 100.0).roundToInt()
-                    else null
-
-                    AllHourlyVarsReading(
-                        time = LocalDateTime.parse(times[i] as String),
-                        temperature = (temp?.getOrNull(i) as? Double).nanToNull(),
-                        apparentTemperature = (appTemp?.getOrNull(i) as? Double).nanToNull(),
-                        precipitationData = PrecipitationData(
-                            precipitation = (precip?.getOrNull(i) as? Double).nanToNull(),
-                            precipitationProbability = (precipProb?.getOrNull(i) as? Double).safeToInt(),
-                            rain = if (rain?.getOrNull(i) == null && showers?.getOrNull(i) == null) null else ((rain?.getOrNull(i) as? Double ?: 0.0) + (showers?.getOrNull(i) as? Double ?: 0.0)).nanToNull(),
-                            snowfall = (snowfall?.getOrNull(i) as? Double).nanToNull(),
-                            snowDepth = ((snowDepth?.getOrNull(i) as? Double)?.times(100)).safeToInt()
-                        ),
-                        skyInfo = SkyInfoData(
-                            cloudcoverTotal = (cloud?.getOrNull(i) as? Double).safeToInt(),
-                            cloudcoverLow = (cloudLow?.getOrNull(i) as? Double).safeToInt(),
-                            cloudcoverMid = (cloudMid?.getOrNull(i) as? Double).safeToInt(),
-                            cloudcoverHigh = (cloudHigh?.getOrNull(i) as? Double).safeToInt(),
-                            shortwaveRadiation = (ghi?.getOrNull(i) as? Double).nanToNull(),
-                            directRadiation = (dsi?.getOrNull(i) as? Double).nanToNull(),
-                            diffuseRadiation = (dhi?.getOrNull(i) as? Double).nanToNull(),
-                            opacity = o,
-                            uvIndex = (wui?.getOrNull(i) as? Double).safeToInt(),
-                            visibility = (visibility?.getOrNull(i) as? Double).safeToInt()
-                        ),
-                        wind = WindData(
-                            windspeed = (windspeed?.getOrNull(i) as? Double).nanToNull(),
-                            windGusts = (wgust?.getOrNull(i) as? Double).nanToNull(),
-                            windDirection = (windDir?.getOrNull(i) as? Double).nanToNull()
-                        ),
-                        pressure = (pressure?.getOrNull(i) as? Double).safeToInt(),
-                        humidity = (humidity?.getOrNull(i) as? Double).safeToInt(),
-                        dewpoint = (dewpoint?.getOrNull(i) as? Double).nanToNull(),
-                        wmo = (wmo?.getOrNull(i) as? Double).safeToInt()
-                    )
-                } catch (e: Exception) {
-            if (e is CancellationException) throw e
-                    telemetryManager?.logException(e)
-                    null
-                }
-            }
+            Pair(response, runUTC)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            telemetryManager?.logException(e)
-            return null
-        }
-    }
-
-    private fun getDailyVariables(): List<String> {
-        return listOf(
-            "temperature_2m_max", "temperature_2m_min", "precipitation_sum", "wind_speed_10m_max", "wind_direction_10m_dominant",
-            "wind_gusts_10m_max", "uv_index_max", "weather_code", "sunset", "sunrise"
-        )
-    }
-
-    private fun parseDailyData(response: WeatherApiResponse, model: String, isMultiModel: Boolean): List<DailyReading>? {
-        try {
-            val times = response.getDeterministicDailyData("time") ?: return null
-
-            val tempMax = response.getDeterministicDailyData(getModelPrefixedName("temperature_2m_max", model, isMultiModel))
-            val tempMin = response.getDeterministicDailyData(getModelPrefixedName("temperature_2m_min", model, isMultiModel))
-            val precip = response.getDeterministicDailyData(getModelPrefixedName("precipitation_sum", model, isMultiModel))
-            val windSpeed = response.getDeterministicDailyData(getModelPrefixedName("wind_speed_10m_max", model, isMultiModel))
-            val windDirection = response.getDeterministicDailyData(getModelPrefixedName("wind_direction_10m_dominant", model, isMultiModel))
-            val windGusts = response.getDeterministicDailyData(getModelPrefixedName("wind_gusts_10m_max", model, isMultiModel))
-            val uvIndex = response.getDeterministicDailyData(getModelPrefixedName("uv_index_max", model, isMultiModel))
-            val sunset = response.getDeterministicDailyData(getModelPrefixedName("sunset", model, isMultiModel))
-            val sunrise = response.getDeterministicDailyData(getModelPrefixedName("sunrise", model, isMultiModel))
-            val wmo = response.getDeterministicDailyData(getModelPrefixedName("weather_code", model, isMultiModel))
-
-            return times.indices.mapNotNull { i ->
-                try {
-                    DailyReading(
-                        date = LocalDate.parse(times[i] as String),
-                        maxTemperature = (tempMax?.getOrNull(i) as? Double).nanToNull(),
-                        minTemperature = (tempMin?.getOrNull(i) as? Double).nanToNull(),
-                        precipitation = (precip?.getOrNull(i) as? Double).nanToNull(),
-                        maxWind = WindData(
-                            windspeed = (windSpeed?.getOrNull(i) as? Double).nanToNull(),
-                            windGusts = (windGusts?.getOrNull(i) as? Double).nanToNull(),
-                            windDirection = (windDirection?.getOrNull(i) as? Double).nanToNull()
-                        ),
-                        maxUvIndex = (uvIndex?.getOrNull(i) as? Double).safeToInt(),
-                        wmo = (wmo?.getOrNull(i) as? Double).safeToInt(),
-                        sunset = sunset?.getOrNull(i) as? String ?: "",
-                        sunrise = sunrise?.getOrNull(i) as? String ?: ""
-                    )
-                } catch (e: Exception) {
-            if (e is CancellationException) throw e
-                    telemetryManager?.logException(e)
-                    null
-                }
-            }
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            Log.e("WeatherServiceParser", "Erreur majeure lors du parsing des données journalières", e)
-            telemetryManager?.logException(e)
-            return null
+            Log.e("WeatherService", "Error in getExtendedForecast: ${e.message}")
+            null
         }
     }
 
@@ -993,24 +1315,31 @@ class WeatherService(private val telemetryManager: TelemetryManager? = null) {
     }
 
     fun close() {
-        client.close()
+        if (!isSharedInstance) {
+            client.close()
+        }
     }
 
-    suspend fun getPolicyUpdateInfo(): PolicyUpdateInfo? {
-        return try {
-            val responseText = client.get("https://raw.githubusercontent.com/AstralArchitect/AstralArchitect.github.io/refs/heads/main/TheMeteo-privacy-policy/last-updates.json").bodyAsText()
-            jsonParser.decodeFromString<PolicyUpdateInfo>(responseText)
+    suspend fun getPolicyUpdateInfo(): PolicyUpdateInfo? = policyMutex.withLock {
+        val now = System.currentTimeMillis()
+        cachedPolicyInfo?.takeIf { now - it.timestampMs < POLICY_TTL_MS }?.let { return@withLock it.value }
+
+        try {
+            val responseText = client.get("https://themeteodocs.19374629.xyz/last-updates.json").bodyAsText()
+            val decoded = jsonParser.decodeFromString<PolicyUpdateInfo>(responseText)
+            cachedPolicyInfo = TimedEntry(decoded, now)
+            decoded
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             Log.e("WeatherService", "Error fetching policy updates: ${e.message}")
             telemetryManager?.logException(e)
-            null
+            cachedPolicyInfo?.value
         }
     }
 
     suspend fun getTermsOfUse(): String? {
         return try {
-            client.get("https://astralarchitect.github.io/TheMeteo-privacy-policy/terms.html").body<String>()
+            client.get("https://themeteodocs.19374629.xyz/terms.html").body<String>()
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             Log.e("WeatherService", "Error fetching terms of use: ${e.message}")

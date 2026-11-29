@@ -4,30 +4,44 @@ Copyright (C) 2026  AstralArchitect
  */
 package fr.matthstudio.themeteo.forecastMainActivity
 
+import android.app.Application
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import fr.matthstudio.themeteo.AppStateManager
+import fr.matthstudio.themeteo.BuildConfig
+import fr.matthstudio.themeteo.DefaultScreen
 import fr.matthstudio.themeteo.LocationIdentifier
 import fr.matthstudio.themeteo.PolicyUpdateInfo
 import fr.matthstudio.themeteo.SearchState
+import fr.matthstudio.themeteo.TheMeteo
 import fr.matthstudio.themeteo.UserSettings
-import fr.matthstudio.themeteo.WeatherCache
-import fr.matthstudio.themeteo.BuildConfig
 import fr.matthstudio.themeteo.WeatherDataState
+import fr.matthstudio.themeteo.WeatherParser
 import fr.matthstudio.themeteo.WeatherService
 import fr.matthstudio.themeteo.data.BentoCardType
-import fr.matthstudio.themeteo.data.ForecastType
+import fr.matthstudio.themeteo.data.ForecastTechnicalInfo
 import fr.matthstudio.themeteo.data.GpsCoordinates
 import fr.matthstudio.themeteo.data.SavedLocation
-import fr.matthstudio.themeteo.data.WeatherModelRegistry
-import fr.matthstudio.themeteo.getHourlyData
+import fr.matthstudio.themeteo.data.TemperatureUnit
+import fr.matthstudio.themeteo.data.ThemeMode
+import fr.matthstudio.themeteo.data.UserLocationsRepository
+import fr.matthstudio.themeteo.data.UserSettingsRepository
+import fr.matthstudio.themeteo.data.WindUnit
+import fr.matthstudio.themeteo.rainMapActivity.RadarPreviewData
+import fr.matthstudio.themeteo.rainMapActivity.RadarRepository
 import fr.matthstudio.themeteo.telemetry.TelemetryManager
 import fr.matthstudio.themeteo.utilClasses.EnvironmentalUIModel
+import fr.matthstudio.themeteo.utilClasses.FullSunCalculator
 import fr.matthstudio.themeteo.utilClasses.FullSunData
+import fr.matthstudio.themeteo.utilClasses.MoonCalculator
 import fr.matthstudio.themeteo.utilClasses.MoonData
 import fr.matthstudio.themeteo.utilClasses.mapToEnvironmentalUI
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,16 +50,23 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import java.util.Calendar
+import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
-import kotlin.time.Duration.Companion.minutes
 
 /**
  * Ce ViewModel sert d'intermédiaire entre l'UI (WeatherScreen) et la logique de données (WeatherCache).
@@ -54,70 +75,76 @@ import kotlin.time.Duration.Companion.minutes
  */
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class) // Nécessaire pour l'opérateur debounce et flatMapLatest
 class WeatherViewModel(
-    private val weatherCache: WeatherCache,
+    private val weatherParser: WeatherParser,
+    private val userLocationsRepository: UserLocationsRepository,
+    private val userSettingsRepository: UserSettingsRepository,
+    private val appContext: Application,
     private val telemetryManager: TelemetryManager
 ) : ViewModel() {
 
-    val weatherService = WeatherService(telemetryManager)
+    val weatherService: WeatherService = (appContext as TheMeteo).container.weatherService
+    private val radarRepository: RadarRepository = (appContext as TheMeteo).container.radarRepository
 
-    // --- 1. ÉTATS PRINCIPAUX EXPOSÉS À L'UI ---
+    // --- 1. ÉTATS PRINCIPAUX EXPOSÉS À L'UI VIA APPSTATEMANAGER ---
 
     /**
-     * Expose la localisation actuellement sélectionnée depuis le WeatherCache.
+     * Expose la localisation actuellement sélectionnée depuis AppStateManager.
      */
-    val selectedLocation: StateFlow<LocationIdentifier> = weatherCache.selectedLocation
+    val selectedLocation: StateFlow<LocationIdentifier> = AppStateManager.selectedLocation
 
     /**
      * Un flux qui émet toutes les secondes pour les mises à jour en temps réel.
      */
-    private val ticker = kotlinx.coroutines.flow.flow {
+    private val ticker = flow {
         while (true) {
             emit(Unit)
-            kotlinx.coroutines.delay(1_000)
+            kotlinx.coroutines.delay(1_000.milliseconds)
         }
     }
 
     /**
-     * Données solaires calculées centralement dans le cache.
+     * Données solaires calculées centralement dans AppStateManager.
      */
-    val sunData: StateFlow<FullSunData?> = weatherCache.sunData
+    val sunData: StateFlow<FullSunData?> = AppStateManager.sunData
 
     /**
-     * Données lunaires calculées centralement dans le cache.
+     * Données lunaires calculées centralement dans AppStateManager.
      */
-    val moonData: StateFlow<MoonData?> = weatherCache.moonData
+    val moonData: StateFlow<MoonData?> = AppStateManager.moonData
+
+    private val defaultUserSettings = UserSettings(true, LocationIdentifier.CurrentUserLocation, DefaultScreen.FORECAST_MAIN, true, TemperatureUnit.CELSIUS, WindUnit.KPH, "PENDING", false, null, null, false, true, false, ThemeMode.FIXED, true, true, false)
 
     /**
-     * Expose les paramètres utilisateur (modèle, arrondi, etc.) directement depuis le WeatherCache.
-     * L'UI se mettra à jour automatiquement si les paramètres changent dans le DataStore.
+     * Expose les paramètres utilisateur depuis AppStateManager.
      */
-    val userSettings: StateFlow<UserSettings> = weatherCache.userSettings
+    val userSettings: StateFlow<UserSettings> = AppStateManager.userSettings.map {
+        it ?: defaultUserSettings
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, defaultUserSettings)
 
     /**
      * Expose les positions enregistrées par l'utilisateur depuis le WeatherCache.
      */
-    val savedLocations: StateFlow<List<SavedLocation>> = weatherCache.savedLocations
+    val savedLocations: StateFlow<List<SavedLocation>> = AppStateManager.savedLocations
 
     /**
-     * Expose la position GPS actuelle directement depuis le WeatherCache.
-     * La valeur sera `null` si la localisation n'est pas activée ou pas encore disponible.
+     * Expose la position GPS actuelle depuis AppStateManager.
      */
-    val userLocation: StateFlow<GpsCoordinates?> = weatherCache.currentGpsPosition
+    val userLocation: StateFlow<GpsCoordinates?> = AppStateManager.currentGpsPosition
 
     /**
-     * Expose le nom de la ville actuelle récupéré via géocodage inverse.
+     * Expose le nom de la ville actuelle depuis AppStateManager.
      */
-    val currentCityName: StateFlow<String?> = weatherCache.currentCityName
+    val currentCityName: StateFlow<String?> = AppStateManager.currentCityName
 
     /**
-     * Expose si la permission de localisation est accordée.
+     * Expose si la permission de localisation est accordée depuis AppStateManager.
      */
-    val isLocationPermissionGranted: StateFlow<Boolean> = weatherCache.isLocationPermissionGranted
+    val isLocationPermissionGranted: StateFlow<Boolean> = AppStateManager.isLocationPermissionGranted
 
     /**
      * Expose l'ordre des cartes Bento.
      */
-    val bentoCardsOrder: StateFlow<List<BentoCardType>> = weatherCache.userSettingsRepository.bentoCardsOrder.map { savedOrder: List<BentoCardType> ->
+    val bentoCardsOrder: StateFlow<List<BentoCardType>> = userSettingsRepository.bentoCardsOrder.map { savedOrder: List<BentoCardType> ->
         val currentEntries = BentoCardType.entries
         val result = savedOrder.toMutableList()
         
@@ -173,15 +200,26 @@ class WeatherViewModel(
      */
     fun updateBentoCardsOrder(newOrder: List<BentoCardType>) {
         viewModelScope.launch {
-            weatherCache.userSettingsRepository.updateBentoCardsOrder(newOrder)
+            userSettingsRepository.updateBentoCardsOrder(newOrder)
         }
     }
 
     /**
      * Variable servant à forcer le rafraichissement, elle est incrémentée à chaque appel de refresh()
      */
-    private val _refreshCounter = MutableStateFlow(0)
-    val refreshCounter: StateFlow<Int> = _refreshCounter.asStateFlow()
+    data class RefreshEvent(
+        val counter: Int,
+        val forceRefresh: Boolean,
+        val timestamp: Long = System.currentTimeMillis()
+    )
+
+    private val _refreshEvent = MutableStateFlow(RefreshEvent(counter = 0, forceRefresh = false))
+    val refreshEvent: StateFlow<RefreshEvent> = _refreshEvent.asStateFlow()
+
+    private val _isRefreshing = MutableStateFlow(false)
+    val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
+
+    val refreshCounter: StateFlow<Int> = _refreshEvent.map { it.counter }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
     private val _locationSettingsException = MutableStateFlow<Exception?>(null)
     val locationSettingsException: StateFlow<Exception?> = _locationSettingsException.asStateFlow()
@@ -191,20 +229,69 @@ class WeatherViewModel(
 
     private var remotePolicyUpdateInfo: PolicyUpdateInfo? = null
 
+    private fun resolveCoords(location: LocationIdentifier, gpsCoords: GpsCoordinates?): GpsCoordinates? {
+        val raw = when (location) {
+            is LocationIdentifier.Saved -> GpsCoordinates(location.location.latitude, location.location.longitude)
+            is LocationIdentifier.CurrentUserLocation -> gpsCoords
+        } ?: return null
+
+        // Arrondit les coordonnées à 3 décimales (~100m) pour filtrer le bruit des mises à jour GPS fréquentes (5s)
+        val roundedLat = (raw.latitude * 1000.0).roundToInt() / 1000.0
+        val roundedLon = (raw.longitude * 1000.0).roundToInt() / 1000.0
+        return GpsCoordinates(roundedLat, roundedLon)
+    }
 
     /**
-     * Forecast pour 24 heures à partir de l'heure actuelle
+     * Indique si la localisation actuelle ou sélectionnée est située dans le domaine de France
+     * (défini par les métadonnées AROME). Conditionne l'affichage de la carte rain radar dans le forecast.
      */
     @OptIn(ExperimentalCoroutinesApi::class)
-    val hourlyForecast: StateFlow<WeatherDataState> = combine(
+    val isRainRadarAvailable: StateFlow<Boolean> = combine(
         selectedLocation,
-        userSettings,
+        AppStateManager.currentGpsPosition,
         refreshCounter
-    ) { _, _, _ ->
-        // On combine les trois. Peu importe la valeur reçue,
-        // flatMapLatest relancera le flux ci-dessous.
-    }.flatMapLatest {
-        weatherCache.get(LocalDateTime.now(), 24)
+    ) { loc, gps, _ ->
+        resolveCoords(loc, gps)
+    }.distinctUntilChanged().flatMapLatest { coords ->
+        flow {
+            if (coords != null) {
+                emit(weatherService.isPointInFranceDomain(coords.latitude, coords.longitude))
+            } else {
+                emit(false)
+            }
+        }
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        run {
+            val initialCoords = resolveCoords(AppStateManager.selectedLocation.value, AppStateManager.currentGpsPosition.value)
+            if (initialCoords != null) {
+                weatherService.isPointInFranceDomainSync(initialCoords.latitude, initialCoords.longitude)
+            } else {
+                false
+            }
+        }
+    )
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val next24hForecast: StateFlow<WeatherDataState> = combine(
+        selectedLocation,
+        AppStateManager.currentGpsPosition,
+        _refreshEvent
+    ) { loc, gps, refresh ->
+        Triple(resolveCoords(loc, gps), refresh.counter, refresh.forceRefresh)
+    }.distinctUntilChanged().flatMapLatest { (coords, _, force) ->
+        if (coords != null) {
+            weatherParser.getShortTerm(
+                LocalDateTime.now().withMinute(0).withSecond(0).withNano(0),
+                24,
+                coords.latitude,
+                coords.longitude,
+                forceRefresh = force
+            )
+        } else {
+            flowOf(WeatherDataState.Loading)
+        }
     }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
@@ -212,51 +299,54 @@ class WeatherViewModel(
     )
 
     /**
-     * État "Nuit" centralisé, dérivé des données de prévisions horaires.
-     * Basé sur le rayonnement solaire (shortwave radiation) < 1.0.
+     * État "Nuit" centralisé depuis AppStateManager.
      */
-    val isNight: StateFlow<Boolean> = combine(hourlyForecast) { state ->
-        val now = LocalDateTime.now().withMinute(0).withSecond(0).withNano(0)
-        val reading = state[0].getHourlyData()?.find { it.time == now }
-        val radiation = reading?.skyInfo?.shortwaveRadiation
-        (radiation ?: 1.0) < 1.0
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    val isNight: StateFlow<Boolean> = AppStateManager.isNight
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val dailyForecast: StateFlow<WeatherDataState> = combine(
         selectedLocation,
-        userSettings,
-        refreshCounter
-    ) { _, settings, _ ->
-        WeatherModelRegistry.getMaxPredictionDays(
-            settings.model,
-            settings.forecastType == ForecastType.ENSEMBLE,
-            settings.enableDurationExtension
-        ).toLong()
-    }.flatMapLatest { duration ->
-        weatherCache.get(LocalDate.now(), duration)
+        AppStateManager.currentGpsPosition,
+        _refreshEvent
+    ) { loc, gps, refresh ->
+        Triple(resolveCoords(loc, gps), refresh.counter, refresh.forceRefresh)
+    }.distinctUntilChanged().flatMapLatest { (coords, _, force) ->
+        if (coords != null) {
+            weatherParser.getDaily(
+                LocalDate.now(),
+                8,
+                coords.latitude,
+                coords.longitude,
+                forceRefresh = force
+            )
+        } else {
+            flowOf(WeatherDataState.Loading)
+        }
     }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
         WeatherDataState.Loading
     )
 
-    /**
-     * Flow de WeatherDataState pour les donnnées actuelles à toutes les villes enregistrées.
-     */
     @OptIn(ExperimentalCoroutinesApi::class)
-    val currentWeather: StateFlow<WeatherDataState> = combine(
-        savedLocations,
-        refreshCounter
-    ) { _, _ ->
-        // On combine les deux. Peu importe la valeur reçue,
-        // flatMapLatest relancera le flux ci-dessous.
-    }.flatMapLatest {
-        weatherCache.getCurrentWeatherForSavedLocations()
+    val forecastTechnicalInfo: StateFlow<ForecastTechnicalInfo?> = combine(
+        selectedLocation,
+        AppStateManager.currentGpsPosition,
+        _refreshEvent
+    ) { loc, gps, refresh ->
+        Triple(resolveCoords(loc, gps), refresh.counter, refresh.forceRefresh)
+    }.distinctUntilChanged().flatMapLatest { (coords, _, force) ->
+        flow {
+            if (coords != null) {
+                emit(weatherParser.getTechnicalInfo(coords.latitude, coords.longitude, forceRefresh = force))
+            } else {
+                emit(null)
+            }
+        }
     }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
-        WeatherDataState.Loading
+        null
     )
 
     /**
@@ -265,12 +355,25 @@ class WeatherViewModel(
     @OptIn(ExperimentalCoroutinesApi::class)
     val airQualityResponse: StateFlow<WeatherDataState> = combine(
         selectedLocation,
+        AppStateManager.currentGpsPosition,
         refreshCounter
-    ) { _, _ ->
-        // On combine les deux. Peu importe la valeur reçue,
-        // flatMapLatest relancera le flux ci-dessous.
-    }.flatMapLatest {
-        weatherCache.getAirQuality()
+    ) { loc, gps, counter ->
+        Pair(resolveCoords(loc, gps), counter)
+    }.distinctUntilChanged().flatMapLatest { (coords, _) ->
+        flow {
+            if (coords != null) {
+                val airQuality = weatherService.getAirQuality(coords.latitude, coords.longitude, appContext)
+                val airQualityForecast = weatherService.getAirQualityForecast(coords.latitude, coords.longitude, appContext)
+                val pollen = weatherService.getPollenForecast(coords.latitude, coords.longitude, appContext)
+                if (airQuality != null) {
+                    emit(WeatherDataState.SuccessAirQuality(Triple(airQuality, airQualityForecast, pollen)))
+                } else {
+                    emit(WeatherDataState.Error("Air quality unavailable"))
+                }
+            } else {
+                emit(WeatherDataState.Error("GPS position unavailable"))
+            }
+        }
     }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
@@ -301,12 +404,23 @@ class WeatherViewModel(
     @OptIn(ExperimentalCoroutinesApi::class)
     val weatherVigilanceInfo: StateFlow<WeatherDataState> = combine(
         selectedLocation,
+        AppStateManager.currentGpsPosition,
         refreshCounter
-    ) { _, _ ->
-        // On combine les deux. Peu importe la valeur reçue,
-        // flatMapLatest relancera le flux ci-dessous.
-    }.flatMapLatest {
-        weatherCache.getLocalVigilance()
+    ) { loc, gps, counter ->
+        Pair(resolveCoords(loc, gps), counter)
+    }.distinctUntilChanged().flatMapLatest { (coords, _) ->
+        flow {
+            if (coords != null) {
+                val vigilance = weatherService.getVigilanceForLocation(coords.latitude, coords.longitude)
+                if (vigilance != null) {
+                    emit(WeatherDataState.SuccessVigilance(vigilance))
+                } else {
+                    emit(WeatherDataState.Error("Vigilance unavailable"))
+                }
+            } else {
+                emit(WeatherDataState.Error("GPS position unavailable"))
+            }
+        }
     }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
@@ -344,16 +458,63 @@ class WeatherViewModel(
     )
 
     /**
+     * Télécharge en parallèle la dernière carte de précipitations radar pour l'aperçu de ForecastMainActivity.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val latestRadarPreview: StateFlow<RadarPreviewData?> = combine(
+        isRainRadarAvailable,
+        refreshCounter,
+        fiveMinuteTicker
+    ) { radarAvailable, counter, ticker ->
+        Triple(radarAvailable, counter, ticker)
+    }.distinctUntilChanged().flatMapLatest { (radarAvailable, counter, _) ->
+        if (radarAvailable && BuildConfig.BUILD_TYPE != "foss") {
+            flow<RadarPreviewData?> {
+                try {
+                    val result = radarRepository.fetchLatestRadarFrame(
+                        forceRefreshMetadata = counter > 0
+                    )
+                    if (result != null) {
+                        emit(result)
+                    }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    Log.w("WeatherViewModel", "Failed to load latest radar preview: ${e.message}")
+                }
+            }
+        } else {
+            flowOf(null)
+        }
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        null
+    )
+
+    /**
      * Flow de WeatherDataState pour la pluie dans l'heure à la localisation selectionnée.
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     val rainWithinHour: StateFlow<WeatherDataState> = combine(
         selectedLocation,
+        AppStateManager.currentGpsPosition,
         refreshCounter,
         fiveMinuteTicker
-    ) { _, _, _ ->
-    }.flatMapLatest {
-        weatherCache.getRainWithinHour()
+    ) { loc, gps, counter, ticker ->
+        Triple(resolveCoords(loc, gps), counter, ticker)
+    }.distinctUntilChanged().flatMapLatest { (coords, _, _) ->
+        flow {
+            if (coords != null) {
+                val rain = weatherService.getRainWithinHour(coords.latitude, coords.longitude)
+                if (rain != null) {
+                    emit(WeatherDataState.SuccessRainWithinHour(rain))
+                } else {
+                    emit(WeatherDataState.Error("Rain info unavailable"))
+                }
+            } else {
+                emit(WeatherDataState.Error("GPS position unavailable"))
+            }
+        }
     }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
@@ -370,10 +531,10 @@ class WeatherViewModel(
      * Utilise flatMapLatest pour annuler les recherches précédentes si l'utilisateur continue de taper.
      */
     val searchState: StateFlow<SearchState> = _searchQuery
-        .debounce(300)
+        .debounce(300.milliseconds)
         .flatMapLatest { query ->
             if (query.length >= 2) {
-                kotlinx.coroutines.flow.flow<SearchState> {
+                flow<SearchState> {
                     Log.d("WeatherViewModel", "Recherche lancée pour : $query")
                     emit(SearchState.Loading)
                     val results = weatherService.searchCity(query)
@@ -401,31 +562,42 @@ class WeatherViewModel(
         viewModelScope.launch {
             checkPolicyUpdates()
         }
+        refreshLocation()
     }
 
     private suspend fun checkPolicyUpdates() {
-        val remote = weatherService.getPolicyUpdateInfo() ?: return
-        remotePolicyUpdateInfo = remote
-        
-        val currentSettings = userSettings.value
-        
-        if (!currentSettings.hasOpenedAppOnce) {
-            // Premier lancement : on enregistre les dates sans afficher le dialogue
-            weatherCache.userSettingsRepository.updateLastGcuUpdate(remote.lastGcuUpdate)
-            weatherCache.userSettingsRepository.updateLastPrivacyPolicyUpdate(remote.lastPrivacyPolicyUpdate)
-            weatherCache.userSettingsRepository.updateHasOpenedAppOnce(true)
-        } else {
-            // Lancements ultérieurs : on compare
-            // Si les dates locales sont nulles, on les initialise sans afficher de dialogue
-            if (currentSettings.lastGcuUpdate == null || currentSettings.lastPrivacyPolicyUpdate == null) {
-                weatherCache.userSettingsRepository.updateLastGcuUpdate(currentSettings.lastGcuUpdate ?: remote.lastGcuUpdate)
-                weatherCache.userSettingsRepository.updateLastPrivacyPolicyUpdate(currentSettings.lastPrivacyPolicyUpdate ?: remote.lastPrivacyPolicyUpdate)
-                return
-            }
+        val remoteInfo = weatherService.getPolicyUpdateInfo() ?: return
 
-            val gcuChanged = remote.lastGcuUpdate > currentSettings.lastGcuUpdate
-            val privacyChanged = remote.lastPrivacyPolicyUpdate > currentSettings.lastPrivacyPolicyUpdate
-            
+        if (remoteInfo.isUpdateRequired(BuildConfig.VERSION_CODE)) {
+            val isAvailable = fr.matthstudio.themeteo.utilClasses.AppUpdateHelper.isPlayStoreUpdateAvailable(appContext)
+            if (isAvailable) {
+                AppStateManager.updateIsForcedUpdateRequired(true)
+            } else {
+                Log.d("WeatherViewModel", "Update is required by policy, but Play Store has no update available yet. Allowing current version.")
+                AppStateManager.updateIsForcedUpdateRequired(false)
+            }
+        } else {
+            AppStateManager.updateIsForcedUpdateRequired(false)
+        }
+
+        val resolved = remoteInfo.getPolicyForVersion(BuildConfig.VERSION_CODE) ?: return
+
+        AppStateManager.updateResolvedPolicyInfo(resolved)
+        remotePolicyUpdateInfo = remoteInfo
+
+        val currentSettings = userSettings.first()
+
+        if (!currentSettings.hasOpenedAppOnce) {
+            userSettingsRepository.updateLastGcuUpdate(resolved.lastGcuUpdate)
+            userSettingsRepository.updateLastPrivacyPolicyUpdate(resolved.lastPrivacyPolicyUpdate)
+            userSettingsRepository.updateHasOpenedAppOnce(true)
+        } else {
+            val lastGcu = currentSettings.lastGcuUpdate
+            val lastPriv = currentSettings.lastPrivacyPolicyUpdate
+
+            val gcuChanged = lastGcu == null || resolved.lastGcuUpdate > lastGcu
+            val privacyChanged = lastPriv == null || resolved.lastPrivacyPolicyUpdate > lastPriv
+
             if (gcuChanged || privacyChanged) {
                 _shouldShowPolicyUpdateDialog.value = true
             }
@@ -434,17 +606,16 @@ class WeatherViewModel(
 
     fun acceptPolicyUpdates() {
         viewModelScope.launch {
-            remotePolicyUpdateInfo?.let { remote ->
-                weatherCache.userSettingsRepository.updateLastGcuUpdate(remote.lastGcuUpdate)
-                weatherCache.userSettingsRepository.updateLastPrivacyPolicyUpdate(remote.lastPrivacyPolicyUpdate)
-                _shouldShowPolicyUpdateDialog.value = false
-            }
+            val resolved = remotePolicyUpdateInfo?.getPolicyForVersion(BuildConfig.VERSION_CODE) ?: return@launch
+            userSettingsRepository.updateLastGcuUpdate(resolved.lastGcuUpdate)
+            userSettingsRepository.updateLastPrivacyPolicyUpdate(resolved.lastPrivacyPolicyUpdate)
+            _shouldShowPolicyUpdateDialog.value = false
         }
     }
 
     fun markBackgroundLocationAsked() {
         viewModelScope.launch {
-            weatherCache.userSettingsRepository.updateBackgroundLocationAsked(true)
+            userSettingsRepository.updateBackgroundLocationAsked(true)
         }
     }
 
@@ -464,43 +635,147 @@ class WeatherViewModel(
         _searchQuery.value = ""
     }
 
+    private data class SunMoonCacheKey(
+        val lat: Double,
+        val lon: Double,
+        val zoneId: ZoneId,
+        val date: LocalDate
+    )
+
+    private var lastFullSunMoonKey: SunMoonCacheKey? = null
+    private var fullSunMoonJob: Job? = null
+
+    /**
+     * Recalcule les positions astronomiques (Soleil & Lune) dans le fuseau horaire du lieu.
+     * Lorsque [onlyCurrentPosition] est vrai et que le lieu, le fuseau et la date n'ont pas changé,
+     * seules les positions instantanées sont recalculées (évite les 1440 itérations lunaires à chaque seconde).
+     */
+    fun recalculateSunMoonNow(onlyCurrentPosition: Boolean = false) {
+        val location = AppStateManager.selectedLocation.value
+        val coords = when (location) {
+            is LocationIdentifier.Saved -> GpsCoordinates(location.location.latitude, location.location.longitude)
+            is LocationIdentifier.CurrentUserLocation -> AppStateManager.currentGpsPosition.value
+        } ?: return
+
+        val lat = (coords.latitude * 1000.0).roundToInt() / 1000.0
+        val lon = (coords.longitude * 1000.0).roundToInt() / 1000.0
+
+        val savedTz = (location as? LocationIdentifier.Saved)?.location?.timezone
+        val cachedTz = weatherService.getCachedTimezone(lat, lon)
+        val immediateZoneStr = savedTz ?: cachedTz
+        val immediateZone = immediateZoneStr?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+            ?: ZoneId.systemDefault()
+
+        val todayInZone = LocalDate.now(immediateZone)
+        val cacheKey = SunMoonCacheKey(lat, lon, immediateZone, todayInZone)
+        val existingSun = AppStateManager.sunData.value
+        val existingMoon = AppStateManager.moonData.value
+
+        if (onlyCurrentPosition &&
+            lastFullSunMoonKey == cacheKey &&
+            existingSun != null &&
+            existingMoon != null &&
+            existingSun.zoneId == immediateZone &&
+            existingMoon.zoneId == immediateZone &&
+            immediateZoneStr != null
+        ) {
+            val nowInZone = LocalDateTime.now(immediateZone)
+            val sunPos = FullSunCalculator(lat, lon, immediateZone).getCurrentPosition(nowInZone)
+            val moonPos = MoonCalculator(lat, lon, immediateZone).getMoonPosition(nowInZone)
+            AppStateManager.updateSunData(existingSun.copy(currentPosition = sunPos))
+            AppStateManager.updateIsNight(sunPos.elevation <= 0.0)
+            AppStateManager.updateMoonData(existingMoon.copy(currentPosition = moonPos))
+            return
+        }
+
+        if (fullSunMoonJob?.isActive == true && onlyCurrentPosition) {
+            return
+        }
+
+        fullSunMoonJob?.cancel()
+        fullSunMoonJob = viewModelScope.launch {
+            val resolvedTzStr = immediateZoneStr ?: weatherService.getTimezoneFromCoords(lat, lon, appContext)
+            val targetZone = resolvedTzStr?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: immediateZone
+
+            if (resolvedTzStr != null && location is LocationIdentifier.Saved && location.location.timezone != resolvedTzStr) {
+                userLocationsRepository.updateLocationTimezone(
+                    location.location.latitude,
+                    location.location.longitude,
+                    resolvedTzStr
+                )
+                AppStateManager.updateSelectedLocation(
+                    LocationIdentifier.Saved(location.location.copy(timezone = resolvedTzStr))
+                )
+            }
+
+            val targetDate = LocalDate.now(targetZone)
+            val (sunData, moonData) = withContext(Dispatchers.Default) {
+                val sunCalc = FullSunCalculator(lat, lon, targetZone)
+                val sData = sunCalc.getCompleteSunData(targetDate)
+
+                val moonCalc = MoonCalculator(lat, lon, targetZone)
+                val currentPos = moonCalc.getMoonPosition(LocalDateTime.now(targetZone))
+                val dailyEvents = moonCalc.getDailyEvents(targetDate)
+                val mData = MoonData(
+                    dailyEvents = dailyEvents,
+                    currentPosition = currentPos,
+                    zoneId = targetZone,
+                    isNorthernHemisphere = lat >= 0.0
+                )
+                Pair(sData, mData)
+            }
+
+            lastFullSunMoonKey = SunMoonCacheKey(lat, lon, targetZone, targetDate)
+            AppStateManager.updateSunData(sunData)
+            AppStateManager.updateIsNight(sunData.currentPosition.elevation <= 0.0)
+            AppStateManager.updateMoonData(moonData)
+        }
+    }
+
     /**
      * Méthode appelée par l'UI pour demander un changement de localisation.
      * Le ViewModel transmet cette demande au WeatherCache, qui est la source de vérité.
      */
     fun selectLocation(location: LocationIdentifier) {
-        weatherCache.setCurrentLocation(location)
-        _refreshCounter.value = 0
+        if (AppStateManager.selectedLocation.value != location) {
+            AppStateManager.updateSelectedLocation(location)
+        }
     }
 
     /**
      * Méthode appelée par l'UI pour supprimer une localisation.
-     * Le ViewModel transmet cette demande au WeatherCache, qui est la source de vérité.
      */
      fun removeLocation(location: SavedLocation) {
-        weatherCache.removeLocation(location)
+        viewModelScope.launch {
+            userLocationsRepository.removeLocation(location)
+        }
     }
 
     /**
      * Méthode appelée par l'UI pour ajouter une nouvelle localisation.
-     * Le ViewModel transmet cette demande au WeatherCache, qui est la source de vérité.
      */
      fun addLocation(location: SavedLocation) {
-        weatherCache.addLocation(location)
+        viewModelScope.launch {
+            userLocationsRepository.addLocation(location)
+        }
     }
 
     /**
      * Méthode appelée par l'UI pour réorganiser les lieux.
      */
     fun reorderLocations(newList: List<SavedLocation>) {
-        weatherCache.reorderLocations(newList)
+        viewModelScope.launch {
+            userLocationsRepository.reorderLocations(newList)
+        }
     }
 
     /**
      * Méthode appelée par l'UI pour renommer un lieu.
      */
     fun renameLocation(location: SavedLocation, newName: String) {
-        weatherCache.renameLocation(location, newName)
+        viewModelScope.launch {
+            userLocationsRepository.renameLocation(location, newName)
+        }
     }
 
     fun addLocationFromMap(coords: GpsCoordinates, name: String) {
@@ -519,67 +794,148 @@ class WeatherViewModel(
      * Méthode pour définir la position par défaut
      */
     fun setDefaultLocation(location: LocationIdentifier) {
-        weatherCache.setDefaultLocation(location)
+        viewModelScope.launch {
+            userSettingsRepository.updateDefaultLocation(location)
+        }
     }
 
     /**
      * Retourne un Flow de WeatherDataState pour une période précise.
-     * Combine la localisation, les paramètres et le compteur de rafraîchissement
-     * pour garantir que les données sont à jour.
+     * Bascule automatiquement sur le Moyen Terme si le court terme a moins de 12 pas horaires.
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     fun getForecastForRange(startDateTime: LocalDateTime, endDateTime: LocalDateTime): Flow<WeatherDataState> {
+        val reqDate = startDateTime.toLocalDate()
         return combine(
             selectedLocation,
-            userSettings,
+            AppStateManager.currentGpsPosition,
             refreshCounter
-        ) { _, _, _ ->
-        }.flatMapLatest {
-            // On calcule le nombre d'heures entre les deux dates pour l'API du cache
-            val durationInHours = java.time.Duration.between(startDateTime, endDateTime).toHours()
-            weatherCache.get(startDateTime, durationInHours.toInt())
-        }.stateIn(
-            viewModelScope,
-            SharingStarted.WhileSubscribed(5000),
-            WeatherDataState.Loading
-        )
-    }
+        ) { loc, gps, counter ->
+            Pair(resolveCoords(loc, gps), counter)
+        }.distinctUntilChanged().flatMapLatest { (coords, _) ->
+            if (coords == null) {
+                flowOf(WeatherDataState.Loading)
+            } else {
+                val durationInHours = Duration.between(startDateTime, endDateTime).toHours().coerceAtLeast(1)
+                val lat = coords.latitude
+                val lon = coords.longitude
+                val today = LocalDate.now()
+                val daysDiff = ChronoUnit.DAYS.between(today, reqDate)
 
-    /**
-     * Rafraîchit uniquement la localisation et force la mise à jour des données
-     * sans invalider le cache météo (contrairement à refresh()).
-     */
-    fun refreshLocation() {
-        weatherCache.refreshCurrentLocation()
-        weatherCache.locationProvider.checkLocationSettings { enabled, exception ->
-            if (!enabled && exception != null) {
-                _locationSettingsException.value = exception
+                if (daysDiff < 2) {
+                    weatherParser.getShortTerm(startDateTime, durationInHours.toInt(), lat, lon).flatMapLatest { shortState ->
+                        val isFromYesterday = (shortState as? WeatherDataState.SuccessShortTermHourly)?.runHour?.toLocalDate()?.isBefore(today) ?: false
+                        val canUseShort = if (daysDiff == 0L) {
+                            shortState is WeatherDataState.SuccessShortTermHourly && shortState.data.size >= 12
+                        } else {
+                            shortState is WeatherDataState.SuccessShortTermHourly && !isFromYesterday && shortState.data.size >= 20
+                        }
+                        if (canUseShort) {
+                            flowOf(shortState)
+                        } else {
+                            weatherParser.getMediumTerm(startDateTime, endDateTime, lat, lon).flatMapLatest { medState ->
+                                if (medState is WeatherDataState.SuccessMediumTermHourly && medState.data.size >= 8) {
+                                    flowOf(medState)
+                                } else {
+                                    weatherParser.getLongTerm(reqDate, reqDate, lat, lon)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    weatherParser.getMediumTerm(startDateTime, endDateTime, lat, lon).flatMapLatest { medState ->
+                        if (medState is WeatherDataState.SuccessMediumTermHourly && medState.data.size >= 8) {
+                            flowOf(medState)
+                        } else {
+                            weatherParser.getLongTerm(reqDate, reqDate, lat, lon)
+                        }
+                    }
+                }
             }
         }
-        _refreshCounter.value++
+    }
+
+    private var lastRefreshTimestamp: Long = 0L
+    private var lastLoadedDate: LocalDate = LocalDate.now()
+
+    /**
+     * Rafraîchit uniquement la localisation GPS lors du retour au premier plan,
+     * sans forcer le retéléchargement si les coordonnées arrondies (~100m) n'ont pas changé.
+     */
+    suspend fun refreshLocationInternal(): GpsCoordinates? {
+        val app = appContext as? TheMeteo
+        val granted = app?.container?.locationProvider?.checkLocationPermission()
+            ?: AppStateManager.isLocationPermissionGranted.value
+        AppStateManager.updateLocationPermission(granted)
+        if (granted && app != null && AppStateManager.selectedLocation.value is LocationIdentifier.CurrentUserLocation) {
+            val coords = app.container.locationProvider.getCurrentLocation()
+            if (coords != null) {
+                AppStateManager.updateGpsPosition(coords)
+                return coords
+            }
+        }
+        return AppStateManager.currentGpsPosition.value
+    }
+
+    fun refreshLocation() {
+        viewModelScope.launch {
+            refreshLocationInternal()
+        }
+    }
+
+    fun onResume() {
+        viewModelScope.launch {
+            refreshLocationInternal()
+            recalculateSunMoonNow()
+            val now = LocalDate.now()
+            val isDateChanged = now != lastLoadedDate
+            val isStale = (System.currentTimeMillis() - lastRefreshTimestamp) > 15 * 60 * 1000L
+            if (isDateChanged || isStale) {
+                refresh(force = false)
+            }
+        }
     }
 
     fun consumeLocationSettingsException() {
         _locationSettingsException.value = null
     }
 
-    /**
-     * Méthode appelée par l'UI pour invalider le cache
-     */
-    fun refresh() {
-        weatherCache.invalidateCache()
-        weatherCache.refreshCurrentLocation()
-        _refreshCounter.value++
+    fun refresh(force: Boolean = true) {
+        viewModelScope.launch {
+            if (force) {
+                _isRefreshing.value = true
+            }
+            try {
+                weatherParser.clearCacheTimes()
+                val gps = refreshLocationInternal()
+                val coords = resolveCoords(AppStateManager.selectedLocation.value, gps)
+                recalculateSunMoonNow()
+
+                if (force && coords != null) {
+                    try {
+                        weatherParser.forceRefreshAll(coords.latitude, coords.longitude)
+                    } catch (e: Exception) {
+                        Log.e("WeatherViewModel", "forceRefreshAll failed", e)
+                    }
+                }
+
+                _refreshEvent.value = RefreshEvent(
+                    counter = _refreshEvent.value.counter + 1,
+                    forceRefresh = false
+                )
+                lastRefreshTimestamp = System.currentTimeMillis()
+                lastLoadedDate = LocalDate.now()
+            } finally {
+                if (force) {
+                    _isRefreshing.value = false
+                }
+            }
+        }
     }
 
     // --- 4. NETTOYAGE ---
 
-    /**
-     * S'assure de fermer les connexions réseau (client Ktor) lorsque le ViewModel est détruit
-     * pour éviter les fuites de ressources.
-     */
     override fun onCleared() {
         super.onCleared()
-        weatherService.close()
     }
 }

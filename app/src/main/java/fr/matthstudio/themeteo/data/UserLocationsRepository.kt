@@ -21,7 +21,8 @@ data class SavedLocation(
     val name: String,
     val latitude: Double,
     val longitude: Double,
-    val country: String // Utile pour l'affichage
+    val country: String, // Utile pour l'affichage
+    val timezone: String? = null
 ) : Parcelable
 
 class UserLocationsRepository(private val dataStore: DataStore<Preferences>) {
@@ -135,6 +136,33 @@ class UserLocationsRepository(private val dataStore: DataStore<Preferences>) {
                 }
             }
             preferences[LOCATIONS_KEY] = Json.encodeToString(newList)
+        }
+    }
+
+    /**
+     * Met à jour le fuseau horaire (IANA) d'une localisation sauvegardée.
+     */
+    suspend fun updateLocationTimezone(latitude: Double, longitude: Double, timezone: String) {
+        dataStore.edit { preferences ->
+            val currentListJson = preferences[LOCATIONS_KEY] ?: return@edit
+            val currentList = try {
+                Json.decodeFromString<List<SavedLocation>>(currentListJson)
+            } catch (e: Exception) {
+                return@edit
+            }
+
+            var changed = false
+            val newList = currentList.map {
+                if (it.latitude == latitude && it.longitude == longitude && it.timezone != timezone) {
+                    changed = true
+                    it.copy(timezone = timezone)
+                } else {
+                    it
+                }
+            }
+            if (changed) {
+                preferences[LOCATIONS_KEY] = Json.encodeToString(newList)
+            }
         }
     }
 }

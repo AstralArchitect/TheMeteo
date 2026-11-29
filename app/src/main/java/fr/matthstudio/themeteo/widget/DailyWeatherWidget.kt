@@ -6,8 +6,12 @@ package fr.matthstudio.themeteo.widget
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.util.Log
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.datastore.preferences.core.Preferences
@@ -19,14 +23,18 @@ import androidx.glance.Image
 import androidx.glance.ImageProvider
 import androidx.glance.LocalContext
 import androidx.glance.LocalSize
-import androidx.glance.appwidget.SizeMode
+import androidx.glance.action.ActionParameters
 import androidx.glance.action.actionParametersOf
 import androidx.glance.action.actionStartActivity
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.actionRunCallback
+import androidx.glance.appwidget.cornerRadius
+import androidx.glance.appwidget.lazy.LazyColumn
+import androidx.glance.appwidget.lazy.items
 import androidx.glance.appwidget.provideContent
-import androidx.glance.appwidget.updateAll
+import androidx.glance.appwidget.state.getAppWidgetState
 import androidx.glance.background
 import androidx.glance.currentState
 import androidx.glance.layout.Alignment
@@ -44,20 +52,25 @@ import androidx.glance.state.GlanceStateDefinition
 import androidx.glance.state.PreferencesGlanceStateDefinition
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
+import androidx.glance.text.TextAlign
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
-import fr.matthstudio.themeteo.DailyReading
+import fr.matthstudio.themeteo.AppStateManager
 import fr.matthstudio.themeteo.LocationIdentifier
 import fr.matthstudio.themeteo.R
 import fr.matthstudio.themeteo.TheMeteo
 import fr.matthstudio.themeteo.WeatherDataState
+import fr.matthstudio.themeteo.data.DailyForecastUI
 import fr.matthstudio.themeteo.data.TemperatureUnit
+import fr.matthstudio.themeteo.data.WindUnit
+import fr.matthstudio.themeteo.forecastMainActivity.SimpleWeatherWord
 import fr.matthstudio.themeteo.forecastMainActivity.weatherCodeToSimpleWord
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
 import fr.matthstudio.themeteo.utilClasses.toSmartString
 import fr.matthstudio.themeteo.utilsActivities.LauncherActivity
 import kotlinx.coroutines.flow.first
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle as JavaTextStyle
 import java.util.Locale
 
@@ -67,37 +80,134 @@ class DailyWeatherWidget : GlanceAppWidget() {
     override val sizeMode: SizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val manager = WidgetCacheManager(context)
+        Log.d("DailyWeatherWidget", "provideGlance started for glanceId: $id")
         val app = context.applicationContext as TheMeteo
-        val weatherCache = app.weatherCache
-        val userSettings = weatherCache.userSettings.first()
-        val selectedLocation = userSettings.defaultLocation
+        val prefs = getAppWidgetState(context, PreferencesGlanceStateDefinition, id)
 
-        // Rafraîchissement en arrière-plan si nécessaire
+        val savedDefault = try {
+            app.container.userSettingsRepository.defaultLocation.first() ?: LocationIdentifier.CurrentUserLocation
+        } catch (e: Exception) {
+            LocationIdentifier.CurrentUserLocation
+        }
+
+        val fallbackTempUnit = try {
+            app.container.userSettingsRepository.temperatureUnit.first()
+        } catch (e: Exception) {
+            TemperatureUnit.CELSIUS
+        }
+
+        val fallbackWindUnit = try {
+            app.container.userSettingsRepository.windUnit.first()
+        } catch (e: Exception) {
+            WindUnit.KPH
+        }
+
+        val locJson = prefs[WidgetUtils.KEY_LOCATION]
+        val selectedLocation = if (locJson != null) {
+            WidgetUtils.deserializeLocation(locJson) ?: savedDefault
+        } else {
+            savedDefault
+        }
+
+        Log.d("DailyWeatherWidget", "glanceId: $id -> selectedLocation: $selectedLocation")
+
+        val manager = WidgetCacheManager(context)
         val data = manager.refreshIfNeeded(selectedLocation)
 
+        Log.d("DailyWeatherWidget", "glanceId: $id -> data result: daily=${data?.daily?.size}")
+
+        // Pre-decode & deduplicate shared bitmaps once outside provideContent (for SizeMode.Exact & LazyColumn memory safety)
+        val distinctWords = data?.daily
+            ?.map { weatherCodeToSimpleWord(it.wmoCode) ?: SimpleWeatherWord.SUNNY }
+            ?.distinct()
+            ?: emptyList()
+        val iconProviders: Map<SimpleWeatherWord, ImageProvider> = distinctWords.associateWith { word ->
+            WidgetUtils.getIconImageProvider(
+                context = context,
+                word = word,
+                isNight = false,
+                sizePx = 96
+            )
+        }
+        val rainIconProvider = WidgetUtils.getRainIconProvider(sizePx = 48)
+        val windIconProvider = WidgetUtils.getWindIconProvider(sizePx = 48)
+
         provideContent {
-            val prefs = currentState<Preferences>()
+            val currentPrefs = currentState<Preferences>()
 
             val dailyState = if (data?.daily != null) WeatherDataState.SuccessDaily(data.daily)
             else WeatherDataState.Error("No data")
 
+            val currentCityNameState by AppStateManager.currentCityName.collectAsState(initial = null)
+            val cityName = data?.cityName ?: currentCityNameState
             val locationName = when (selectedLocation) {
-                is LocationIdentifier.CurrentUserLocation -> context.getString(R.string.current_location)
+                is LocationIdentifier.CurrentUserLocation -> {
+                    if (!cityName.isNullOrBlank()) "$cityName • GPS"
+                    else "${context.getString(R.string.current_location)} - GPS"
+                }
                 is LocationIdentifier.Saved -> selectedLocation.location.name
             }
 
-            val colorTheme = prefs[WidgetUtils.KEY_COLOR_THEME] ?: WidgetUtils.THEME_SYSTEM
-            val transparency = prefs[WidgetUtils.KEY_TRANSPARENCY] ?: 0
+            val colorTheme = currentPrefs[WidgetUtils.KEY_COLOR_THEME] ?: WidgetUtils.THEME_SYSTEM
+            val transparency = currentPrefs[WidgetUtils.KEY_TRANSPARENCY] ?: 0
+
+            val userSettings by AppStateManager.userSettings.collectAsState()
+            val tempUnit = userSettings?.temperatureUnit ?: fallbackTempUnit
+            val windUnit = userSettings?.windUnit ?: fallbackWindUnit
 
             GlanceTheme {
                 DailyWidgetContent(
                     state = dailyState,
-                    tempUnit = userSettings.temperatureUnit,
+                    tempUnit = tempUnit,
+                    windUnit = windUnit,
                     locationName = locationName,
                     selectedLocation = selectedLocation,
                     transparency = transparency,
-                    theme = colorTheme
+                    theme = colorTheme,
+                    iconProviders = iconProviders,
+                    rainIconProvider = rainIconProvider,
+                    windIconProvider = windIconProvider
+                )
+            }
+        }
+    }
+
+    override suspend fun providePreview(context: Context, widgetCategory: Int) {
+        val today = LocalDate.now()
+        val sampleDays = listOf(
+            DailyForecastUI(today, 0, 15f, 24f, 0f, 5, 3.3f, 5f, 180f, "", ""),
+            DailyForecastUI(today.plusDays(1), 2, 14f, 22f, 0f, 45, 4.2f, 6f, 200f, "", ""),
+            DailyForecastUI(today.plusDays(2), 61, 12f, 19f, 3.2f, 80, 5.5f, 8f, 220f, "", ""),
+            DailyForecastUI(today.plusDays(3), 3, 13f, 20f, 0f, 15, 2.8f, 4f, 190f, "", ""),
+            DailyForecastUI(today.plusDays(4), 1, 15f, 23f, 0f, 10, 3.1f, 5f, 170f, "", "")
+        )
+        val distinctWords = sampleDays
+            .map { weatherCodeToSimpleWord(it.wmoCode) ?: SimpleWeatherWord.SUNNY }
+            .distinct()
+        val iconProviders = distinctWords.associateWith { word ->
+            WidgetUtils.getIconImageProvider(
+                context = context,
+                word = word,
+                isNight = false,
+                sizePx = 96
+            )
+        }
+        val rainIconProvider = WidgetUtils.getRainIconProvider(sizePx = 48)
+        val windIconProvider = WidgetUtils.getWindIconProvider(sizePx = 48)
+
+        provideContent {
+            GlanceTheme {
+                DailyWidgetContent(
+                    state = WeatherDataState.SuccessDaily(sampleDays),
+                    tempUnit = TemperatureUnit.CELSIUS,
+                    windUnit = WindUnit.KPH,
+                    locationName = "Paris",
+                    selectedLocation = LocationIdentifier.CurrentUserLocation,
+                    transparency = 0,
+                    theme = WidgetUtils.THEME_SYSTEM,
+                    iconProviders = iconProviders,
+                    rainIconProvider = rainIconProvider,
+                    windIconProvider = windIconProvider
                 )
             }
         }
@@ -108,31 +218,38 @@ class DailyWeatherWidget : GlanceAppWidget() {
     internal fun DailyWidgetContent(
         state: WeatherDataState,
         tempUnit: TemperatureUnit,
+        windUnit: WindUnit,
         locationName: String,
         selectedLocation: LocationIdentifier,
         transparency: Int,
-        theme: String
+        theme: String,
+        iconProviders: Map<SimpleWeatherWord, ImageProvider>,
+        rainIconProvider: ImageProvider,
+        windIconProvider: ImageProvider
     ) {
+        val context = LocalContext.current
         val size = LocalSize.current
         val alpha = (100 - transparency) / 100f
-        
-        // Dynamic sizing based on widget size
-        val baseTextSize = (size.width.value / 16f).coerceIn(11f, 15f).sp
-        val smallTextSize = (baseTextSize.value - 2).coerceIn(9f, 13f).sp
 
-        val backgroundProvider = when(theme) {
+        val isCompactWidth = size.width < 220.dp
+        val isWide = size.width >= 300.dp
+
+        val baseTextSize = (size.width.value / 18f).coerceIn(11f, 15f).sp
+        val smallTextSize = (baseTextSize.value - 2f).coerceIn(9f, 12f).sp
+        val tempTextSize = (baseTextSize.value + 1f).coerceIn(12f, 16f).sp
+
+        val backgroundProvider = when (theme) {
             WidgetUtils.THEME_BLUE -> ColorProvider(Color(0xFFE3F2FD))
             WidgetUtils.THEME_GREEN -> ColorProvider(Color(0xFFE8F5E9))
             WidgetUtils.THEME_WARM -> ColorProvider(Color(0xFFFFF3E0))
             WidgetUtils.THEME_DARK -> ColorProvider(Color(0xFF1C1B1F))
             WidgetUtils.THEME_LIGHT -> ColorProvider(Color(0xFFF9FAEF))
             WidgetUtils.THEME_SYSTEM -> GlanceTheme.colors.widgetBackground
-            // onWidgetBackground n'existe pas
             WidgetUtils.THEME_SYSTEM_INVERTED -> GlanceTheme.colors.onSurface
             else -> GlanceTheme.colors.widgetBackground
         }
 
-        val textColorProvider = when(theme) {
+        val textColorProvider = when (theme) {
             WidgetUtils.THEME_DARK -> ColorProvider(Color.White)
             WidgetUtils.THEME_LIGHT -> ColorProvider(Color.Black)
             WidgetUtils.THEME_BLUE, WidgetUtils.THEME_GREEN, WidgetUtils.THEME_WARM ->
@@ -141,57 +258,205 @@ class DailyWeatherWidget : GlanceAppWidget() {
             else -> if (transparency < 75) GlanceTheme.colors.onSurface else GlanceTheme.colors.surface
         }
 
-        val textColorVariantProvider = when(theme) {
-            WidgetUtils.THEME_DARK -> ColorProvider(Color.White)
-            WidgetUtils.THEME_LIGHT -> ColorProvider(Color.Black)
+        val textColorVariantProvider = when (theme) {
+            WidgetUtils.THEME_DARK -> ColorProvider(Color(0xFFCAC4D0))
+            WidgetUtils.THEME_LIGHT -> ColorProvider(Color(0xFF49454F))
             WidgetUtils.THEME_BLUE, WidgetUtils.THEME_GREEN, WidgetUtils.THEME_WARM ->
-                ColorProvider(if (transparency < 50) Color.Black else Color.White)
+                ColorProvider(if (transparency < 50) Color(0xFF3F4948) else Color(0xFFE6E1E5))
             WidgetUtils.THEME_SYSTEM_INVERTED -> if (transparency > 75) GlanceTheme.colors.onSurfaceVariant else GlanceTheme.colors.surfaceVariant
             else -> if (transparency < 75) GlanceTheme.colors.onSurfaceVariant else GlanceTheme.colors.surfaceVariant
         }
 
+        val rainTintProvider = when (theme) {
+            WidgetUtils.THEME_DARK -> ColorProvider(Color(0xFF64B5F6))
+            WidgetUtils.THEME_LIGHT -> ColorProvider(Color(0xFF1976D2))
+            WidgetUtils.THEME_BLUE, WidgetUtils.THEME_GREEN, WidgetUtils.THEME_WARM ->
+                ColorProvider(if (transparency < 50) Color(0xFF1976D2) else Color(0xFF64B5F6))
+            WidgetUtils.THEME_SYSTEM_INVERTED ->
+                if (transparency > 75) androidx.glance.color.ColorProvider(Color(0xFF1976D2), Color(0xFF64B5F6))
+                else ColorProvider(Color(0xFF64B5F6))
+            else ->
+                if (transparency < 75) androidx.glance.color.ColorProvider(Color(0xFF1976D2), Color(0xFF64B5F6))
+                else ColorProvider(Color(0xFF64B5F6))
+        }
+
+        val maxTempColorProvider = when (theme) {
+            WidgetUtils.THEME_DARK -> ColorProvider(Color(0xFFEF5350))
+            WidgetUtils.THEME_LIGHT -> ColorProvider(Color(0xFFD32F2F))
+            WidgetUtils.THEME_BLUE, WidgetUtils.THEME_GREEN, WidgetUtils.THEME_WARM ->
+                ColorProvider(if (transparency < 50) Color(0xFFD32F2F) else Color(0xFFEF5350))
+            WidgetUtils.THEME_SYSTEM_INVERTED ->
+                if (transparency > 75) androidx.glance.color.ColorProvider(Color(0xFFD32F2F), Color(0xFFEF5350))
+                else androidx.glance.color.ColorProvider(Color(0xFFEF5350), Color(0xFFD32F2F))
+            else ->
+                if (transparency < 75) androidx.glance.color.ColorProvider(Color(0xFFD32F2F), Color(0xFFEF5350))
+                else ColorProvider(Color(0xFFEF5350))
+        }
+
+        val minTempColorProvider = when (theme) {
+            WidgetUtils.THEME_DARK -> ColorProvider(Color(0xFF64B5F6))
+            WidgetUtils.THEME_LIGHT -> ColorProvider(Color(0xFF1976D2))
+            WidgetUtils.THEME_BLUE, WidgetUtils.THEME_GREEN, WidgetUtils.THEME_WARM ->
+                ColorProvider(if (transparency < 50) Color(0xFF1976D2) else Color(0xFF64B5F6))
+            WidgetUtils.THEME_SYSTEM_INVERTED ->
+                if (transparency > 75) androidx.glance.color.ColorProvider(Color(0xFF1976D2), Color(0xFF64B5F6))
+                else androidx.glance.color.ColorProvider(Color(0xFF64B5F6), Color(0xFF1976D2))
+            else ->
+                if (transparency < 75) androidx.glance.color.ColorProvider(Color(0xFF1976D2), Color(0xFF64B5F6))
+                else ColorProvider(Color(0xFF64B5F6))
+        }
+
+        val cardAlpha = (0.18f + 0.82f * alpha).coerceIn(0.18f, 1f)
+        val cardBackgroundColor: Color = when (theme) {
+            WidgetUtils.THEME_DARK -> Color(0xFF2B2930).copy(alpha = cardAlpha)
+            WidgetUtils.THEME_LIGHT -> Color.White.copy(alpha = cardAlpha)
+            WidgetUtils.THEME_BLUE, WidgetUtils.THEME_GREEN, WidgetUtils.THEME_WARM -> {
+                if (transparency < 50) Color.White.copy(alpha = (0.72f * cardAlpha).coerceAtLeast(0.45f))
+                else Color.Black.copy(alpha = 0.28f)
+            }
+            WidgetUtils.THEME_SYSTEM_INVERTED -> {
+                if (transparency > 75) GlanceTheme.colors.surface.getColor(context).copy(alpha = 0.35f)
+                else GlanceTheme.colors.surface.getColor(context).copy(alpha = (0.14f * cardAlpha).coerceAtLeast(0.12f))
+            }
+            else -> {
+                if (transparency < 75) GlanceTheme.colors.secondaryContainer.getColor(context).copy(alpha = (0.65f * cardAlpha).coerceAtLeast(0.35f))
+                else Color.Black.copy(alpha = 0.24f)
+            }
+        }
+
+        val openAppAction = actionStartActivity<LauncherActivity>(
+            actionParametersOf(
+                ActionParameters.Key<String>("LOCATION") to WidgetUtils.serializeLocation(selectedLocation)
+            )
+        )
+
         Box(
             modifier = GlanceModifier
                 .fillMaxSize()
-                .background(backgroundProvider.getColor(LocalContext.current).copy(alpha = alpha))
-                .padding(12.dp)
-                .clickable(actionStartActivity<LauncherActivity>()),
+                .cornerRadius(16.dp)
+                .background(backgroundProvider.getColor(context).copy(alpha = alpha))
+                .padding(horizontal = 8.dp, vertical = 8.dp),
             contentAlignment = Alignment.TopCenter
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(
+                modifier = GlanceModifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
                 Row(
-                    modifier = GlanceModifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    modifier = GlanceModifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                        .clickable(openAppAction),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Spacer(modifier = GlanceModifier.defaultWeight())
+                    Spacer(modifier = GlanceModifier.width(24.dp))
                     Text(
                         text = locationName,
                         style = TextStyle(
                             color = textColorProvider,
                             fontSize = smallTextSize,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
                         ),
-                        maxLines = 1
+                        maxLines = 1,
+                        modifier = GlanceModifier.defaultWeight()
+                    )
+                    Spacer(modifier = GlanceModifier.width(4.dp))
+                    Image(
+                        provider = ImageProvider(R.drawable.ic_refresh),
+                        contentDescription = "Refresh",
+                        modifier = GlanceModifier
+                            .size(20.dp)
+                            .clickable(actionRunCallback<RefreshWidgetAction>()),
+                        colorFilter = ColorFilter.tint(textColorVariantProvider)
                     )
                 }
 
-                Spacer(modifier = GlanceModifier.height(8.dp))
+                Spacer(modifier = GlanceModifier.height(6.dp))
 
-                when (state) {
-                    is WeatherDataState.Loading -> {
-                        Text(text = "...", style = TextStyle(color = textColorProvider))
-                    }
-                    is WeatherDataState.SuccessDaily -> {
-                        val today = LocalDate.now()
-                        Column(modifier = GlanceModifier.fillMaxWidth()) {
-                            state.data.filter { !it.date.isBefore(today) }.take(5).forEach { day ->
-                                DailyRow(day, tempUnit, baseTextSize, smallTextSize, textColorProvider, textColorVariantProvider)
+                Box(
+                    modifier = GlanceModifier
+                        .fillMaxWidth()
+                        .defaultWeight()
+                        .cornerRadius(12.dp),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    when (state) {
+                        is WeatherDataState.Loading -> {
+                            Box(
+                                modifier = GlanceModifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(text = "...", style = TextStyle(color = textColorProvider))
                             }
                         }
-                    }
-                    else -> {
-                        Text(text = "Error", style = TextStyle(color = GlanceTheme.colors.error, fontSize = baseTextSize))
+                        is WeatherDataState.SuccessDaily -> {
+                            val today = LocalDate.now()
+                            val upcomingDays = state.data.filter { !it.date.isBefore(today) }
+                            val lastDate = upcomingDays.lastOrNull()?.date
+                            val maxOfAll = upcomingDays.maxOfOrNull { it.maxTemperature } ?: Float.MAX_VALUE
+                            val minOfAll = upcomingDays.minOfOrNull { it.minTemperature } ?: -Float.MAX_VALUE
+
+                            if (upcomingDays.isEmpty()) {
+                                Box(
+                                    modifier = GlanceModifier.fillMaxSize().clickable(openAppAction),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "—",
+                                        style = TextStyle(color = textColorVariantProvider, fontSize = baseTextSize)
+                                    )
+                                }
+                            } else {
+                                LazyColumn(modifier = GlanceModifier.fillMaxSize()) {
+                                    items(
+                                        items = upcomingDays,
+                                        itemId = { day -> day.date.toEpochDay() }
+                                    ) { day ->
+                                        Column(modifier = GlanceModifier.fillMaxWidth()) {
+                                            DailyDayCard(
+                                                day = day,
+                                                today = today,
+                                                tempUnit = tempUnit,
+                                                windUnit = windUnit,
+                                                isCompactWidth = isCompactWidth,
+                                                isWide = isWide,
+                                                baseTextSize = baseTextSize,
+                                                smallTextSize = smallTextSize,
+                                                tempTextSize = tempTextSize,
+                                                cardBackgroundColor = cardBackgroundColor,
+                                                textColor = textColorProvider,
+                                                textColorVariant = textColorVariantProvider,
+                                                rainTint = rainTintProvider,
+                                                maxTempColor = if (day.maxTemperature >= maxOfAll) maxTempColorProvider else textColorProvider,
+                                                minTempColor = if (day.minTemperature <= minOfAll) minTempColorProvider else textColorVariantProvider,
+                                                iconProvider = iconProviders[weatherCodeToSimpleWord(day.wmoCode) ?: SimpleWeatherWord.SUNNY],
+                                                rainIconProvider = rainIconProvider,
+                                                windIconProvider = windIconProvider,
+                                                selectedLocation = selectedLocation
+                                            )
+                                            if (day.date != lastDate) {
+                                                Spacer(modifier = GlanceModifier.height(6.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        else -> {
+                            Box(
+                                modifier = GlanceModifier
+                                    .fillMaxSize()
+                                    .clickable(actionRunCallback<RefreshWidgetAction>()),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Error",
+                                    style = TextStyle(color = GlanceTheme.colors.error, fontSize = baseTextSize)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -199,65 +464,210 @@ class DailyWeatherWidget : GlanceAppWidget() {
     }
 
     @androidx.compose.runtime.Composable
-    internal fun DailyRow(
-        day: DailyReading,
+    internal fun DailyDayCard(
+        day: DailyForecastUI,
+        today: LocalDate,
         tempUnit: TemperatureUnit,
-        fontSize: androidx.compose.ui.unit.TextUnit,
-        smallFontSize: androidx.compose.ui.unit.TextUnit,
+        windUnit: WindUnit,
+        isCompactWidth: Boolean,
+        isWide: Boolean,
+        baseTextSize: TextUnit,
+        smallTextSize: TextUnit,
+        tempTextSize: TextUnit,
+        cardBackgroundColor: Color,
         textColor: ColorProvider,
-        textColorVariant: ColorProvider
+        textColorVariant: ColorProvider,
+        rainTint: ColorProvider,
+        maxTempColor: ColorProvider,
+        minTempColor: ColorProvider,
+        iconProvider: ImageProvider?,
+        rainIconProvider: ImageProvider,
+        windIconProvider: ImageProvider,
+        selectedLocation: LocationIdentifier
     ) {
-        val dayName = if (day.date == LocalDate.now()) LocalContext.current.getString(R.string.today)
-        else day.date.dayOfWeek.getDisplayName(JavaTextStyle.SHORT, Locale.getDefault())
+        val context = LocalContext.current
+        val locale = remember { Locale.getDefault() }
+        val dateFormatter = remember(locale, isCompactWidth) {
+            DateTimeFormatter.ofPattern(if (isCompactWidth) "dd/MM" else "d MMM", locale)
+        }
 
-        val weatherWord = weatherCodeToSimpleWord(day.wmo)
-        val maxTemp = UnitConverter.formatTemperature(day.maxTemperature, tempUnit, roundToInt = true)
-        val minTemp = UnitConverter.formatTemperature(day.minTemperature, tempUnit, roundToInt = true)
+        val dayName = if (day.date == today) {
+            context.getString(R.string.today)
+        } else {
+            val style = if (isWide) JavaTextStyle.FULL else JavaTextStyle.SHORT
+            day.date.dayOfWeek.getDisplayName(style, locale).replaceFirstChar { it.uppercase(locale) }
+        }
+        val dateText = day.date.format(dateFormatter)
+
+        val maxTemp = UnitConverter.formatTemperature(day.maxTemperature, tempUnit, roundToInt = true, showUnitSymbol = false)
+        val minTemp = UnitConverter.formatTemperature(day.minTemperature, tempUnit, roundToInt = true, showUnitSymbol = false)
+
+        val hasRain = day.precipitationSum >= 0.1f || day.precipitationProbability >= 20
+        val rainText = if (day.precipitationSum >= 0.1f) {
+            "${day.precipitationSum.toSmartString()} mm"
+        } else {
+            "${day.precipitationProbability}%"
+        }
+        val windText = UnitConverter.formatWind(day.maxWindSpeed, windUnit)
 
         Row(
-            modifier = GlanceModifier.fillMaxWidth().padding(vertical = 4.dp),
+            modifier = GlanceModifier
+                .fillMaxWidth()
+                .cornerRadius(12.dp)
+                .background(cardBackgroundColor)
+                .padding(horizontal = 8.dp, vertical = 7.dp)
+                .clickable(
+                    actionStartActivity<LauncherActivity>(
+                        actionParametersOf(
+                            ActionParameters.Key<String>("LOCATION") to WidgetUtils.serializeLocation(selectedLocation)
+                        )
+                    )
+                ),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = dayName,
-                style = TextStyle(color = textColor, fontSize = fontSize, fontWeight = FontWeight.Medium),
-                modifier = GlanceModifier.width(40.dp)
-            )
+            // 1. Day name & date
+            Column(
+                modifier = GlanceModifier.width(if (isWide) 84.dp else if (isCompactWidth) 25.dp else 62.dp),
+                horizontalAlignment = Alignment.Start
+            ) {
+                Text(
+                    text = dayName,
+                    style = TextStyle(
+                        color = textColor,
+                        fontSize = baseTextSize,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    maxLines = 1
+                )
+                Text(
+                    text = dateText,
+                    style = TextStyle(
+                        color = textColorVariant,
+                        fontSize = smallTextSize,
+                        fontWeight = FontWeight.Normal
+                    ),
+                    maxLines = 1
+                )
+            }
 
-            Spacer(modifier = GlanceModifier.width(8.dp))
+            //Spacer(modifier = GlanceModifier.width(4.dp))
 
-            Image(
-                provider = ImageProvider(WidgetUtils.getIconRes(weatherWord)),
-                contentDescription = null,
-                modifier = GlanceModifier.size(24.dp)
-            )
+            // 2. Weather icon
+            if (iconProvider != null) {
+                Image(
+                    provider = iconProvider,
+                    contentDescription = null,
+                    modifier = GlanceModifier.size(if (isCompactWidth) 35.dp else 45.dp)
+                )
+            } else {
+                Spacer(modifier = GlanceModifier.size(if (isCompactWidth) 26.dp else 30.dp))
+            }
 
-            Spacer(modifier = GlanceModifier.width(8.dp))
+            Spacer(modifier = GlanceModifier.width(6.dp))
 
-            // Rain if any (Utilisation du textColorVariant)
-            if (day.precipitation != null && day.precipitation > 0.1) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = GlanceModifier.width(45.dp)) {
-                    Image(
-                        provider = ImageProvider(R.drawable.rainy_1),
-                        contentDescription = null,
-                        modifier = GlanceModifier.size(12.dp),
-                        colorFilter = ColorFilter.tint(ColorProvider(Color(0xFF64B5F6)))
+            // 3. Rain & Wind details
+            Column(
+                modifier = GlanceModifier.defaultWeight(),
+                horizontalAlignment = Alignment.Start
+            ) {
+                if (hasRain) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Image(
+                            provider = rainIconProvider,
+                            contentDescription = null,
+                            modifier = GlanceModifier.size(11.dp),
+                            colorFilter = ColorFilter.tint(rainTint)
+                        )
+                        Spacer(modifier = GlanceModifier.width(3.dp))
+                        Text(
+                            text = rainText,
+                            style = TextStyle(
+                                color = textColorVariant,
+                                fontSize = smallTextSize
+                            ),
+                            maxLines = 1
+                        )
+                    }
+                }
+                if (!isCompactWidth || !hasRain) {
+                    if (hasRain) {
+                        Spacer(modifier = GlanceModifier.height(2.dp))
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Image(
+                            provider = windIconProvider,
+                            contentDescription = null,
+                            modifier = GlanceModifier.size(11.dp),
+                            colorFilter = ColorFilter.tint(textColorVariant)
+                        )
+                        Spacer(modifier = GlanceModifier.width(3.dp))
+                        Text(
+                            text = windText,
+                            style = TextStyle(
+                                color = textColorVariant,
+                                fontSize = smallTextSize
+                            ),
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = GlanceModifier.width(4.dp))
+
+            // 4. Max / Min temperatures
+            if (isCompactWidth) {
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = maxTemp,
+                        style = TextStyle(
+                            color = maxTempColor,
+                            fontSize = tempTextSize,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        maxLines = 1
                     )
                     Text(
-                        text = day.precipitation.toSmartString(),
-                        style = TextStyle(color = textColorVariant, fontSize = smallFontSize)
+                        text = minTemp,
+                        style = TextStyle(
+                            color = minTempColor,
+                            fontSize = smallTextSize,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        maxLines = 1
                     )
                 }
             } else {
-                Spacer(modifier = GlanceModifier.width(45.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = maxTemp,
+                        style = TextStyle(
+                            color = maxTempColor,
+                            fontSize = tempTextSize,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        maxLines = 1
+                    )
+                    Text(
+                        text = " / ",
+                        style = TextStyle(
+                            color = textColorVariant,
+                            fontSize = baseTextSize,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        maxLines = 1
+                    )
+                    Text(
+                        text = minTemp,
+                        style = TextStyle(
+                            color = minTempColor,
+                            fontSize = baseTextSize,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        maxLines = 1
+                    )
+                }
             }
-
-            Spacer(modifier = GlanceModifier.defaultWeight())
-
-            Text(
-                text = "$maxTemp / $minTemp",
-                style = TextStyle(color = textColor, fontSize = fontSize, fontWeight = FontWeight.Medium)
-            )
         }
     }
 }

@@ -21,12 +21,15 @@ data class DailySunData(
     val zenithElevation: Double,
     val dayLength: Duration,
     val goldenHourMorning: Pair<LocalDateTime, LocalDateTime>,
-    val goldenHourEvening: Pair<LocalDateTime, LocalDateTime>
+    val goldenHourEvening: Pair<LocalDateTime, LocalDateTime>,
+    val isPolarDay: Boolean = false,
+    val isPolarNight: Boolean = false
 )
 
 data class FullSunData(
     val dailyData: List<DailySunData>,
-    val currentPosition: SunPosition
+    val currentPosition: SunPosition,
+    val zoneId: ZoneId = ZoneId.systemDefault()
 )
 
 class FullSunCalculator(val lat: Double, val lon: Double, val zoneId: ZoneId = ZoneId.systemDefault()) {
@@ -34,7 +37,7 @@ class FullSunCalculator(val lat: Double, val lon: Double, val zoneId: ZoneId = Z
     private val degToRad = PI / 180.0
     private val radToDeg = 180.0 / PI
 
-    fun getCompleteSunData(referenceDate: LocalDate = LocalDate.now()): FullSunData {
+    fun getCompleteSunData(referenceDate: LocalDate = LocalDate.now(zoneId)): FullSunData {
         val days = listOf(
             referenceDate.minusDays(1),
             referenceDate,
@@ -43,34 +46,45 @@ class FullSunCalculator(val lat: Double, val lon: Double, val zoneId: ZoneId = Z
 
         val dailyDataList = days.map { calculateDailyData(it) }
 
-        // Pour la position actuelle, on utilise la déclinaison et le midi solaire du jour de référence (aujourd'hui)
-        val today = referenceDate
-        val dayOfYear = today.dayOfYear
-        val declination = 23.45 * sin(degToRad * (360.0 / 365.0 * (dayOfYear + 284)))
-        val b = degToRad * (360.0 / 364.0 * (dayOfYear - 81))
-        val eqTime = 9.87 * sin(2 * b) - 7.53 * cos(b) - 1.5 * sin(b)
-        val zonedDateTime = today.atStartOfDay(zoneId)
-        val utcOffset = zonedDateTime.offset.totalSeconds / 3600.0
-        val solarNoonDecimal = 12.0 - (lon - (utcOffset * 15.0)) / 15.0 - (eqTime / 60.0)
-
         return FullSunData(
             dailyData = dailyDataList,
-            currentPosition = calculateCurrentPosition(LocalDateTime.now(zoneId), declination, solarNoonDecimal)
+            currentPosition = getCurrentPosition(LocalDateTime.now(zoneId)),
+            zoneId = zoneId
         )
     }
 
-    private fun calculateDailyData(date: LocalDate): DailySunData {
+    fun getCurrentPosition(now: LocalDateTime = LocalDateTime.now(zoneId)): SunPosition {
+        val date = now.toLocalDate()
+        val declination = calculateDeclination(date)
+        val solarNoonDecimal = calculateSolarNoonDecimal(date)
+        return calculateCurrentPosition(now, declination, solarNoonDecimal)
+    }
+
+    fun getDailySunData(date: LocalDate): DailySunData = calculateDailyData(date)
+
+    private fun calculateDeclination(date: LocalDate): Double {
         val dayOfYear = date.dayOfYear
-        val declination = 23.45 * sin(degToRad * (360.0 / 365.0 * (dayOfYear + 284)))
-        
+        return 23.45 * sin(degToRad * (360.0 / 365.0 * (dayOfYear + 284)))
+    }
+
+    private fun calculateSolarNoonDecimal(date: LocalDate): Double {
+        val dayOfYear = date.dayOfYear
         val b = degToRad * (360.0 / 364.0 * (dayOfYear - 81))
         val eqTime = 9.87 * sin(2 * b) - 7.53 * cos(b) - 1.5 * sin(b)
-
-        val zonedDateTime = date.atStartOfDay(zoneId)
+        val zonedDateTime = date.atTime(12, 0).atZone(zoneId)
         val utcOffset = zonedDateTime.offset.totalSeconds / 3600.0
-        val solarNoonDecimal = 12.0 - (lon - (utcOffset * 15.0)) / 15.0 - (eqTime / 60.0)
+        return 12.0 - (lon - (utcOffset * 15.0)) / 15.0 - (eqTime / 60.0)
+    }
 
-        val hSunrise = calculateHourAngle(-0.83, declination)
+    private fun calculateDailyData(date: LocalDate): DailySunData {
+        val declination = calculateDeclination(date)
+        val solarNoonDecimal = calculateSolarNoonDecimal(date)
+
+        val cosHSunrise = computeCosHourAngle(-0.83, declination)
+        val isPolarNight = cosHSunrise >= 1.0
+        val isPolarDay = cosHSunrise <= -1.0
+
+        val hSunrise = hourAngleFromCos(cosHSunrise)
         val hGoldenHour = calculateHourAngle(6.0, declination)
         val hGoldenHourEnd = calculateHourAngle(-4.0, declination)
 
@@ -82,17 +96,23 @@ class FullSunCalculator(val lat: Double, val lon: Double, val zoneId: ZoneId = Z
 
         val sunrise = adjustToWindow(solarNoonDecimal - (hSunrise / 15.0))
         val sunset = adjustToWindow(solarNoonDecimal + (hSunrise / 15.0))
-        
+
         val goldenStartMorn = adjustToWindow(solarNoonDecimal - (hGoldenHourEnd / 15.0))
         val goldenEndMorn = adjustToWindow(solarNoonDecimal - (hGoldenHour / 15.0))
-        
+
         val goldenStartEve = adjustToWindow(solarNoonDecimal + (hGoldenHour / 15.0))
         val goldenEndEve = adjustToWindow(solarNoonDecimal + (hGoldenHourEnd / 15.0))
 
         val azRise = calculateAzimuth(declination, -0.83, true)
-        val azSet = 360.0 - azRise
+        val azSet = (360.0 - azRise) % 360.0
 
         val zenithPos = calculatePositionAtHour(solarNoonDecimal, declination)
+
+        val dayLength = when {
+            isPolarNight -> Duration.ZERO
+            isPolarDay -> Duration.ofHours(24)
+            else -> Duration.ofMinutes(((hSunrise / 15.0) * 2.0 * 60.0).roundToLong())
+        }
 
         return DailySunData(
             date = date,
@@ -101,23 +121,38 @@ class FullSunCalculator(val lat: Double, val lon: Double, val zoneId: ZoneId = Z
             sunset = sunset,
             sunsetAzimuth = azSet,
             zenithElevation = zenithPos.elevation,
-            dayLength = Duration.ofMinutes(((hSunrise / 15.0) * 2.0 * 60.0).toLong()),
+            dayLength = dayLength,
             goldenHourMorning = Pair(goldenStartMorn, goldenEndMorn),
-            goldenHourEvening = Pair(goldenStartEve, goldenEndEve)
+            goldenHourEvening = Pair(goldenStartEve, goldenEndEve),
+            isPolarDay = isPolarDay,
+            isPolarNight = isPolarNight
         )
     }
 
-    private fun calculateHourAngle(targetElevation: Double, declination: Double): Double {
-        val cosH = (sin(targetElevation * degToRad) - sin(lat * degToRad) * sin(declination * degToRad)) /
-                   (cos(lat * degToRad) * cos(declination * degToRad))
+    private fun computeCosHourAngle(targetElevation: Double, declination: Double): Double {
+        val denom = cos(lat * degToRad) * cos(declination * degToRad)
+        if (abs(denom) < 1e-9) {
+            return if (sin(lat * degToRad) * sin(declination * degToRad) >= sin(targetElevation * degToRad)) -1.0 else 1.0
+        }
+        return (sin(targetElevation * degToRad) - sin(lat * degToRad) * sin(declination * degToRad)) / denom
+    }
+
+    private fun hourAngleFromCos(cosH: Double): Double {
         return if (cosH >= 1.0) 0.0 else if (cosH <= -1.0) 180.0 else acos(cosH) * radToDeg
     }
 
+    private fun calculateHourAngle(targetElevation: Double, declination: Double): Double {
+        return hourAngleFromCos(computeCosHourAngle(targetElevation, declination))
+    }
+
     private fun calculateAzimuth(declination: Double, elevation: Double, morning: Boolean): Double {
-        val cosAz = (sin(declination * degToRad) - sin(elevation * degToRad) * sin(lat * degToRad)) /
-                    (cos(elevation * degToRad) * cos(lat * degToRad))
+        val denom = cos(elevation * degToRad) * cos(lat * degToRad)
+        if (abs(denom) < 1e-9) {
+            return if (lat >= 0.0) 180.0 else 0.0
+        }
+        val cosAz = (sin(declination * degToRad) - sin(elevation * degToRad) * sin(lat * degToRad)) / denom
         val az = acos(cosAz.coerceIn(-1.0, 1.0)) * radToDeg
-        return if (morning) az else 360.0 - az
+        return (if (morning) az else 360.0 - az) % 360.0
     }
 
     private fun calculateCurrentPosition(now: LocalDateTime, declination: Double, solarNoon: Double): SunPosition {
@@ -128,21 +163,14 @@ class FullSunCalculator(val lat: Double, val lon: Double, val zoneId: ZoneId = Z
     private fun calculatePositionAtHour(hourDecimal: Double, declination: Double, solarNoon: Double? = null): SunPosition {
         // Si solarNoon est null, on calcule pour midi solaire (hourAngle = 0)
         val hourAngle = if (solarNoon != null) 15.0 * (hourDecimal - solarNoon) else 0.0
-        
+
         val sinElevation = sin(lat * degToRad) * sin(declination * degToRad) +
                            cos(lat * degToRad) * cos(declination * degToRad) * cos(hourAngle * degToRad)
         val hRad = asin(sinElevation.coerceIn(-1.0, 1.0))
-        
+
         val elevationDeg = hRad * radToDeg
         val azimuth = calculateAzimuth(declination, elevationDeg, hourAngle < 0)
-        
-        return SunPosition(azimuth, elevationDeg)
-    }
 
-    private fun decimalToDateTime(date: LocalDate, decimalHour: Double): LocalDateTime {
-        // Gestion des bords (0-24h)
-        val normalizedHour = (decimalHour % 24 + 24) % 24
-        val totalSeconds = (normalizedHour * 3600).toLong()
-        return date.atStartOfDay().plusSeconds(totalSeconds)
+        return SunPosition(azimuth, elevationDeg)
     }
 }

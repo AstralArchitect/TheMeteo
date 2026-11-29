@@ -7,12 +7,14 @@ package fr.matthstudio.themeteo.forecastMainActivity
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.hardware.GeomagneticField
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Build
 import android.view.Surface as ViewSurface
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ScrollState
@@ -20,7 +22,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,7 +29,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -46,16 +46,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.House
-import androidx.compose.material.icons.filled.HouseSiding
 import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.OtherHouses
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.StarOutline
 import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.Air
 import androidx.compose.material.icons.rounded.Explore
@@ -123,7 +118,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.isGranted
@@ -133,17 +127,15 @@ import com.google.android.gms.maps.model.CameraPosition
 import com.google.android.gms.maps.model.LatLng
 import com.google.maps.android.compose.GoogleMap
 import com.google.maps.android.compose.rememberCameraPositionState
-import fr.matthstudio.themeteo.AllHourlyVarsReading
-import fr.matthstudio.themeteo.CurrentWeatherReading
-import fr.matthstudio.themeteo.DailyReading
-import fr.matthstudio.themeteo.GeocodingResult
+import fr.matthstudio.themeteo.AppStateManager
 import fr.matthstudio.themeteo.SearchState
 import fr.matthstudio.themeteo.LocationIdentifier
 import fr.matthstudio.themeteo.R
-import fr.matthstudio.themeteo.TheMeteo
+import fr.matthstudio.themeteo.ShortTermStepUI
 import fr.matthstudio.themeteo.UserSettings
 import fr.matthstudio.themeteo.WeatherDataState
 import fr.matthstudio.themeteo.WeatherService
+import fr.matthstudio.themeteo.data.DailyForecastUI
 import fr.matthstudio.themeteo.data.GpsCoordinates
 import fr.matthstudio.themeteo.data.SavedLocation
 import fr.matthstudio.themeteo.data.TemperatureUnit
@@ -156,6 +148,7 @@ import fr.matthstudio.themeteo.utilClasses.PhaseType
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
 import fr.matthstudio.themeteo.utilClasses.toSmartString
 import fr.matthstudio.themeteo.widget.DailyWeatherWidget
+import fr.matthstudio.themeteo.widget.TodayTomorrowWeatherWidget
 import fr.matthstudio.themeteo.widget.WeatherWidget
 import kotlinx.coroutines.launch
 import java.time.Duration
@@ -163,7 +156,6 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
-import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -184,13 +176,17 @@ enum class SimpleWeatherWord {
     SNOWY2,        // Neige
     SNOWY3,        // Neige forte
     SNOWY_MIX,    // Neige et pluie
+    RAIN_SHOWER,      // Averse
+    RAIN_SHOWER1,     // Averse faible
+    RAIN_SHOWER2,     // Forte averse
     RAINY2,       // Pluvieux
     RAINY1,       // Pluvieux
     DRIZZLY,      // Bruine
-    DUST,         // Dust storm
-    HAZE,         // Brume
+    MIST,         // Brume
+    FREEZING_FOG, // Brouillard givrant
     FOGGY,        // Brouillard
     CLOUDY,       // Nuageux
+    VEILED,       // Ciel voilé
     PARTLY_CLOUDY,
     MOSTLY_CLEAR,
     SUNNY,        // Ensoleillé
@@ -218,6 +214,9 @@ fun SimpleWeatherWord.isPrecipitation(): Boolean {
             this == SimpleWeatherWord.SNOWY3 ||
             this == SimpleWeatherWord.SNOWY_MIX ||
             this == SimpleWeatherWord.HAIL ||
+            this == SimpleWeatherWord.RAIN_SHOWER ||
+            this == SimpleWeatherWord.RAIN_SHOWER1 ||
+            this == SimpleWeatherWord.RAIN_SHOWER2 ||
             this.isStorm()
 }
 
@@ -228,24 +227,29 @@ fun weatherCodeToSimpleWord(code: Int?): SimpleWeatherWord? {
         1 -> SimpleWeatherWord.MOSTLY_CLEAR
         2 -> SimpleWeatherWord.PARTLY_CLOUDY
         3 -> SimpleWeatherWord.CLOUDY                 // Overcast
-        4 -> SimpleWeatherWord.CLOUDY                 // Smoke
-        5 -> SimpleWeatherWord.HAZE                   // Haze
-        6, 7, 8, 9 -> SimpleWeatherWord.DUST          // Dust
+        4 -> SimpleWeatherWord.VEILED                 // Ciel voilé
+        5 -> SimpleWeatherWord.MIST                   // Mist
         in 10..12 -> SimpleWeatherWord.FOGGY     // Mist/Shallow fog
         in 13..19 -> SimpleWeatherWord.CLOUDY    // Lightning, Squalls, etc.
-        in 30..39 -> SimpleWeatherWord.DUST      // Duststorms, sandstorms
-        in 40..49 -> SimpleWeatherWord.FOGGY     // Fog
+        in 40..47 -> SimpleWeatherWord.FOGGY     // Fog
+        48, 49 -> SimpleWeatherWord.FREEZING_FOG // Freezing fog
         in 50..59 -> SimpleWeatherWord.DRIZZLY   // Drizzle
-        in 60..69 -> SimpleWeatherWord.RAINY1    // Rain
+        60, 61 -> SimpleWeatherWord.RAINY1       // Pluie faible continue
+        62, 63 -> SimpleWeatherWord.RAINY1       // Pluie modérée continue
+        64, 65 -> SimpleWeatherWord.RAINY2       // Pluie forte continue
+        66, 67 -> SimpleWeatherWord.RAINY2       // Pluie congelante
+        68, 69 -> SimpleWeatherWord.SNOWY_MIX    // Pluie et neige mêlées
         70, 71 -> SimpleWeatherWord.SNOWY1            // Light Snow
         72, 73 -> SimpleWeatherWord.SNOWY2            // Snow
         74, 75 -> SimpleWeatherWord.SNOWY3            // Heavy Snow
         in 76..79 -> SimpleWeatherWord.SNOWY_MIX // Snow Grains
-        in 80..82 -> SimpleWeatherWord.RAINY2    // Rain showers
+        80 -> SimpleWeatherWord.RAIN_SHOWER1     // Averse faible
+        81 -> SimpleWeatherWord.RAIN_SHOWER1     // Averse modérée
+        82 -> SimpleWeatherWord.RAIN_SHOWER2     // Forte averse / grain
         83, 84 -> SimpleWeatherWord.SNOWY_MIX         // Rain and snow mixed showers
         85, 86 -> SimpleWeatherWord.SNOWY3            // Snow showers
         in 87..90 -> SimpleWeatherWord.HAIL      // Hail showers
-        in 91..94 -> SimpleWeatherWord.RAINY2    // Thunderstorm with rain
+        in 91..94 -> SimpleWeatherWord.STORMY    // Thunderstorm with rain
         95 -> SimpleWeatherWord.STORMY
         96 -> SimpleWeatherWord.STORMY_HAIL
         97, 98 -> SimpleWeatherWord.EXTREME_STORMY
@@ -255,7 +259,7 @@ fun weatherCodeToSimpleWord(code: Int?): SimpleWeatherWord? {
 }
 
 @Composable
-fun getSimpleWeather(value: AllHourlyVarsReading): SimpleWeather {
+fun getSimpleWeather(value: ShortTermStepUI): SimpleWeather {
     var simpleWeather: SimpleWeather by remember {
         mutableStateOf(SimpleWeather("", SimpleWeatherWord.SUNNY))
     }
@@ -281,16 +285,15 @@ fun getSimpleWeather(value: AllHourlyVarsReading): SimpleWeather {
     val sentenceFormat = stringResource(R.string.weather_sentence_format)
 
     LaunchedEffect(value) {
-        val skyState = value.skyInfo
-        val precipitation = value.precipitationData.precipitation ?: 0.0
-        val rain = value.precipitationData.rain ?: 0.0
-        val snow = value.precipitationData.snowfall ?: 0.0
-        val wCode = value.wmo
+        val precipitation = value.precipitation.toDouble()
+        val snow = value.snowfall.toDouble()
+        val rain = (value.precipitation - value.snowfall).coerceAtLeast(0f).toDouble()
+        val wCode = value.wmoCode
 
-        val cloudLow = skyState.cloudcoverLow ?: 0
-        val cloudMid = skyState.cloudcoverMid ?: 0
-        val cloudHigh = skyState.cloudcoverHigh ?: 0
-        val opacity = skyState.opacity ?: 0
+        val cloudLow = value.cloudCoverLow ?: 0
+        val cloudMid = value.cloudCoverMid ?: 0
+        val cloudHigh = value.cloudCoverHigh ?: 0
+        val cloudTotal = value.cloudCoverTotal ?: 0
 
         val newWeather = SimpleWeather("", SimpleWeatherWord.SUNNY)
         newWeather.word = weatherCodeToSimpleWord(wCode)
@@ -299,7 +302,7 @@ fun getSimpleWeather(value: AllHourlyVarsReading): SimpleWeather {
         var modifier: String? = null
 
         // 1. État du ciel
-        if (opacity in 1..30) {
+        if (cloudTotal in 1..25) {
             skySentence = skySunny
             if (cloudHigh > 50) modifier = modWithVeil
         } else if (max(cloudLow, cloudMid) <= 25) {
@@ -393,13 +396,13 @@ fun TemperatureRangeBar(
 
 @Composable
 fun DailyForecastRow(
-    dayReading: DailyReading,
+    dayReading: DailyForecastUI,
     isExpanded: Boolean,
-    minOverallTemp: Double,
-    maxOverallTemp: Double,
     userSettings: UserSettings,
     isBatterySaverActive: Boolean,
     onClick: () -> Unit,
+    minTemp: Double,
+    maxTemp: Double,
     expandedContent: @Composable () -> Unit
 ) {
     val isDark = isSystemInDarkTheme()
@@ -411,88 +414,85 @@ fun DailyForecastRow(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            verticalAlignment = Alignment.CenterVertically
         ) {
             // Jour
-            val locale = LocalContext.current.resources.configuration.locales[0]
-            Text(
-                modifier = Modifier.width(40.dp),
-                text = if (dayReading.date == LocalDate.now()) stringResource(R.string.today)
-                else dayReading.date.dayOfWeek.getDisplayName(TextStyle.SHORT, locale).replaceFirstChar { it.uppercase() },
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-
-            // Icône
-            val weatherWord = weatherCodeToSimpleWord(dayReading.wmo)
-            
-            Box(modifier = Modifier.size(70.dp), contentAlignment = Alignment.Center) {
-                if (dayReading.wmoEnsemble != null) {
-                    Row {
-                        EnsembleIconSmall(dayReading.wmoEnsemble.best, userSettings.enableAnimatedIcons && !isBatterySaverActive)
-                        EnsembleIconSmall(dayReading.wmoEnsemble.worst, userSettings.enableAnimatedIcons && !isBatterySaverActive)
-                    }
-                } else if (weatherWord != null) {
-                    LottieWeatherIcon(
-                        iconPath = getLottieIconPath(weatherWord, false, isSystemInDarkTheme()),
-                        animate = userSettings.enableAnimatedIcons && !isBatterySaverActive,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
+            val locale = LocalConfiguration.current.locales[0]
+            Box(
+                modifier = Modifier.width(44.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                ResponsiveText(
+                    text = if (dayReading.date == LocalDate.now()) stringResource(R.string.today)
+                    else dayReading.date.dayOfWeek.getDisplayName(TextStyle.SHORT, locale).replaceFirstChar { it.uppercase() },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
+            // Icône météo
+            val weatherWord = weatherCodeToSimpleWord(dayReading.wmoCode)
+            Box(
+                modifier = Modifier.size(80.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                LottieWeatherIcon(
+                    iconPath = getLottieIconPath(weatherWord!!, false, isSystemInDarkTheme()),
+                    animate = userSettings.enableAnimatedIcons && !isBatterySaverActive,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
 
-            // Précipitations + vent
+            // Précipitations
             Row(
-                modifier = Modifier.width(90.dp),
+                modifier = Modifier
+                    .padding(start = 12.dp)
+                    .width(72.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Start
             ) {
-                if (dayReading.precipitation != null && dayReading.precipitation >= 0.1) {
-                    Icon(
-                        Icons.Rounded.WaterDrop,
-                        contentDescription = null,
-                        modifier = Modifier.size(24.dp),
-                        tint = if (isDark) Color(0xFF64B5F6) else Color(0xFF356486)
-                    )
-                    Spacer(Modifier.width(2.dp))
-                    ResponsiveText(
-                        text = "${dayReading.precipitation.toSmartString()}mm",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (isDark) Color(0xFF64B5F6) else Color(0xFF356486)
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                if ( (dayReading.maxWind.windspeed != null && dayReading.maxWind.windspeed >= 30) || (dayReading.maxWind.windGusts != null && dayReading.maxWind.windGusts >= 45) ) {
+                Icon(
+                    Icons.Rounded.WaterDrop,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                    tint = if (isDark) Color(0xFF64B5F6) else Color(0xFF356486)
+                )
+                Spacer(Modifier.width(2.dp))
+                ResponsiveText(
+                    text = if (dayReading.precipitationSum >= 0.1) "${dayReading.precipitationSum.toSmartString()}mm"
+                           else "${dayReading.precipitationProbability.toSmartString()}%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isDark) Color(0xFF64B5F6) else Color(0xFF356486)
+                )
+            }
+
+            // Vent
+            Row(
+                modifier = Modifier
+                    .padding(horizontal = 8.dp)
+                    .weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Start
+            ) {
+                val gustValue = if (dayReading.maxWindGust > 0f) dayReading.maxWindGust else dayReading.maxWindSpeed
+                val maxGustKph = UnitConverter.convertWind(gustValue, WindUnit.KPH)
+                val maxWind = UnitConverter.convertWind(dayReading.maxWindSpeed, WindUnit.KPH)
+                if (maxGustKph >= 45f || maxWind >= 30f) {
                     Icon(
                         Icons.Rounded.Air,
                         contentDescription = null,
                         modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = if (isDark) Color(0xFF80CBC4) else Color(0xFF00695C)
                     )
                 }
             }
 
             // Températures
             Row(
-                modifier = Modifier,
+                modifier = Modifier.width(75.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.End
             ) {
-                Text(
-                    text = UnitConverter.formatTemperature(
-                        dayReading.minTemperature,
-                        userSettings.temperatureUnit,
-                        true,
-                        showUnitSymbol = false
-                    ) + "/",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.End,
-                    modifier = Modifier.width(45.dp)
-                )
                 Text(
                     text = UnitConverter.formatTemperature(
                         dayReading.maxTemperature,
@@ -501,9 +501,27 @@ fun DailyForecastRow(
                         showUnitSymbol = false
                     ),
                     style = MaterialTheme.typography.titleMedium,
+                    color = if (dayReading.maxTemperature >= maxTemp) Color.Red else MaterialTheme.colorScheme.onSurfaceVariant,
                     fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Start,
-                    modifier = Modifier.width(45.dp)
+                    textAlign = TextAlign.Start
+                )
+                Text(
+                    text = "/",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 2.dp)
+                )
+                Text(
+                    text = UnitConverter.formatTemperature(
+                        dayReading.minTemperature,
+                        userSettings.temperatureUnit,
+                        true,
+                        showUnitSymbol = false
+                    ),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (dayReading.minTemperature <= minTemp) Color(0xFF2196F3) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.End
                 )
             }
         }
@@ -513,30 +531,6 @@ fun DailyForecastRow(
                 expandedContent()
             }
         }
-    }
-}
-
-@Composable
-fun EnsembleIconSmall(wmo: Int?, animated: Boolean) {
-    if (wmo == null) return
-    val weatherWord = weatherCodeToSimpleWord(wmo)!!
-
-    LottieWeatherIcon(
-        iconPath = getLottieIconPath(weatherWord, false, isSystemInDarkTheme()),
-        animate = animated,
-        modifier = Modifier.size(30.dp)
-    )
-}
-
-// Helper function for UV levels
-@Composable
-fun getUVDescription(uv: Int): String {
-    return when {
-        uv < 3 -> stringResource(R.string.uv_low)
-        uv < 6 -> stringResource(R.string.uv_moderate)
-        uv < 8 -> stringResource(R.string.uv_high)
-        uv < 11 -> stringResource(R.string.uv_very_high)
-        else -> stringResource(R.string.uv_extreme)
     }
 }
 
@@ -551,12 +545,11 @@ fun getUVColor(uv: Int): Color {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalPermissionsApi::class)
 @Composable
 fun LocationManagementSheet(
     savedLocations: List<SavedLocation>,
     selectedLocation: LocationIdentifier,
-    currentWeathers: WeatherDataState,
     userSettings: UserSettings,
     isPermissionGranted: Boolean,
     searchState: SearchState,
@@ -577,7 +570,22 @@ fun LocationManagementSheet(
     val lazyListState = rememberLazyListState()
     var renamingLocation by remember { mutableStateOf<SavedLocation?>(null) }
     var searchQuery by remember { mutableStateOf("") }
-    val isBatterySaverActive by (LocalContext.current.applicationContext as TheMeteo).weatherCache.isBatterySaverActive.collectAsState()
+    val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
+
+    val locationPermissionsState = rememberMultiplePermissionsState(
+        remember {
+            listOf(
+                Manifest.permission.ACCESS_COARSE_LOCATION,
+                Manifest.permission.ACCESS_FINE_LOCATION
+            )
+        }
+    )
+    val anyLocationGranted = locationPermissionsState.permissions.any { it.status.isGranted }
+    LaunchedEffect(anyLocationGranted) {
+        if (anyLocationGranted) {
+            AppStateManager.updateLocationPermission(true)
+        }
+    }
 
     if (renamingLocation != null) {
         RenameLocationDialog(
@@ -650,10 +658,19 @@ fun LocationManagementSheet(
                                         name = result.name,
                                         latitude = result.latitude,
                                         longitude = result.longitude,
-                                        country = result.countryCode
+                                        country = result.country ?: result.countryCode ?: "",
+                                        timezone = result.timezone
                                     )
+                                    val countryName = result.country ?: result.countryCode
+                                    val regionName = result.region?.takeIf { it.isNotBlank() && !it.equals(result.name, ignoreCase = true) }
+                                    val displayName = listOfNotNull(
+                                        result.name,
+                                        regionName,
+                                        countryName?.takeIf { it.isNotBlank() }
+                                    ).joinToString(", ")
+
                                     LocationRow(
-                                        name = "${result.name}, ${result.region ?: ""}",
+                                        name = displayName,
                                         isSelected = false,
                                         isDefault = false,
                                         onClick = {
@@ -689,7 +706,7 @@ fun LocationManagementSheet(
                         state = lazyListState,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        if (isPermissionGranted) {
+                        if (isPermissionGranted || anyLocationGranted) {
                             item {
                                 LocationRow(
                                     name = currentCityName ?: stringResource(R.string.current_location),
@@ -706,12 +723,29 @@ fun LocationManagementSheet(
                                     onSetAsDefault = { onSetDefaultLocation(LocationIdentifier.CurrentUserLocation) }
                                 )
                             }
+                        } else {
+                            item {
+                                LocationRow(
+                                    name = stringResource(R.string.current_location) + " (" + stringResource(R.string.permission_required) + ")",
+                                    isSelected = false,
+                                    isDefault = false,
+                                    temperatureUnit = userSettings.temperatureUnit,
+                                    roundToInt = userSettings.roundToInt,
+                                    isGps = true,
+                                    onClick = {
+                                        locationPermissionsState.launchMultiplePermissionRequest()
+                                    },
+                                    onDelete = null,
+                                    onSetAsDefault = {
+                                        locationPermissionsState.launchMultiplePermissionRequest()
+                                    }
+                                )
+                            }
                         }
 
                         items(listState.size, key = { listState[it].name + listState[it].latitude + listState[it].longitude }) { index ->
                             val location = listState[index]
                             val isDefault = (userSettings.defaultLocation as? LocationIdentifier.Saved)?.location == location
-                            val currentWeather = (currentWeathers as? WeatherDataState.SuccessCurrent)?.data[Pair(location.latitude, location.longitude)]
                             
                             var itemOffset by remember { mutableStateOf(0f) }
                             val currentIndex by rememberUpdatedState(index)
@@ -720,7 +754,6 @@ fun LocationManagementSheet(
                             LocationRow(
                                 name = location.name,
                                 isSelected = (selectedLocation as? LocationIdentifier.Saved)?.location == location,
-                                currentWeatherReading = currentWeather,
                                 temperatureUnit = userSettings.temperatureUnit,
                                 roundToInt = userSettings.roundToInt,
                                 isDefault = isDefault,
@@ -785,7 +818,6 @@ fun LocationRow(
     name: String,
     isSelected: Boolean,
     isDefault: Boolean,
-    currentWeatherReading: CurrentWeatherReading? = null,
     temperatureUnit: TemperatureUnit = TemperatureUnit.CELSIUS,
     roundToInt: Boolean = true,
     isGps: Boolean = false,
@@ -840,22 +872,6 @@ fun LocationRow(
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
-            }
-
-            if (currentWeatherReading != null) {
-                Icon(
-                    imageVector = getStateIconFromWord(weatherCodeToSimpleWord(currentWeatherReading.wmo)!!),
-                    contentDescription = null,
-                    modifier = Modifier.size(24.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = UnitConverter.formatTemperature(currentWeatherReading.temperature, temperatureUnit, roundToInt),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(Modifier.width(16.dp))
             }
 
             Row {
@@ -1078,15 +1094,17 @@ fun LocationPermissionHandler(
 
     // Trigger refresh when foreground is granted
     LaunchedEffect(anyForegroundGranted) {
+        AppStateManager.updateLocationPermission(anyForegroundGranted)
         if (anyForegroundGranted) {
             viewModel.refreshLocation()
 
             // Check if there are any widgets added
             val hasWidgets = GlanceAppWidgetManager(context).getGlanceIds(WeatherWidget::class.java).isNotEmpty() ||
-                    GlanceAppWidgetManager(context).getGlanceIds(DailyWeatherWidget::class.java).isNotEmpty()
+                    GlanceAppWidgetManager(context).getGlanceIds(DailyWeatherWidget::class.java).isNotEmpty() ||
+                    GlanceAppWidgetManager(context).getGlanceIds(TodayTomorrowWeatherWidget::class.java).isNotEmpty()
 
             // Only suggest background location if widgets exist and we haven't asked yet
-            val settings = viewModel.userSettings.value
+            val settings = viewModel.userSettings.value ?: return@LaunchedEffect
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
                 backgroundLocationPermissionState?.status?.isGranted == false &&
                 !settings.backgroundLocationAsked &&
@@ -1136,7 +1154,7 @@ fun GenericGraph(
     valueRange: ClosedFloatingPointRange<Float>? = null,
     scrollState: ScrollState = rememberScrollState()
 ) {
-    val fullForecast by viewModel.hourlyForecast.collectAsState()
+    val fullForecast by viewModel.next24hForecast.collectAsState()
     var roundToInt = viewModel.userSettings.collectAsState().value.roundToInt
 
     if (graphType == GraphType.PRECIPITATION || graphType == GraphType.RAIN ||
@@ -1202,14 +1220,15 @@ fun WeatherIconGraph(
     showPairsOnly: Boolean = false
 ) {
     // Get the forecast
-    val defaultForecast by viewModel.hourlyForecast.collectAsState()
+    val defaultForecast by viewModel.next24hForecast.collectAsState()
     val userSettings by viewModel.userSettings.collectAsState()
-    val isBatterySaverActive by (LocalContext.current.applicationContext as TheMeteo).weatherCache.isBatterySaverActive.collectAsState()
+    val settings = userSettings ?: return
+    val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
 
     WeatherIconGraphGlobal(
         forecast ?: defaultForecast,
         scrollState,
-        userSettings,
+        settings,
         isBatterySaverActive,
         contentWidth,
         showPairsOnly
@@ -1245,7 +1264,7 @@ fun EnvironmentalSectionHeader(title: String, icon: ImageVector, color: Color) {
 fun SunGraph(data: FullSunData, modifier: Modifier = Modifier) {
     val isDarkTheme = isSystemInDarkTheme()
     val totalSecondsDay = 24 * 3600f
-    val now = LocalDateTime.now()
+    val now = LocalDateTime.now(data.zoneId)
     val currentSeconds = now.hour * 3600f + now.minute * 60f + now.second
 
     val today = data.dailyData.getOrNull(1)
@@ -1333,10 +1352,9 @@ fun SunPathVisualization(viewModel: WeatherViewModel) {
     if (sunData == null) return
     val data = sunData!!
 
-    val context = LocalContext.current
     val formatter = DateTimeFormatter.ofPattern("HH:mm")
 
-    val now = LocalDateTime.now()
+    val now = LocalDateTime.now(data.zoneId)
     val totalSecondsDay = 24 * 3600f
     val currentSeconds = now.hour * 3600f + now.minute * 60f + now.second
 
@@ -1380,7 +1398,7 @@ fun SunPathVisualization(viewModel: WeatherViewModel) {
             )
             .padding(16.dp)
     ) {
-        // --- ENTÊTE : Durée du jour et Zenith ---
+        // --- ENTÊTE : Durée du jour / nuit et Zenith ---
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1388,50 +1406,112 @@ fun SunPathVisualization(viewModel: WeatherViewModel) {
         ) {
             Column {
                 if (today != null && tomorrow != null && yesterday != null) {
-                    if (sunSecs > srUsed && sunSecs < ssUsed) {
-                        Text(
-                            text = stringResource(R.string.day_duration_no_value),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        val locale = LocalContext.current.resources.configuration.locales[0]
-                        Text(
-                            text = String.format(
-                                locale,
-                                "%dh %dmin",
-                                today.dayLength.toHours(), today.dayLength.toMinutes() % 60
-                            ),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                    } else if (sunSecs > ssUsed) {
-                        val nightLength = Duration.between(tomorrow.sunrise, today.sunset.plusHours(24))
-                        Text(
-                            text = "Night Duration",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        Text(
-                            text = String.format(
-                                Locale.getDefault(),
-                                "%dh %dmin",
-                                nightLength.toHours(), nightLength.seconds % 60
-                            ),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
+                    val locale = LocalConfiguration.current.locales[0]
+                    when {
+                        today.isPolarDay -> {
+                            Text(
+                                text = stringResource(R.string.day_duration_no_value),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = stringResource(R.string.polar_day),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        today.isPolarNight -> {
+                            Text(
+                                text = stringResource(R.string.night_duration),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = stringResource(R.string.polar_night),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        sunSecs >= srUsed && sunSecs < ssUsed -> {
+                            Text(
+                                text = stringResource(R.string.day_duration_no_value),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = String.format(
+                                    locale,
+                                    "%dh %dmin",
+                                    today.dayLength.toHours(),
+                                    today.dayLength.toMinutes() % 60
+                                ),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        sunSecs >= ssUsed -> {
+                            val todaySunsetAdj = if (today.sunset.isBefore(today.sunrise)) {
+                                today.sunset.plusHours(24)
+                            } else {
+                                today.sunset
+                            }
+                            val tomorrowSunriseAdj = if (tomorrow.sunrise.isBefore(todaySunsetAdj)) {
+                                tomorrow.sunrise.plusHours(24)
+                            } else {
+                                tomorrow.sunrise
+                            }
+                            val nightLength = Duration.between(todaySunsetAdj, tomorrowSunriseAdj)
+                            Text(
+                                text = stringResource(R.string.night_duration),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = String.format(
+                                    locale,
+                                    "%dh %dmin",
+                                    nightLength.toHours(),
+                                    nightLength.toMinutes() % 60
+                                ),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        else -> {
+                            val yesterdaySunsetAdj = if (yesterday.sunset.isBefore(yesterday.sunrise)) {
+                                yesterday.sunset.plusHours(24)
+                            } else {
+                                yesterday.sunset
+                            }
+                            val nightLength = Duration.between(yesterdaySunsetAdj, today.sunrise)
+                            Text(
+                                text = stringResource(R.string.night_duration),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = String.format(
+                                    locale,
+                                    "%dh %dmin",
+                                    nightLength.toHours(),
+                                    nightLength.toMinutes() % 60
+                                ),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
             Column(horizontalAlignment = Alignment.End) {
                 Text(
-                    text = "Zenith",
+                    text = stringResource(R.string.zenith),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                val locale = LocalConfiguration.current.locales[0]
                 Text(
-                    text = String.format(Locale.getDefault(), "%.1f°", today?.zenithElevation ?: 0.0),
+                    text = String.format(locale, "%.1f°", today?.zenithElevation ?: 0.0),
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Bold
@@ -1442,7 +1522,7 @@ fun SunPathVisualization(viewModel: WeatherViewModel) {
         Spacer(modifier = Modifier.height(20.dp))
 
         // --- VISUALISATION PRINCIPALE (Canvas) ---
-        BoxWithConstraints (
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(180.dp)
@@ -1453,13 +1533,9 @@ fun SunPathVisualization(viewModel: WeatherViewModel) {
                 val strokeWidth = 2.dp.toPx()
                 val horizonY = size.height / 2
 
-                // Curve crosses horizon at sunrise/sunset relative to noon
                 val crossingCos = cos(2.0 * PI * (srUsed - noonSecs) / totalSecondsDay).toFloat()
-
-                // Normalize scale so day peak is at top and night trough at bottom
                 val scaleY = (size.height / 2 - 25.dp.toPx()) / (1f + abs(crossingCos))
 
-                // Draw Sine Path (24h cycle centered or standard)
                 val path = Path()
                 val segments = 150
                 for (i in 0..segments) {
@@ -1476,7 +1552,7 @@ fun SunPathVisualization(viewModel: WeatherViewModel) {
                     color = Color.Gray.copy(alpha = 0.3f),
                     style = Stroke(
                         width = strokeWidth,
-                        pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(
+                        pathEffect = PathEffect.dashPathEffect(
                             floatArrayOf(10f, 10f),
                             0f
                         )
@@ -1496,7 +1572,7 @@ fun SunPathVisualization(viewModel: WeatherViewModel) {
                     cos(2.0 * PI * (sunSecs - noonSecs) / totalSecondsDay).toFloat() - crossingCos
                 val sunY = horizonY - currentYOffset * scaleY
 
-                val isDay = currentYOffset > 0
+                val isDay = data.currentPosition.elevation > 0.0
                 val sunColor = if (isDay) Color(0xFFFFD700) else Color(0xFFB0C4DE)
 
                 drawCircle(
@@ -1516,7 +1592,7 @@ fun SunPathVisualization(viewModel: WeatherViewModel) {
 
             // Time markers
             Box(modifier = Modifier.fillMaxSize()) {
-                val formatter = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+                val locale = LocalConfiguration.current.locales[0]
 
                 // Absolute markers (Dynamic based on window)
                 Row(
@@ -1529,37 +1605,36 @@ fun SunPathVisualization(viewModel: WeatherViewModel) {
                     fun formatSecs(secs: Float): String {
                         val s = (secs % totalSecondsDay + totalSecondsDay) % totalSecondsDay
                         val m = (s / 60).toInt()
-                        val h = (m / 60)
-                        val mm = (s % 60).toInt()
-                        return String.format(Locale.getDefault(), "%02d:%02d", h, mm)
+                        val h = m / 60
+                        val mm = m % 60
+                        return String.format(locale, "%02d:%02d", h, mm)
                     }
                     Text(formatSecs(windowStart), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                     Text(formatSecs((windowStart + windowEnd) / 2f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                     Text(formatSecs(windowEnd), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                 }
 
-                // Solar Noon Marker at Zenith (Standard mode only)
-                if (!isShifted) {
-                    val noonX = (noonSecs / totalSecondsDay) * widthDp.value
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .offset(x = noonX.dp, y = 8.dp) // Placed near the top
-                            .graphicsLayer { translationX = -size.width / 2 }
-                    ) {
-                        Text(
-                            text = (noonSecs % totalSecondsDay).let { s ->
-                                val m = (s / 60).toInt()
-                                val h = (m / 60)
-                                val mm = m % 60
-                                String.format(Locale.getDefault(), "%02d:%02d", h, mm)
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            //color = MaterialTheme.colorScheme.primary,
-                            fontSize = 10.sp
-                        )
-                    }
+                // Solar Noon Marker near the top peak
+                val noonProgress = ((noonSecs - windowStart) / totalSecondsDay).coerceIn(0f, 1f)
+                val noonX = noonProgress * widthDp.value
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .offset(x = noonX.dp, y = 2.dp)
+                        .graphicsLayer { translationX = -size.width / 2 }
+                ) {
+                    Text(
+                        text = ((noonSecs % totalSecondsDay + totalSecondsDay) % totalSecondsDay).let { s ->
+                            val m = (s / 60).toInt()
+                            val h = m / 60
+                            val mm = m % 60
+                            String.format(locale, "%02d:%02d", h, mm)
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 10.sp
+                    )
                 }
             }
         }
@@ -1572,13 +1647,26 @@ fun SunPathVisualization(viewModel: WeatherViewModel) {
             horizontalArrangement = Arrangement.SpaceAround,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val locale = LocalConfiguration.current.locales[0]
+            val isNormalDay = today != null && !today.isPolarDay && !today.isPolarNight
+
             Column(
                 modifier = Modifier.weight(1f),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Icon(Icons.Rounded.WbSunny, null, Modifier.size(22.dp), tint = Color(0xFFFFB300))
-                ResponsiveText(today?.sunrise?.format(formatter) ?: "--:--", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
-                ResponsiveText(String.format(Locale.getDefault(), "Az: %.1f°", today?.sunriseAzimuth ?: 0.0), style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                ResponsiveText(
+                    if (isNormalDay) today.sunrise.format(formatter) else "--:--",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                ResponsiveText(
+                    if (isNormalDay) {
+                        stringResource(R.string.azimuth_short_format, String.format(locale, "%.1f", today.sunriseAzimuth))
+                    } else "--",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.Gray
+                )
             }
 
             Column(
@@ -1586,14 +1674,14 @@ fun SunPathVisualization(viewModel: WeatherViewModel) {
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 ResponsiveText(
-                    text = String.format(Locale.getDefault(), "ELEV: %.4f°", data.currentPosition.elevation),
+                    text = stringResource(R.string.elevation_format, String.format(locale, "%.2f", data.currentPosition.elevation)),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.ExtraBold,
                     textAlign = TextAlign.Center
                 )
                 ResponsiveText(
-                    text = String.format(Locale.getDefault(), "AZIMUTH: %.4f°", data.currentPosition.azimuth),
+                    text = stringResource(R.string.azimuth_format, String.format(locale, "%.2f", data.currentPosition.azimuth)),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.secondary,
                     textAlign = TextAlign.Center
@@ -1605,30 +1693,56 @@ fun SunPathVisualization(viewModel: WeatherViewModel) {
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Icon(Icons.Rounded.WbTwilight, null, Modifier.size(22.dp), tint = Color(0xFFFF7043))
-                ResponsiveText(today?.sunset?.format(formatter) ?: "--:--", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
-                ResponsiveText(String.format(Locale.getDefault(), "Az: %.1f°", today?.sunsetAzimuth ?: 0.0), style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                ResponsiveText(
+                    if (isNormalDay) today.sunset.format(formatter) else "--:--",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                ResponsiveText(
+                    if (isNormalDay) {
+                        stringResource(R.string.azimuth_short_format, String.format(locale, "%.1f", today.sunsetAzimuth))
+                    } else "--",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.Gray
+                )
             }
         }
 
         // --- SECTION HEURES DORÉES ---
-        Spacer(modifier = Modifier.height(12.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFFFFB300).copy(alpha = 0.1f))
-                .padding(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceAround
-        ) {
-            Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                ResponsiveText("Heure Dorée Matin", style = MaterialTheme.typography.labelSmall, color = Color(0xFFE65100))
-                Text("${data.dailyData[1].goldenHourMorning.first.format(formatter)} - ${data.dailyData[1].goldenHourMorning.second.format(formatter)}", style = MaterialTheme.typography.bodySmall)
-            }
-            VerticalDivider(modifier = Modifier.height(30.dp), thickness = 1.dp, color = Color(0xFFFFB300).copy(alpha = 0.3f))
-            Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                ResponsiveText("Heure Dorée Soir", style = MaterialTheme.typography.labelSmall, color = Color(0xFFE65100))
-                Text("${data.dailyData[1].goldenHourEvening.first.format(formatter)} - ${data.dailyData[1].goldenHourEvening.second.format(formatter)}", style = MaterialTheme.typography.bodySmall)
+        if (today != null) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFFFFB300).copy(alpha = 0.1f))
+                    .padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceAround
+            ) {
+                Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    ResponsiveText(
+                        stringResource(R.string.golden_hour_morning),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFE65100)
+                    )
+                    Text(
+                        "${today.goldenHourMorning.first.format(formatter)} - ${today.goldenHourMorning.second.format(formatter)}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                VerticalDivider(modifier = Modifier.height(30.dp), thickness = 1.dp, color = Color(0xFFFFB300).copy(alpha = 0.3f))
+                Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    ResponsiveText(
+                        stringResource(R.string.golden_hour_evening),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFE65100)
+                    )
+                    Text(
+                        "${today.goldenHourEvening.first.format(formatter)} - ${today.goldenHourEvening.second.format(formatter)}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
             }
         }
     }
@@ -1639,6 +1753,8 @@ fun SunPathVisualization(viewModel: WeatherViewModel) {
 fun SunMoonCompass(viewModel: WeatherViewModel) {
     val sunData by viewModel.sunData.collectAsState()
     val moonData by viewModel.moonData.collectAsState()
+    val selectedLocation by AppStateManager.selectedLocation.collectAsState()
+    val currentGps by AppStateManager.currentGpsPosition.collectAsState()
     val context = LocalContext.current
 
     if (sunData == null || moonData == null) return
@@ -1647,15 +1763,33 @@ fun SunMoonCompass(viewModel: WeatherViewModel) {
     val moonPos = moonData!!.currentPosition
     val sunPos = sunData!!.currentPosition
 
+    val coords = when (val loc = selectedLocation) {
+        is LocationIdentifier.Saved -> Pair(loc.location.latitude, loc.location.longitude)
+        is LocationIdentifier.CurrentUserLocation -> currentGps?.let { Pair(it.latitude, it.longitude) }
+    }
+    val magneticDeclination = remember(coords) {
+        coords?.let { (lat, lon) ->
+            GeomagneticField(lat.toFloat(), lon.toFloat(), 0f, System.currentTimeMillis()).declination
+        } ?: 0f
+    }
+
+    val sensorManager = remember(context) {
+        context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+    }
+    val hasCompassSensor = remember(sensorManager) {
+        sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) != null ||
+            (sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null &&
+                sensorManager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD) != null)
+    }
+
     // Sensor-based rotation state
     var isRotationEnabled by remember { mutableStateOf(false) }
     var currentHeading by remember { mutableFloatStateOf(0f) }
 
     // Sensor Logic
-    DisposableEffect(isRotationEnabled) {
-        if (!isRotationEnabled) return@DisposableEffect onDispose {}
+    DisposableEffect(isRotationEnabled, hasCompassSensor, magneticDeclination) {
+        if (!isRotationEnabled || !hasCompassSensor) return@DisposableEffect onDispose {}
 
-        val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
         val rotVec = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
         val accel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         val magnet = sensorManager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
@@ -1676,11 +1810,9 @@ fun SunMoonCompass(viewModel: WeatherViewModel) {
             override fun onSensorChanged(event: SensorEvent) {
                 when (event.sensor.type) {
                     Sensor.TYPE_ROTATION_VECTOR -> {
-                        val R = FloatArray(9)
-                        val ori = FloatArray(3)
-                        SensorManager.getRotationMatrixFromVector(R, event.values)
-                        SensorManager.getOrientation(R, ori)
-                        updateAzimuth(Math.toDegrees(ori[0].toDouble()).toFloat())
+                        SensorManager.getRotationMatrixFromVector(rMat, event.values)
+                        SensorManager.getOrientation(rMat, orient)
+                        updateAzimuth(Math.toDegrees(orient[0].toDouble()).toFloat())
                     }
                     Sensor.TYPE_ACCELEROMETER -> {
                         for (i in event.values.indices) accelVals[i] += alpha * (event.values[i] - accelVals[i])
@@ -1705,17 +1837,19 @@ fun SunMoonCompass(viewModel: WeatherViewModel) {
             }
 
             private fun updateAzimuth(rawDeg: Float) {
-                var deg = (rawDeg + 360f) % 360f
+                var deg = (rawDeg + magneticDeclination + 360f) % 360f
 
                 // Add display rotation
                 val rotation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     try {
-                        context.display.rotation ?: ViewSurface.ROTATION_0
+                        context.display.rotation
                     } catch (e: Exception) {
                         ViewSurface.ROTATION_0
                     }
                 } else {
-                    ViewSurface.ROTATION_0
+                    @Suppress("DEPRECATION")
+                    (context.getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager)
+                        ?.defaultDisplay?.rotation ?: ViewSurface.ROTATION_0
                 }
 
                 val rotationDegrees = when (rotation) {
@@ -1736,7 +1870,7 @@ fun SunMoonCompass(viewModel: WeatherViewModel) {
 
         if (rotVec != null) {
             sensorManager.registerListener(listener, rotVec, SensorManager.SENSOR_DELAY_UI)
-        } else {
+        } else if (accel != null && magnet != null) {
             sensorManager.registerListener(listener, accel, SensorManager.SENSOR_DELAY_UI)
             sensorManager.registerListener(listener, magnet, SensorManager.SENSOR_DELAY_UI)
         }
@@ -1745,6 +1879,8 @@ fun SunMoonCompass(viewModel: WeatherViewModel) {
             sensorManager.unregisterListener(listener)
         }
     }
+
+    val notAvailableMsg = stringResource(R.string.rotation_not_available)
 
     Column(
         modifier = Modifier
@@ -1762,7 +1898,15 @@ fun SunMoonCompass(viewModel: WeatherViewModel) {
                 text = stringResource(R.string.compass_view),
                 style = MaterialTheme.typography.titleMedium
             )
-            IconButton(onClick = { isRotationEnabled = !isRotationEnabled }) {
+            IconButton(
+                onClick = {
+                    if (hasCompassSensor) {
+                        isRotationEnabled = !isRotationEnabled
+                    } else {
+                        Toast.makeText(context, notAvailableMsg, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            ) {
                 Icon(
                     if (isRotationEnabled) Icons.Rounded.Explore else Icons.Rounded.ExploreOff,
                     contentDescription = stringResource(R.string.enable_rotation),
@@ -1775,7 +1919,7 @@ fun SunMoonCompass(viewModel: WeatherViewModel) {
 
         Box(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
                 .aspectRatio(1f)
                 .graphicsLayer {
                     if (isRotationEnabled) {
@@ -1818,48 +1962,58 @@ fun SunMoonCompass(viewModel: WeatherViewModel) {
                     drawLine(Color.Gray, start, end, strokeWidth = 2.dp.toPx())
                 }
 
-                // Sunrise Azimuth
-                drawAzimuthMarker(
-                    center, radius, sunToday.sunriseAzimuth,
-                    color = Color(0xFFFFB300),
-                    label = "Rise"
-                )
+                // Sunrise & Sunset Azimuth markers (hidden in polar day/night)
+                if (!sunToday.isPolarDay && !sunToday.isPolarNight) {
+                    drawAzimuthMarker(
+                        center, radius, sunToday.sunriseAzimuth,
+                        color = Color(0xFFFFB300)
+                    )
+                    drawAzimuthMarker(
+                        center, radius, sunToday.sunsetAzimuth,
+                        color = Color(0xFFFF7043)
+                    )
+                }
 
-                // Sunset Azimuth
-                drawAzimuthMarker(
-                    center, radius, sunToday.sunsetAzimuth,
-                    color = Color(0xFFFF7043),
-                    label = "Set"
-                )
+                // Current Sun Position (drawn only when above horizon)
+                if (sunPos.elevation >= 0.0) {
+                    drawAzimuthPointer(
+                        center,
+                        radius * cos(sunPos.elevation * (PI / 180.0)).toFloat(),
+                        sunPos.azimuth,
+                        color = Color(0xFFFFD700),
+                        iconRadius = 8.dp.toPx()
+                    )
+                }
 
-                // Current Sun Position
-                drawAzimuthPointer(
-                    center, radius * cos(sunPos.elevation * (PI / 180.0)).toFloat(), sunPos.azimuth,
-                    color = if (sunPos.elevation >= 0 ) Color(0xFFFFD700) else Color(0x00FFD700),
-                    iconRadius = 8.dp.toPx()
-                )
-
-                // Current Moon Position
-                drawAzimuthPointer(
-                    center, radius * cos(moonPos.elevation * (PI / 180.0)).toFloat(), moonPos.azimuth,
-                    color = if (moonPos.elevation >= 0 ) Color(0xFFB0C4DE) else Color(0x00B0C4DE),
-                    iconRadius = 6.dp.toPx()
-                )
+                // Current Moon Position (drawn only when above horizon)
+                if (moonPos.elevation >= 0.0) {
+                    drawAzimuthPointer(
+                        center,
+                        radius * cos(moonPos.elevation * (PI / 180.0)).toFloat(),
+                        moonPos.azimuth,
+                        color = Color(0xFFB0C4DE),
+                        iconRadius = 6.dp.toPx()
+                    )
+                }
             }
 
-            // Central text for North
+            // Cardinal points
             Text(
                 "N",
                 style = MaterialTheme.typography.labelLarge,
                 color = Color.Red,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.align(Alignment.TopCenter)
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 2.dp)
             )
             Text(
                 "S",
                 style = MaterialTheme.typography.labelLarge,
                 color = Color.Gray,
-                modifier = Modifier.align(Alignment.BottomCenter)
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 2.dp)
             )
             Text(
                 "E",
@@ -1912,8 +2066,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawAzimuthMarker(
     center: Offset,
     radius: Float,
     azimuth: Double,
-    color: Color,
-    label: String
+    color: Color
 ) {
     val rad = (azimuth - 90) * (PI / 180.0)
     val pos = Offset(
@@ -2000,7 +2153,8 @@ fun MoonDetailsSection(viewModel: WeatherViewModel) {
             Column {
                 Text(stringResource(R.string.moon_phase), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(phaseName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text(stringResource(R.string.illumination, String.format(Locale.getDefault(), "%.1f%%", data.dailyEvents.phase.fractionIlluminated * 100)), style = MaterialTheme.typography.bodyMedium)
+                val locale = LocalConfiguration.current.locales[0]
+                Text(stringResource(R.string.illumination, String.format(locale, "%.1f%%", data.dailyEvents.phase.fractionIlluminated * 100)), style = MaterialTheme.typography.bodyMedium)
             }
 
             // Icone dynamique de la lune
@@ -2015,13 +2169,14 @@ fun MoonDetailsSection(viewModel: WeatherViewModel) {
                     center = center
                 )
 
-                val fraction = data.dailyEvents.phase.fractionIlluminated.toFloat()
+                val fraction = data.dailyEvents.phase.fractionIlluminated.toFloat().coerceIn(0f, 1f)
                 val isWaxing = data.dailyEvents.phase.ageDays < 14.765
+                val isLitOnRight = if (data.isNorthernHemisphere) isWaxing else !isWaxing
 
                 if (fraction > 0.01f) {
                     val path = Path()
                     val x = r * (1f - 2f * fraction)
-                    val limbSweep = if (isWaxing) 180f else -180f
+                    val limbSweep = if (isLitOnRight) 180f else -180f
                     val terminatorSweep = -limbSweep
 
                     // 2. Dessiner la partie illuminée
@@ -2035,13 +2190,17 @@ fun MoonDetailsSection(viewModel: WeatherViewModel) {
                         forceMoveTo = false
                     )
 
-                    // Arc du terminateur (la ligne entre jour et nuit sur la lune)
-                    path.arcTo(
-                        rect = androidx.compose.ui.geometry.Rect(center.x - abs(x), center.y - r, center.x + abs(x), center.y + r),
-                        startAngleDegrees = 90f,
-                        sweepAngleDegrees = if (x > 0) terminatorSweep else limbSweep,
-                        forceMoveTo = false
-                    )
+                    // Arc du terminateur (ligne droite aux quartiers lorsque abs(x) < 0.5f)
+                    if (abs(x) < 0.5f) {
+                        path.lineTo(center.x, center.y - r)
+                    } else {
+                        path.arcTo(
+                            rect = androidx.compose.ui.geometry.Rect(center.x - abs(x), center.y - r, center.x + abs(x), center.y + r),
+                            startAngleDegrees = 90f,
+                            sweepAngleDegrees = if (x > 0) terminatorSweep else limbSweep,
+                            forceMoveTo = false
+                        )
+                    }
 
                     path.close()
 
@@ -2068,6 +2227,8 @@ fun MoonDetailsSection(viewModel: WeatherViewModel) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val locale = LocalConfiguration.current.locales[0]
+
             Column(
                 modifier = Modifier.weight(1f),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -2075,7 +2236,11 @@ fun MoonDetailsSection(viewModel: WeatherViewModel) {
                 ResponsiveText(stringResource(R.string.moonrise), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 ResponsiveText(data.dailyEvents.moonrise?.format(formatter) ?: "--:--", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
                 if (data.dailyEvents.moonriseAzimuth != null) {
-                    ResponsiveText(String.format(Locale.getDefault(), "Az: %.1f°", data.dailyEvents.moonriseAzimuth), style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                    ResponsiveText(
+                        stringResource(R.string.azimuth_short_format, String.format(locale, "%.1f", data.dailyEvents.moonriseAzimuth)),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.Gray
+                    )
                 }
             }
 
@@ -2084,14 +2249,14 @@ fun MoonDetailsSection(viewModel: WeatherViewModel) {
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 ResponsiveText(
-                    text = String.format(Locale.getDefault(), "ELEV: %.2f°", data.currentPosition.elevation),
+                    text = stringResource(R.string.elevation_format, String.format(locale, "%.2f", data.currentPosition.elevation)),
                     style = MaterialTheme.typography.labelMedium,
                     color = Color(0xFF5C6BC0), // Indigo pour la lune
                     fontWeight = FontWeight.ExtraBold,
                     textAlign = TextAlign.Center
                 )
                 ResponsiveText(
-                    text = String.format(Locale.getDefault(), "AZIMUTH: %.4f°", data.currentPosition.azimuth),
+                    text = stringResource(R.string.azimuth_format, String.format(locale, "%.2f", data.currentPosition.azimuth)),
                     style = MaterialTheme.typography.labelSmall,
                     color = Color(0xFF7986CB),
                     textAlign = TextAlign.Center
@@ -2105,15 +2270,20 @@ fun MoonDetailsSection(viewModel: WeatherViewModel) {
                 ResponsiveText(stringResource(R.string.moonset), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 ResponsiveText(data.dailyEvents.moonset?.format(formatter) ?: "--:--", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
                 if (data.dailyEvents.moonsetAzimuth != null) {
-                    ResponsiveText(String.format(Locale.getDefault(), "Az: %.1f°", data.dailyEvents.moonsetAzimuth), style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                    ResponsiveText(
+                        stringResource(R.string.azimuth_short_format, String.format(locale, "%.1f", data.dailyEvents.moonsetAzimuth)),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.Gray
+                    )
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
 
+        val distanceLocale = LocalConfiguration.current.locales[0]
         Text(
-            text = String.format(Locale.getDefault(), "Distance: %,d km", data.currentPosition.distanceKm.toInt()),
+            text = stringResource(R.string.distance_km_format, String.format(distanceLocale, "%,d", data.currentPosition.distanceKm.toInt())),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.align(Alignment.CenterHorizontally)

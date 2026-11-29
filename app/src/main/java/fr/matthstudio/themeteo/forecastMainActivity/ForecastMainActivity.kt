@@ -15,6 +15,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -38,9 +40,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
+import kotlin.math.roundToInt
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Umbrella
+import fr.matthstudio.themeteo.data.TemperatureUnit
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -56,6 +60,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -63,15 +68,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -80,7 +92,7 @@ import fr.matthstudio.themeteo.LocationIdentifier
 import fr.matthstudio.themeteo.R
 import fr.matthstudio.themeteo.TheMeteo
 import fr.matthstudio.themeteo.WeatherDataState
-import fr.matthstudio.themeteo.getHourlyData
+import fr.matthstudio.themeteo.rainMapActivity.RadarPreviewData
 import fr.matthstudio.themeteo.rainMapActivity.RainMapActivity
 import fr.matthstudio.themeteo.data.BentoCardType
 import fr.matthstudio.themeteo.ui.theme.TheMeteoTheme
@@ -91,7 +103,14 @@ import kotlinx.coroutines.launch
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import fr.matthstudio.themeteo.AppStateManager
+import fr.matthstudio.themeteo.utilClasses.AppUpdateHelper
+import fr.matthstudio.themeteo.widget.WidgetUtils
 import java.time.LocalDateTime
+import kotlin.math.floor
+import kotlin.math.pow
+import java.time.Duration
+import kotlin.math.abs
 
 data class NextSunEvent(
     val type: String,
@@ -110,18 +129,27 @@ class ForecastMainActivity : ComponentActivity() {
 
         // Instancier le viewModel
         val app = (this.application as TheMeteo)
-        weatherViewModel = WeatherViewModel(app.weatherCache, app.container.telemetryManager)
+        weatherViewModel = WeatherViewModel(
+            weatherParser = app.container.weatherParser,
+            userLocationsRepository = app.container.userLocationsRepository,
+            userSettingsRepository = app.container.userSettingsRepository,
+            appContext = app,
+            telemetryManager = app.container.telemetryManager
+        )
 
-        weatherViewModel.selectLocation(weatherViewModel.userSettings.value.defaultLocation)
+        val locationExtra = intent.getStringExtra("LOCATION")
+        if (locationExtra != null) {
+            WidgetUtils.deserializeLocation(locationExtra)?.let { location ->
+                weatherViewModel.selectLocation(location)
+            }
+        }
 
         enableEdgeToEdge()
         setContent {
             val userSettings by weatherViewModel.userSettings.collectAsState()
-            val hourlyForecast by weatherViewModel.hourlyForecast.collectAsState()
             val isNight by weatherViewModel.isNight.collectAsState()
 
-            val currentWmo = (hourlyForecast as? WeatherDataState.SuccessHourly)?.data?.firstOrNull()?.wmo
-                ?: (hourlyForecast as? WeatherDataState.Error)?.getHourlyData()?.firstOrNull()?.wmo
+            val currentWmo = AppStateManager.currentWmoCode.collectAsState().value
 
             TheMeteoTheme(
                 themeMode = userSettings.themeMode,
@@ -137,11 +165,6 @@ class ForecastMainActivity : ComponentActivity() {
             }
         }
     }
-
-    override fun onPause() {
-        super.onPause()
-        (this.application as TheMeteo).saveCache()
-    }
 }
 
 @Composable
@@ -149,6 +172,8 @@ fun BentoCardContent(
     cardType: BentoCardType,
     viewModel: WeatherViewModel,
     hourlyForecast: WeatherDataState,
+    dailyForecast: WeatherDataState,
+    radarPreview: RadarPreviewData?,
     context: android.content.Context,
     isLauncherActivity: Boolean,
     onShowSunMoonDetails: () -> Unit,
@@ -159,11 +184,21 @@ fun BentoCardContent(
         BentoCardType.VIGILANCE -> VigilanceCard(viewModel, onCardClick = onShowVigilance)
         BentoCardType.HOURLY_FORECAST -> HourlyForecastCard(hourlyForecast, context = context, viewModel = viewModel)
         BentoCardType.SUN_DETAILS -> Sun(viewModel, onShowSunMoonDetails = onShowSunMoonDetails)
-        BentoCardType.DAILY_FORECAST -> if (isLauncherActivity) DailyForecastCard(viewModel, context)
+        BentoCardType.DAILY_FORECAST -> if (isLauncherActivity) DailyForecastCard(dailyForecast, viewModel, context)
         BentoCardType.AIR_QUALITY -> {
             val environmentalData by viewModel.environmentalData.collectAsState()
-            environmentalData?.days?.firstOrNull()?.airQuality?.let { data ->
-                AirQualityCard(data = data, onClick = onShowAirQuality)
+            environmentalData?.let { env ->
+                val firstDay = env.days.firstOrNull()?.airQuality
+                if (firstDay != null) {
+                    val allAvgAqi = env.days.mapNotNull {
+                        if (it.airQuality.avgAqi > 0) it.airQuality.avgAqi
+                        else if (it.airQuality.value > 0) it.airQuality.value
+                        else null
+                    }
+                    val overallAvg = if (allAvgAqi.isNotEmpty()) allAvgAqi.average().roundToInt() else firstDay.value
+                    val displayData = if (overallAvg > 0) firstDay.copy(value = overallAvg) else firstDay
+                    AirQualityCard(data = displayData, onClick = onShowAirQuality)
+                }
             }
         }
         BentoCardType.POLLEN -> {
@@ -173,23 +208,29 @@ fun BentoCardContent(
             }
         }
         BentoCardType.RAIN_RADAR -> {
-            val location by viewModel.selectedLocation.collectAsState()
-            val userLocation by viewModel.userLocation.collectAsState()
-            val coords = when (val loc = location) {
-                is LocationIdentifier.CurrentUserLocation -> userLocation
-                is LocationIdentifier.Saved -> fr.matthstudio.themeteo.data.GpsCoordinates(loc.location.latitude, loc.location.longitude)
-            }
-            RainMapPreviewCard(
-                lat = coords?.latitude ?: 48.8566,
-                lon = coords?.longitude ?: 2.3522,
-                onClick = {
-                    val intent = Intent(context, RainMapActivity::class.java).apply {
-                        putExtra("LAT", coords?.latitude ?: 48.8566)
-                        putExtra("LON", coords?.longitude ?: 2.3522)
-                    }
-                    context.startActivity(intent)
+            val isRadarAvailable by viewModel.isRainRadarAvailable.collectAsState()
+            if (isRadarAvailable) {
+                val location by viewModel.selectedLocation.collectAsState()
+                val userLocation by viewModel.userLocation.collectAsState()
+                val coords = when (val loc = location) {
+                    is LocationIdentifier.CurrentUserLocation -> userLocation
+                    is LocationIdentifier.Saved -> fr.matthstudio.themeteo.data.GpsCoordinates(loc.location.latitude, loc.location.longitude)
                 }
-            )
+                if (coords != null) {
+                    RainMapPreviewCard(
+                        lat = coords.latitude,
+                        lon = coords.longitude,
+                        radarPreview = radarPreview,
+                        onClick = {
+                            val intent = Intent(context, RainMapActivity::class.java).apply {
+                                putExtra("LAT", coords.latitude)
+                                putExtra("LON", coords.longitude)
+                            }
+                            context.startActivity(intent)
+                        }
+                    )
+                }
+            }
         }
         BentoCardType.RAIN_WITHIN_HOUR -> RainWithinHourCard(viewModel)
         BentoCardType.ADDITIONAL_INFOS -> AdditionalInfos(viewModel, context)
@@ -201,10 +242,20 @@ fun BentoCardContent(
 fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: Boolean) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    val hourlyForecast by viewModel.hourlyForecast.collectAsState()
+    val hourlyForecast by viewModel.next24hForecast.collectAsState()
     val dailyForecast by viewModel.dailyForecast.collectAsState()
     val isNight by viewModel.isNight.collectAsState()
-    val isBatterySaverActive by (LocalContext.current.applicationContext as TheMeteo).weatherCache.isBatterySaverActive.collectAsState()
+    val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
+    val isRadarAvailable by viewModel.isRainRadarAvailable.collectAsState()
+    val latestRadarPreview by viewModel.latestRadarPreview.collectAsState()
+    val isRefreshing by viewModel.isRefreshing.collectAsState()
+    val userSettings by viewModel.userSettings.collectAsState()
+
+    LaunchedEffect(Unit) {
+        AppStateManager.inAppUpdateEvent.collect {
+            AppUpdateHelper.promptUpdateIfAvailable(context)
+        }
+    }
 
     // --- LOGIQUE DE RÉSOLUTION DU GPS ---
     val locationSettingsException by viewModel.locationSettingsException.collectAsState()
@@ -236,7 +287,7 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refreshLocation()
+                viewModel.onResume()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -246,10 +297,12 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
     }
 
     val weatherState = when (val state = hourlyForecast) {
-        is WeatherDataState.SuccessHourly -> getSimpleWeather(state.data.first())
-        is WeatherDataState.Error -> {
-            state.getHourlyData()?.firstOrNull()?.let { getSimpleWeather(it) }
-                ?: SimpleWeather("Error", SimpleWeatherWord.SUNNY)
+        is WeatherDataState.SuccessShortTermHourly -> {
+            val now = LocalDateTime.now().withMinute(0).withSecond(0).withNano(0)
+            val currentStep = state.data.find { it.time.withMinute(0).withSecond(0).withNano(0) == now }
+                ?: state.data.minByOrNull { abs(Duration.between(it.time, now).toMinutes()) }
+                ?: state.data.firstOrNull()
+            currentStep?.let { getSimpleWeather(it) } ?: SimpleWeather("Error", SimpleWeatherWord.SUNNY)
         }
         WeatherDataState.Loading -> SimpleWeather("Loading", SimpleWeatherWord.SUNNY)
         else -> SimpleWeather("Error", SimpleWeatherWord.SUNNY)
@@ -290,12 +343,13 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
         SimpleWeatherWord.SNOWY1, SimpleWeatherWord.SNOWY2 -> stringResource(R.string.light_snow)
         SimpleWeatherWord.SNOWY3 -> stringResource(R.string.heavy_snow)
         SimpleWeatherWord.SNOWY_MIX -> stringResource(R.string.mixed_rain_snow)
-        SimpleWeatherWord.RAINY1, SimpleWeatherWord.RAINY2 -> stringResource(R.string.rainy)
+        SimpleWeatherWord.RAINY1, SimpleWeatherWord.RAINY2, SimpleWeatherWord.RAIN_SHOWER, SimpleWeatherWord.RAIN_SHOWER1, SimpleWeatherWord.RAIN_SHOWER2 -> stringResource(R.string.rainy)
         SimpleWeatherWord.DRIZZLY -> stringResource(R.string.drizzle)
-        SimpleWeatherWord.DUST -> stringResource(R.string.dust_storm)
-        SimpleWeatherWord.HAZE -> stringResource(R.string.haze)
+        SimpleWeatherWord.MIST -> stringResource(R.string.haze)
+        SimpleWeatherWord.FREEZING_FOG -> stringResource(R.string.freezing_fog)
         SimpleWeatherWord.FOGGY -> stringResource(R.string.foggy)
         SimpleWeatherWord.CLOUDY -> stringResource(R.string.cloudy)
+        SimpleWeatherWord.VEILED -> stringResource(R.string.sky_veiled)
         SimpleWeatherWord.PARTLY_CLOUDY -> stringResource(R.string.sunny_cloudy)
         SimpleWeatherWord.MOSTLY_CLEAR -> stringResource(R.string.mostly_cloudy)
         SimpleWeatherWord.SUNNY -> stringResource(R.string.clear)
@@ -315,24 +369,22 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true
     )
-    val isRefreshing = false
 
 
     // --- AFFICHAGE CONDITIONNEL DES PANNEAUX ---
     if (showLocationSheet) {
         val savedLocations by viewModel.savedLocations.collectAsState()
         val selectedLocation by viewModel.selectedLocation.collectAsState()
-        val currentWeathers by viewModel.currentWeather.collectAsState()
         val userSettings by viewModel.userSettings.collectAsState()
         val isPermissionGranted by viewModel.isLocationPermissionGranted.collectAsState()
         val currentCityName by viewModel.currentCityName.collectAsState()
         val searchState by viewModel.searchState.collectAsState()
 
+        val settings = userSettings ?: return
         LocationManagementSheet(
             savedLocations = savedLocations,
             selectedLocation = selectedLocation,
-            currentWeathers = currentWeathers,
-            userSettings = userSettings,
+            userSettings = settings,
             isPermissionGranted = isPermissionGranted,
             searchState = searchState,
             currentCityName = currentCityName,
@@ -406,7 +458,7 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
 
         PullToRefreshBox(
             modifier = Modifier.fillMaxSize(),
-            onRefresh = { viewModel.refresh() },
+            onRefresh = { viewModel.refresh(force = true) },
             isRefreshing = isRefreshing
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
@@ -448,7 +500,8 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
 
                                 val targetItem = visibleItems.find { item ->
                                     val targetIndex = currentOrder.indexOfFirst { it.name == item.key }
-                                    val isTargetDraggable = item.key != BentoCardType.VIGILANCE.name &&
+                                    val isTargetDraggable = item.size > 0 &&
+                                            item.key != BentoCardType.VIGILANCE.name &&
                                             item.key != BentoCardType.RAIN_WITHIN_HOUR.name &&
                                             item.key != BentoCardType.ADDITIONAL_INFOS.name
                                     item.key != key && targetIndex != -1 && isTargetDraggable &&
@@ -599,58 +652,79 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center
                             ) {
-                                if (hourlyForecast !is WeatherDataState.SuccessHourly)
+                                if (hourlyForecast !is WeatherDataState.SuccessShortTermHourly)
                                     return@Row
 
-                                val userSettings by viewModel.userSettings.collectAsState()
-                                val isBatterySaverActive by (LocalContext.current.applicationContext as TheMeteo).weatherCache.isBatterySaverActive.collectAsState()
+                                val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
 
                                 LottieWeatherIcon(
                                     iconPath = getLottieIconPath(
                                         finalWeatherState.word ?: SimpleWeatherWord.SUNNY, isNight
                                     ),
-                                    animate = userSettings.enableAnimatedIcons && !isBatterySaverActive,
+                                    animate = (userSettings?.enableAnimatedIcons == true) && !isBatterySaverActive,
                                     modifier = Modifier.size(120.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                val temperature =
-                                    (hourlyForecast as WeatherDataState.SuccessHourly).data.first().temperature
-                                Text(
-                                    text = UnitConverter.formatTemperature(
-                                        celsius = temperature,
-                                        unit = userSettings.temperatureUnit,
-                                        roundToInt = true,
-                                        showUnitSymbol = false,
-                                        showDegreeSymbol = true
-                                    ),
-                                    style = MaterialTheme.typography.displayLarge.copy(
-                                        fontSize = 104.sp,
-                                        fontWeight = FontWeight.Medium
-                                    ),
-                                    color = Color.White
-                                )
+                                val steps = (hourlyForecast as WeatherDataState.SuccessShortTermHourly).data
+                                val now = LocalDateTime.now().withMinute(0).withSecond(0).withNano(0)
+                                val currentStep = steps.find { it.time.withMinute(0).withSecond(0).withNano(0) == now }
+                                    ?: steps.minByOrNull {
+                                        abs(
+                                            Duration.between(it.time, now).toMinutes()
+                                        )
+                                    }
+                                    ?: steps.firstOrNull() ?: return@Row
+
+                                val temperature = currentStep.temperature
+                                val tempConverted = UnitConverter.convertTemperature(temperature, userSettings?.temperatureUnit ?: TemperatureUnit.CELSIUS)
+                                val isInteger = Math.abs(tempConverted - tempConverted.roundToInt()) < 0.1f
+                                val intPart = if (isInteger) tempConverted.roundToInt().toString() else floor(tempConverted).toInt().toString()
+                                val decPart = if (!isInteger) ",5" else ""
+
+                                Row(
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Text(
+                                        text = intPart,
+                                        style = MaterialTheme.typography.displayLarge.copy(
+                                            fontSize = 104.sp,
+                                            fontWeight = FontWeight.Medium
+                                        ),
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = if (!isInteger) "${decPart}°" else "°",
+                                        style = MaterialTheme.typography.displayLarge.copy(
+                                            fontSize = if (!isInteger) 48.sp else 64.sp,
+                                            fontWeight = FontWeight.Medium
+                                        ),
+                                        color = Color.White,
+                                        modifier = Modifier.padding(top = 12.dp)
+                                    )
+                                }
                             }
                             Text(
                                 text = description,
                                 style = MaterialTheme.typography.titleLarge,
                                 color = Color.White.copy(alpha = 0.9f)
                             )
-                            val userSettings by viewModel.userSettings.collectAsState()
-                            val max = (dailyForecast as? WeatherDataState.SuccessDaily)?.data?.firstOrNull()?.maxTemperature
-                            val min = (dailyForecast as? WeatherDataState.SuccessDaily)?.data?.firstOrNull()?.minTemperature
+                            val max = (hourlyForecast as? WeatherDataState.SuccessShortTermHourly)?.data?.maxOfOrNull { it.temperature }
+                            val min = (hourlyForecast as? WeatherDataState.SuccessShortTermHourly)?.data?.minOfOrNull { it.temperature }
                             max?.let { max ->
+                                val tempUnit = userSettings?.temperatureUnit ?: TemperatureUnit.CELSIUS
+                                val roundToInt = userSettings?.roundToInt ?: true
                                 Text (
                                     text = "Max : ${
                                         UnitConverter.formatTemperature(
                                             max,
-                                            userSettings.temperatureUnit,
-                                            userSettings.roundToInt
+                                            tempUnit,
+                                            roundToInt
                                         )
                                     } - Min : ${
                                         UnitConverter.formatTemperature(
                                             min,
-                                            userSettings.temperatureUnit,
-                                            userSettings.roundToInt
+                                            tempUnit,
+                                            roundToInt
                                         )
                                     }",
                                     style = MaterialTheme.typography.titleMedium,
@@ -661,7 +735,7 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                     }
 
                     item {
-                        RainAlertCard(hourlyForecast)
+                        RainAlertCard(hourlyForecast, rainWithinHour)
                     }
 
                     items(tempOrder, key = { it.name }) { cardType ->
@@ -671,7 +745,8 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
 
                         val isDraggable = cardType != BentoCardType.VIGILANCE &&
                                 cardType != BentoCardType.RAIN_WITHIN_HOUR &&
-                                cardType != BentoCardType.ADDITIONAL_INFOS
+                                cardType != BentoCardType.ADDITIONAL_INFOS &&
+                                (cardType != BentoCardType.RAIN_RADAR || isRadarAvailable)
 
                         Box(
                             modifier = Modifier
@@ -746,6 +821,8 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                                 cardType,
                                 viewModel,
                                 hourlyForecast,
+                                dailyForecast,
+                                latestRadarPreview,
                                 context,
                                 isLauncherActivity,
                                 { showSunMoonDialog = true },
@@ -780,6 +857,19 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                         onAccept = { viewModel.acceptPolicyUpdates() }
                     )
                 }
+
+                val isForcedUpdateRequired by AppStateManager.isForcedUpdateRequired.collectAsState()
+                if (isForcedUpdateRequired) {
+                    val context = LocalContext.current
+                    val scope = rememberCoroutineScope()
+                    ForcedUpdateDialog(
+                        onUpdateClick = {
+                            scope.launch {
+                                AppUpdateHelper.promptUpdateIfAvailable(context)
+                            }
+                        }
+                    )
+                }
             }
         }
     }
@@ -789,6 +879,7 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
 fun RainMapPreviewCard(
     lat: Double,
     lon: Double,
+    radarPreview: RadarPreviewData? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -799,19 +890,105 @@ fun RainMapPreviewCard(
             .height(160.dp)
             .clickable { onClick() }
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .clipToBounds()
+        ) {
+            val zoom = 7
             val isDark = isSystemInDarkTheme()
-            val tileUrl = remember(lat, lon, isDark) {
-                MapUtils.getCartoTileUrl(lat, lon, 6, isDark)
+            val boxWidthPx = constraints.maxWidth.toFloat()
+            val boxHeightPx = constraints.maxHeight.toFloat()
+
+            if (boxWidthPx > 0f && boxHeightPx > 0f) {
+                val tileSizePx = maxOf(boxWidthPx, boxHeightPx) / 2f
+
+                val n = 2.0.pow(zoom.toDouble())
+                val maxTileIndex = n.toInt() - 1
+                val centerTileX = MapUtils.lonToNormalizedX(lon) * n
+                val centerTileY = MapUtils.latToNormalizedY(lat) * n
+
+                val halfTilesX = (boxWidthPx / 2f) / tileSizePx
+                val halfTilesY = (boxHeightPx / 2f) / tileSizePx
+
+                val minTx = floor(centerTileX - halfTilesX).toInt()
+                val maxTx = floor(centerTileX + halfTilesX).toInt()
+                val minTy = floor(centerTileY - halfTilesY).toInt().coerceIn(0, maxTileIndex)
+                val maxTy = floor(centerTileY + halfTilesY).toInt().coerceIn(0, maxTileIndex)
+
+                // Background tiles centered on user's location
+                for (ty in minTy..maxTy) {
+                    for (tx in minTx..maxTx) {
+                        val wrappedTx = ((tx % n.toInt()) + n.toInt()) % n.toInt()
+                        val tileUrl = remember(wrappedTx, ty, zoom, isDark) {
+                            MapUtils.getCartoTileUrl(wrappedTx, ty, zoom, isDark)
+                        }
+                        val left = (boxWidthPx / 2f + (tx - centerTileX) * tileSizePx).roundToInt()
+                        val right = (boxWidthPx / 2f + (tx + 1 - centerTileX) * tileSizePx).roundToInt()
+                        val top = (boxHeightPx / 2f + (ty - centerTileY) * tileSizePx).roundToInt()
+                        val bottom = (boxHeightPx / 2f + (ty + 1 - centerTileY) * tileSizePx).roundToInt()
+                        val tileW = (right - left).coerceAtLeast(1)
+                        val tileH = (bottom - top).coerceAtLeast(1)
+
+                        key(tileUrl) {
+                            AsyncImage(
+                                model = tileUrl,
+                                contentDescription = null,
+                                contentScale = ContentScale.FillBounds,
+                                modifier = Modifier.layout { measurable, _ ->
+                                    val placeable = measurable.measure(Constraints.fixed(tileW, tileH))
+                                    layout(0, 0) {
+                                        placeable.place(left, top)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // Latest precipitation radar image overlaid on top of the centered map once downloaded
+                val radarImageBitmap = remember(radarPreview) {
+                    radarPreview?.bitmap?.asImageBitmap()
+                }
+                val radarAlpha by animateFloatAsState(
+                    targetValue = if (radarImageBitmap != null) 0.8f else 0f,
+                    animationSpec = tween(durationMillis = 300),
+                    label = "radarOverlayAlpha"
+                )
+
+                if (radarImageBitmap != null && radarPreview != null) {
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clipToBounds()
+                    ) {
+                        val bounds = radarPreview.bounds
+                        val radarLeftTile = MapUtils.lonToNormalizedX(bounds.west) * n
+                        val radarRightTile = MapUtils.lonToNormalizedX(bounds.east) * n
+                        val radarTopTile = MapUtils.latToNormalizedY(bounds.north) * n
+                        val radarBottomTile = MapUtils.latToNormalizedY(bounds.south) * n
+
+                        val dstLeft = (size.width / 2f + (radarLeftTile - centerTileX) * tileSizePx).roundToInt()
+                        val dstTop = (size.height / 2f + (radarTopTile - centerTileY) * tileSizePx).roundToInt()
+                        val dstRight = (size.width / 2f + (radarRightTile - centerTileX) * tileSizePx).roundToInt()
+                        val dstBottom = (size.height / 2f + (radarBottomTile - centerTileY) * tileSizePx).roundToInt()
+
+                        val dstWidth = dstRight - dstLeft
+                        val dstHeight = dstBottom - dstTop
+
+                        if (dstWidth > 0 && dstHeight > 0) {
+                            drawImage(
+                                image = radarImageBitmap,
+                                dstOffset = IntOffset(dstLeft, dstTop),
+                                dstSize = IntSize(dstWidth, dstHeight),
+                                alpha = radarAlpha,
+                                filterQuality = FilterQuality.None
+                            )
+                        }
+                    }
+                }
             }
-            // Background image (Dynamic map tile)
-            AsyncImage(
-                model = tileUrl,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-            
+
             // Semi-transparent overlay
             Box(
                 modifier = Modifier

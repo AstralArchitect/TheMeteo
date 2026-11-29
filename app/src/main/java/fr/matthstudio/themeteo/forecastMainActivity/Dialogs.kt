@@ -12,6 +12,7 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.fadeIn
@@ -21,6 +22,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -58,6 +60,7 @@ import androidx.compose.material.icons.rounded.LocalFlorist
 import androidx.compose.material.icons.rounded.Nature
 import androidx.compose.material.icons.rounded.Opacity
 import androidx.compose.material.icons.rounded.SevereCold
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Thermostat
 import androidx.compose.material.icons.rounded.Umbrella
 import androidx.compose.material.icons.rounded.Visibility
@@ -68,16 +71,21 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -97,7 +105,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.core.net.toUri
 import androidx.fragment.app.strictmode.FragmentStrictMode
+import fr.matthstudio.themeteo.AppStateManager
+import fr.matthstudio.themeteo.BuildConfig
 import fr.matthstudio.themeteo.R
+import fr.matthstudio.themeteo.ResolvedPolicyInfo
 import fr.matthstudio.themeteo.TheMeteo
 import fr.matthstudio.themeteo.WeatherDataState
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
@@ -121,10 +132,10 @@ fun AirQualityDetailsDialog(viewModel: WeatherViewModel, onDismiss: () -> Unit) 
 
     // État du jour sélectionné
     var selectedDayIndex by remember { mutableIntStateOf(0) }
-    val currentDay = data.days.getOrNull(selectedDayIndex) ?: data.days.first()
+    val currentDay = data.days.getOrNull(selectedDayIndex) ?: data.days.firstOrNull() ?: return
 
     val visibleState = remember { MutableTransitionState(false).apply { targetState = true } }
-    val isBatterySaverActive by (LocalContext.current.applicationContext as TheMeteo).weatherCache.isBatterySaverActive.collectAsState()
+    val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -208,7 +219,7 @@ fun AirQualityDetailsDialog(viewModel: WeatherViewModel, onDismiss: () -> Unit) 
                             EnvironmentalSectionHeader(
                                 title = stringResource(R.string.air_quality),
                                 icon = Icons.Rounded.Air,
-                                color = currentDay.airQuality.color ?: MaterialTheme.colorScheme.outline
+                                color = currentDay.airQuality.color
                             )
 
                             Spacer(modifier = Modifier.height(12.dp))
@@ -480,13 +491,32 @@ fun AirQualityDetailsDialog(viewModel: WeatherViewModel, onDismiss: () -> Unit) 
 @SuppressLint("ConfigurationScreenWidthHeight")
 @Composable
 fun SunMoonDetailsDialog(viewModel: WeatherViewModel, onDismiss: () -> Unit) {
+    // Ticker temps réel (1 seconde) lorsque le dialogue Soleil & Lune est ouvert
+    LaunchedEffect(Unit) {
+        viewModel.recalculateSunMoonNow(onlyCurrentPosition = false)
+        while (isActive) {
+            delay(1000L)
+            viewModel.recalculateSunMoonNow(onlyCurrentPosition = true)
+        }
+    }
+
     // Animation state
     val visibleState = remember { MutableTransitionState(false).apply { targetState = true } }
-    val isBatterySaverActive by (LocalContext.current.applicationContext as TheMeteo).weatherCache.isBatterySaverActive.collectAsState()
+    val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
+    val sunData by viewModel.sunData.collectAsState()
 
     fun animateAndDismiss() {
         visibleState.targetState = false
-        onDismiss()
+    }
+
+    LaunchedEffect(visibleState.isIdle, visibleState.currentState, visibleState.targetState) {
+        if (visibleState.isIdle && !visibleState.currentState && !visibleState.targetState) {
+            onDismiss()
+        }
+    }
+
+    BackHandler(enabled = visibleState.targetState) {
+        animateAndDismiss()
     }
 
     Box(
@@ -497,7 +527,10 @@ fun SunMoonDetailsDialog(viewModel: WeatherViewModel, onDismiss: () -> Unit) {
                     alpha = 0.6f
                 )
             )
-            .clickable { animateAndDismiss() },
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { animateAndDismiss() },
         contentAlignment = Alignment.Center
     ) {
         AnimatedVisibility(
@@ -510,7 +543,11 @@ fun SunMoonDetailsDialog(viewModel: WeatherViewModel, onDismiss: () -> Unit) {
                     .padding(32.dp)
                     .fillMaxWidth()
                     .height(LocalConfiguration.current.screenHeightDp.dp * 0.8f)
-                    .clickable(enabled = false) { },
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        enabled = false
+                    ) { },
                 shape = RoundedCornerShape(28.dp),
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 6.dp
@@ -521,9 +558,19 @@ fun SunMoonDetailsDialog(viewModel: WeatherViewModel, onDismiss: () -> Unit) {
                 ) {
                     Text(
                         stringResource(R.string.sun_details),
-                        style = MaterialTheme.typography.headlineSmall,
-                        modifier = Modifier.padding(bottom = 16.dp)
+                        style = MaterialTheme.typography.headlineSmall
                     )
+                    sunData?.zoneId?.let { zone ->
+                        val offsetId = remember(zone) {
+                            java.time.ZonedDateTime.now(zone).offset.id.let { if (it == "Z") "UTC" else "UTC$it" }
+                        }
+                        Text(
+                            text = "${zone.id} ($offsetId)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp, bottom = 14.dp)
+                        )
+                    } ?: Spacer(modifier = Modifier.height(16.dp))
 
                     Column(
                         modifier = Modifier
@@ -566,8 +613,13 @@ fun PolicyUpdateDialog(onAccept: () -> Unit) {
     var isLoading by remember { mutableStateOf(true) }
     var hasError by remember { mutableStateOf(false) }
     var hasScrolledToBottom by remember { mutableStateOf(false) }
-    var refreshTrigger by remember { mutableStateOf(0) }
-    val gcuUrl = "https://astralarchitect.github.io/TheMeteo-privacy-policy/terms.html"
+    var refreshTrigger by remember { mutableIntStateOf(0) }
+
+    val resolvedPolicy by AppStateManager.resolvedPolicyInfo.collectAsState()
+    val policyInfo = resolvedPolicy ?: return
+
+    var selectedTab by remember { mutableIntStateOf(0) }
+    val currentUrl = if (selectedTab == 0) policyInfo.gcuUrl else policyInfo.privacyPolicyUrl
 
     AlertDialog(
         onDismissRequest = { },
@@ -575,11 +627,36 @@ fun PolicyUpdateDialog(onAccept: () -> Unit) {
         text = {
             Column {
                 Text(stringResource(R.string.policy_update_message), style = MaterialTheme.typography.titleMedium)
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(8.dp))
+
+                TabRow(selectedTabIndex = selectedTab) {
+                    Tab(
+                        selected = selectedTab == 0,
+                        onClick = {
+                            if (selectedTab != 0) {
+                                selectedTab = 0
+                                refreshTrigger++
+                            }
+                        },
+                        text = { Text(stringResource(R.string.gcu_title), style = MaterialTheme.typography.labelMedium) }
+                    )
+                    Tab(
+                        selected = selectedTab == 1,
+                        onClick = {
+                            if (selectedTab != 1) {
+                                selectedTab = 1
+                                refreshTrigger++
+                            }
+                        },
+                        text = { Text(stringResource(R.string.privacy_policy_title), style = MaterialTheme.typography.labelMedium) }
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(400.dp)
+                        .height(360.dp)
                 ) {
                     AndroidView(
                         factory = { context ->
@@ -595,10 +672,6 @@ fun PolicyUpdateDialog(onAccept: () -> Unit) {
                                     override fun onPageFinished(view: WebView?, url: String?) {
                                         super.onPageFinished(view, url)
                                         isLoading = false
-                                        // If content is small and doesn't scroll, it might already be at bottom
-                                        /*if (!canScrollVertically(1)) {
-                                            hasScrolledToBottom = true
-                                        }*/
                                     }
 
                                     override fun onReceivedError(
@@ -616,13 +689,11 @@ fun PolicyUpdateDialog(onAccept: () -> Unit) {
                                         hasScrolledToBottom = true
                                     }
                                 }
-                                loadUrl(gcuUrl)
+                                loadUrl(currentUrl)
                             }
                         },
                         update = { webView ->
-                            if (refreshTrigger > 0) {
-                                webView.loadUrl(gcuUrl)
-                            }
+                            webView.loadUrl(currentUrl)
                         },
                         modifier = Modifier.fillMaxSize()
                     )
@@ -682,7 +753,7 @@ fun VigilanceDetailsDialog(vigilanceData: VigilanceInfos, onDismiss: () -> Unit)
     val visibleState = remember { MutableTransitionState(false).apply { targetState = true } }
     val formatter = DateTimeFormatter.ofPattern("HH:mm")
     val dayFormatter = DateTimeFormatter.ofPattern("dd/MM")
-    val isBatterySaverActive by (LocalContext.current.applicationContext as TheMeteo).weatherCache.isBatterySaverActive.collectAsState()
+    val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
 
     Box(
         modifier = Modifier
@@ -880,6 +951,46 @@ fun RainForecastExplanationDialog(onDismiss: () -> Unit) {
         },
         confirmButton = {
 
+        }
+    )
+}
+
+@Composable
+fun ForcedUpdateDialog(
+    onUpdateClick: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = { /* Non-dismissible modal */ },
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.SystemUpdate,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(36.dp)
+            )
+        },
+        title = {
+            Text(
+                text = stringResource(R.string.force_update_title),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+            )
+        },
+        text = {
+            Text(
+                text = stringResource(R.string.force_update_message_default),
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onUpdateClick,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(stringResource(R.string.update_button))
+            }
         }
     )
 }
