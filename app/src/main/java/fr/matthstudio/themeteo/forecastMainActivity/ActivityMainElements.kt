@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Grass
 import androidx.compose.material.icons.rounded.Info
@@ -1708,6 +1709,41 @@ fun RainAlertCard(
     }
 
     if (isRainingNow || nextRainTime != null) {
+        val targetStep = if (isRainingNow) {
+            currentHourlyStep ?: hourlySteps?.minByOrNull {
+                kotlin.math.abs(java.time.Duration.between(it.time, now).toMinutes())
+            }
+        } else {
+            val targetHour = nextRainTime!!.withMinute(0).withSecond(0).withNano(0)
+            hourlySteps?.find { it.time.withMinute(0).withSecond(0).withNano(0) == targetHour }
+                ?: hourlySteps?.minByOrNull {
+                    kotlin.math.abs(java.time.Duration.between(it.time, nextRainTime).toMinutes())
+                }
+        }
+        val phase = resolvePrecipitationAlertPhase(targetStep)
+        val icon = when (phase) {
+            PrecipitationAlertPhase.SNOW, PrecipitationAlertPhase.MIXED -> Icons.Rounded.AcUnit
+            PrecipitationAlertPhase.RAIN, PrecipitationAlertPhase.FREEZING_RAIN -> Icons.Rounded.WaterDrop
+        }
+        val ongoingRes = when (phase) {
+            PrecipitationAlertPhase.SNOW -> R.string.snow_ongoing
+            PrecipitationAlertPhase.MIXED -> R.string.mixed_ongoing
+            PrecipitationAlertPhase.FREEZING_RAIN -> R.string.freezing_rain_ongoing
+            PrecipitationAlertPhase.RAIN -> R.string.rain_ongoing
+        }
+        val expectedRes = when (phase) {
+            PrecipitationAlertPhase.SNOW -> R.string.snow_expected
+            PrecipitationAlertPhase.MIXED -> R.string.mixed_expected
+            PrecipitationAlertPhase.FREEZING_RAIN -> R.string.freezing_rain_expected
+            PrecipitationAlertPhase.RAIN -> R.string.rain_expected
+        }
+        val atFormatRes = when (phase) {
+            PrecipitationAlertPhase.SNOW -> R.string.snow_at_format
+            PrecipitationAlertPhase.MIXED -> R.string.mixed_at_format
+            PrecipitationAlertPhase.FREEZING_RAIN -> R.string.freezing_rain_at_format
+            PrecipitationAlertPhase.RAIN -> R.string.rain_at_format
+        }
+
         BentoCard(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1726,7 +1762,7 @@ fun RainAlertCard(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = Icons.Rounded.WaterDrop,
+                            imageVector = icon,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(24.dp)
@@ -1737,7 +1773,7 @@ fun RainAlertCard(
                 Column {
                     if (isRainingNow) {
                         Text(
-                            text = stringResource(R.string.rain_ongoing),
+                            text = stringResource(ongoingRes),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
@@ -1746,13 +1782,13 @@ fun RainAlertCard(
                         val formatter = DateTimeFormatter.ofPattern("HH:mm")
                         val rainTime = nextRainTime.format(formatter)
                         Text(
-                            text = stringResource(R.string.rain_expected),
+                            text = stringResource(expectedRes),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                         Text(
-                            text = stringResource(R.string.rain_at_format, rainTime),
+                            text = stringResource(atFormatRes, rainTime),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
                         )

@@ -19,9 +19,12 @@ import androidx.work.workDataOf
 import fr.matthstudio.themeteo.AppStateManager
 import fr.matthstudio.themeteo.LocationIdentifier
 import fr.matthstudio.themeteo.R
+import fr.matthstudio.themeteo.ShortTermStepUI
 import fr.matthstudio.themeteo.TheMeteo
 import fr.matthstudio.themeteo.data.AlertStateRepository
 import fr.matthstudio.themeteo.data.GpsCoordinates
+import fr.matthstudio.themeteo.forecastMainActivity.PrecipitationAlertPhase
+import fr.matthstudio.themeteo.forecastMainActivity.resolvePrecipitationAlertPhase
 import java.time.Duration
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
@@ -30,6 +33,7 @@ import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.encodeToString
@@ -246,6 +250,22 @@ class WeatherNotificationWorker(
                 ?: emptyList()
 
             val hasValidMfForecast = parsedMfSlots.isNotEmpty()
+            val shortForecast = weatherParser.getCachedOrFetchShortTerm(coords.latitude, coords.longitude)
+
+            fun findNearestStepUtc(steps: List<ShortTermStepUI>?, targetUtc: LocalDateTime): ShortTermStepUI? {
+                if (steps.isNullOrEmpty()) return null
+                val targetHour = targetUtc.withMinute(0).withSecond(0).withNano(0)
+                return steps.find { it.time.withMinute(0).withSecond(0).withNano(0) == targetHour }
+                    ?: steps.minByOrNull { abs(Duration.between(it.time, targetUtc).toMinutes()) }
+                        ?.takeIf { abs(Duration.between(it.time, targetUtc).toMinutes()) <= 90 }
+            }
+
+            fun phaseStrings(phase: PrecipitationAlertPhase): Triple<Int, Int, Int> = when (phase) {
+                PrecipitationAlertPhase.SNOW -> Triple(R.string.snow_alert_title, R.string.snow_ongoing, R.string.snow_at_format)
+                PrecipitationAlertPhase.MIXED -> Triple(R.string.mixed_alert_title, R.string.mixed_ongoing, R.string.mixed_at_format)
+                PrecipitationAlertPhase.FREEZING_RAIN -> Triple(R.string.freezing_rain_alert_title, R.string.freezing_rain_ongoing, R.string.freezing_rain_at_format)
+                PrecipitationAlertPhase.RAIN -> Triple(R.string.rain_alert_title, R.string.rain_ongoing, R.string.rain_at_format)
+            }
 
             if (hasValidMfForecast) {
                 val currentSlot = parsedMfSlots.lastOrNull { (time, _) ->
@@ -270,9 +290,11 @@ class WeatherNotificationWorker(
                         .coerceIn(10 * 60 * 1000L, 40 * 60 * 1000L)
 
                     if (canSendNotification) {
-                        val message = "${applicationContext.getString(R.string.rain_ongoing)} ($locationStr)"
+                        val phase = resolvePrecipitationAlertPhase(findNearestStepUtc(shortForecast?.steps, currentHourUtc))
+                        val (titleRes, ongoingRes, _) = phaseStrings(phase)
+                        val message = "${applicationContext.getString(ongoingRes)} ($locationStr)"
                         notificationHelper.showRainNotification(
-                            title = applicationContext.getString(R.string.rain_alert_title),
+                            title = applicationContext.getString(titleRes),
                             message = message,
                             locationKey = locationKey,
                             location = location,
@@ -302,10 +324,13 @@ class WeatherNotificationWorker(
                         .coerceIn(10 * 60 * 1000L, 45 * 60 * 1000L)
 
                     if (canSendNotification) {
+                        val targetUtc = nextFutureMfRain.first.withZoneSameInstant(ZoneOffset.UTC).toLocalDateTime()
+                        val phase = resolvePrecipitationAlertPhase(findNearestStepUtc(shortForecast?.steps, targetUtc))
+                        val (titleRes, _, atFormatRes) = phaseStrings(phase)
                         val timeStr = String.format("%02d:%02d", nextFutureMfRain.first.hour, nextFutureMfRain.first.minute)
-                        val message = applicationContext.getString(R.string.rain_at_format, "$timeStr ($locationStr)")
+                        val message = applicationContext.getString(atFormatRes, "$timeStr ($locationStr)")
                         notificationHelper.showRainNotification(
-                            title = applicationContext.getString(R.string.rain_alert_title),
+                            title = applicationContext.getString(titleRes),
                             message = message,
                             locationKey = locationKey,
                             location = location,
@@ -322,7 +347,6 @@ class WeatherNotificationWorker(
 
             // 2. Vérification court terme (AROME / IFS) sur 6h via le cache partagé.
             // Si Météo-France a déjà confirmé l'absence de pluie dans l'heure, on ne regarde qu'après son horizon.
-            val shortForecast = weatherParser.getCachedOrFetchShortTerm(coords.latitude, coords.longitude)
             if (shortForecast != null) {
                 if (!hasValidMfForecast) {
                     val currentStep = shortForecast.steps.find {
@@ -333,9 +357,11 @@ class WeatherNotificationWorker(
                         activeNotifiedLocationKeys.add(locationKey)
 
                         if (canSendNotification) {
-                            val message = "${applicationContext.getString(R.string.rain_ongoing)} ($locationStr)"
+                            val phase = resolvePrecipitationAlertPhase(currentStep)
+                            val (titleRes, ongoingRes, _) = phaseStrings(phase)
+                            val message = "${applicationContext.getString(ongoingRes)} ($locationStr)"
                             notificationHelper.showRainNotification(
-                                title = applicationContext.getString(R.string.rain_alert_title),
+                                title = applicationContext.getString(titleRes),
                                 message = message,
                                 locationKey = locationKey,
                                 location = location,
@@ -379,10 +405,12 @@ class WeatherNotificationWorker(
                         .coerceAtLeast(10 * 60 * 1000L)
 
                     if (canSendNotification) {
+                        val phase = resolvePrecipitationAlertPhase(nextRainStep)
+                        val (titleRes, _, atFormatRes) = phaseStrings(phase)
                         val timeStr = String.format("%02d:%02d", localTime.hour, localTime.minute)
-                        val message = applicationContext.getString(R.string.rain_at_format, "$timeStr ($locationStr)")
+                        val message = applicationContext.getString(atFormatRes, "$timeStr ($locationStr)")
                         notificationHelper.showRainNotification(
-                            title = applicationContext.getString(R.string.rain_alert_title),
+                            title = applicationContext.getString(titleRes),
                             message = message,
                             locationKey = locationKey,
                             location = location,

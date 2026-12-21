@@ -16,7 +16,7 @@
     <string name="dew_point">Dew Point</string>
     <string name="humidity">Humidity (%)</string>
     <string name="rain">Rain (mm)</string>
-    <string name="precipitation_prob">Chance of Rain (%)</string>
+    <string name="precipitation_prob">Chance of Precipitation (%)</string>
     <string name="wind_speed">Wind Speed</string>
     <string name="pressure">Pressure (hPa)</string>
     <string name="cloud_cover">Cloud Cover (%)</string>
@@ -387,4 +387,20 @@
     <string name="tomorrow_full">Tomorrow</string>
     <string name="feels_like_short">Feels like</string>
     <string name="period_afternoon_short">Aft.</string>
+
+    <!-- Phase-aware precipitation graphs and alerts -->
+    <string name="rain_medium">Rain (mm/3h)</string>
+    <string name="snowfall_cm_3h">Snowfall (cm/3h)</string>
+    <string name="snow_alert_title">Snow Alert</string>
+    <string name="snow_ongoing">Snow ongoing</string>
+    <string name="snow_expected">Snow Expected</string>
+    <string name="snow_at_format">Snow at %s</string>
+    <string name="mixed_alert_title">Sleet Alert</string>
+    <string name="mixed_ongoing">Rain and snow ongoing</string>
+    <string name="mixed_expected">Rain and Snow Expected</string>
+    <string name="mixed_at_format">Rain and snow at %s</string>
+    <string name="freezing_rain_alert_title">Freezing Rain Alert</string>
+    <string name="freezing_rain_ongoing">Freezing rain ongoing</string>
+    <string name="freezing_rain_expected">Freezing Rain Expected</string>
+    <string name="freezing_rain_at_format">Freezing rain at %s</string>
 </resources>

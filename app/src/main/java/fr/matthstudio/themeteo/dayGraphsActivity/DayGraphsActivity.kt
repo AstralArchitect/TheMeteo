@@ -315,9 +315,9 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                                 )
                                 Spacer(modifier = Modifier.height(16.dp))
 
-                                if ((hourlyData.maxOfOrNull { it.snowfall } ?: 0f) != 0f) {
+                                if (hourlyData.any { effectiveSnowfall(it.precipitation, it.snowfall, it.temperature, it.temperature, it.wmoCode) >= 0.02f }) {
                                     // Rain
-                                    if ((hourlyData.maxOfOrNull { (it.precipitation - it.snowfall).coerceAtLeast(0f) } ?: 0f) != 0f && settings.expertMode) {
+                                    if (hourlyData.any { effectiveLiquidRain(it.precipitation, it.snowfall, it.temperature, it.temperature, it.wmoCode) >= 0.02f } && settings.expertMode) {
                                         Text(text = stringResource(R.string.rain), modifier = titleModifier)
                                         GenericGraph(
                                             viewModel = viewModel,
@@ -552,6 +552,39 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                                     contentWidth = contentWidth
                                 )
                                 Spacer(modifier = Modifier.height(16.dp))
+
+                                val hasMediumSnow = mediumData.any {
+                                    effectiveSnowfall(it.totalPrecipitation, it.snowPrecipitation, it.tempP50, it.tempP90, it.wmoCode) >= 0.02f
+                                }
+                                val hasMediumRain = mediumData.any {
+                                    effectiveLiquidRain(it.totalPrecipitation, it.snowPrecipitation, it.tempP50, it.tempP90, it.wmoCode) >= 0.02f
+                                }
+                                if (hasMediumSnow) {
+                                    if (hasMediumRain && settings.expertMode) {
+                                        Text(text = stringResource(R.string.rain_medium), modifier = titleModifier)
+                                        GenericGraphGlobal(
+                                            fullForecast = forecast,
+                                            roundToInt = false,
+                                            graphType = GraphType.RAIN,
+                                            graphColor = Color(0xFF64B5F6),
+                                            valueRange = 0f..3f,
+                                            scrollState = scrollState,
+                                            contentWidth = contentWidth
+                                        )
+                                        Spacer(modifier = Modifier.height(16.dp))
+                                    }
+
+                                    Text(text = stringResource(R.string.snowfall_cm_3h), modifier = titleModifier)
+                                    GenericGraphGlobal(
+                                        fullForecast = forecast,
+                                        roundToInt = false,
+                                        graphType = GraphType.SNOWFALL,
+                                        graphColor = Color(0xFFFFFFFF),
+                                        scrollState = scrollState,
+                                        contentWidth = contentWidth
+                                    )
+                                    Spacer(modifier = Modifier.height(16.dp))
+                                }
                             } else {
                                 Box(
                                     modifier = Modifier

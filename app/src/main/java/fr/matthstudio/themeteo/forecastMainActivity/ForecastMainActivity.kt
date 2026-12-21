@@ -296,13 +296,19 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
         }
     }
 
-    val weatherState = when (val state = hourlyForecast) {
+    val currentHourlyStep = when (val state = hourlyForecast) {
         is WeatherDataState.SuccessShortTermHourly -> {
             val now = LocalDateTime.now().withMinute(0).withSecond(0).withNano(0)
-            val currentStep = state.data.find { it.time.withMinute(0).withSecond(0).withNano(0) == now }
+            state.data.find { it.time.withMinute(0).withSecond(0).withNano(0) == now }
                 ?: state.data.minByOrNull { abs(Duration.between(it.time, now).toMinutes()) }
                 ?: state.data.firstOrNull()
-            currentStep?.let { getSimpleWeather(it) } ?: SimpleWeather("Error", SimpleWeatherWord.SUNNY)
+        }
+        else -> null
+    }
+
+    val weatherState = when (hourlyForecast) {
+        is WeatherDataState.SuccessShortTermHourly -> {
+            currentHourlyStep?.let { getSimpleWeather(it) } ?: SimpleWeather("Error", SimpleWeatherWord.SUNNY)
         }
         WeatherDataState.Loading -> SimpleWeather("Loading", SimpleWeatherWord.SUNNY)
         else -> SimpleWeather("Error", SimpleWeatherWord.SUNNY)
@@ -310,7 +316,7 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
 
     val rainWithinHour by viewModel.rainWithinHour.collectAsState()
 
-    val finalWeatherState = remember(weatherState, rainWithinHour) {
+    val finalWeatherState = remember(weatherState, rainWithinHour, currentHourlyStep) {
         if (rainWithinHour is WeatherDataState.SuccessRainWithinHour) {
             val forecast = (rainWithinHour as WeatherDataState.SuccessRainWithinHour).data.properties.forecast
             if (forecast.isNotEmpty()) {
@@ -318,16 +324,37 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                 if ((forecast.maxOfOrNull { it.rainIntensity } ?: 1) <= 1) return@remember weatherState
 
                 val currentIntensity = forecast[0].rainIntensity
-                val mfWord = when (currentIntensity) {
-                    1 -> if (weatherState.word?.isPrecipitation() == true) SimpleWeatherWord.CLOUDY else null
-                    2, 3 -> SimpleWeatherWord.RAINY1
-                    4 -> SimpleWeatherWord.RAINY2
-                    else -> null
-                }
-
+                val currentWord = weatherState.word
                 when {
-                    weatherState.word?.isStorm() == true -> weatherState
-                    mfWord != null -> weatherState.copy(word = mfWord)
+                    currentWord?.isStorm() == true -> weatherState
+                    currentIntensity == 1 -> {
+                        if (currentWord?.isPrecipitation() == true) {
+                            weatherState.copy(word = SimpleWeatherWord.CLOUDY)
+                        } else {
+                            weatherState
+                        }
+                    }
+                    currentIntensity in 2..4 -> {
+                        when (currentWord) {
+                            SimpleWeatherWord.SNOWY1, SimpleWeatherWord.SNOWY2 -> {
+                                if (currentIntensity == 4) weatherState.copy(word = SimpleWeatherWord.SNOWY3) else weatherState
+                            }
+                            SimpleWeatherWord.SNOWY3, SimpleWeatherWord.SNOWY_MIX, SimpleWeatherWord.HAIL -> weatherState
+                            else -> {
+                                val resolvedWord = when (resolvePrecipitationAlertPhase(currentHourlyStep)) {
+                                    PrecipitationAlertPhase.SNOW -> {
+                                        if (currentIntensity == 4) SimpleWeatherWord.SNOWY3 else SimpleWeatherWord.SNOWY2
+                                    }
+                                    PrecipitationAlertPhase.MIXED -> SimpleWeatherWord.SNOWY_MIX
+                                    PrecipitationAlertPhase.FREEZING_RAIN -> SimpleWeatherWord.RAINY2
+                                    PrecipitationAlertPhase.RAIN -> {
+                                        if (currentIntensity == 4) SimpleWeatherWord.RAINY2 else SimpleWeatherWord.RAINY1
+                                    }
+                                }
+                                weatherState.copy(word = resolvedWord)
+                            }
+                        }
+                    }
                     else -> weatherState
                 }
             } else weatherState

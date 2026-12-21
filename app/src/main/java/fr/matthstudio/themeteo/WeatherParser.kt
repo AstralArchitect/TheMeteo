@@ -14,6 +14,7 @@ import fr.matthstudio.themeteo.data.MediumTermStepUI
 import fr.matthstudio.themeteo.telemetry.TelemetryManager
 import fr.matthstudio.themeteo.utilClasses.AirQualityForecastResponse
 import fr.matthstudio.themeteo.utilClasses.AirQualityInfo
+import fr.matthstudio.themeteo.utilClasses.DailySunData
 import fr.matthstudio.themeteo.utilClasses.FullSunCalculator
 import fr.matthstudio.themeteo.utilClasses.MeteoFranceRainResponse
 import fr.matthstudio.themeteo.utilClasses.MoonCalculator
@@ -376,6 +377,7 @@ class WeatherParser(
         val lat = roundTo3Decimals(latitude)
         val lon = roundTo3Decimals(longitude)
         val zoneId = ZoneId.systemDefault()
+        val sunCalculator = FullSunCalculator(lat, lon, zoneId)
         val extendedForecast = fetchExtendedTermForecast(lat, lon, forceRefresh)
         if (extendedForecast == null) {
             emit(WeatherDataState.Error("Unable to get extended forecast"))
@@ -387,11 +389,12 @@ class WeatherParser(
         var currentDate = startDate
         while (!currentDate.isAfter(endDate)) {
             val targetDate = currentDate
+            val sunData = sunCalculator.getDailySunData(targetDate)
             // Find matching long term day or scenarios by date
             val matchingDay = extendedForecast.longTermDays.find { day ->
                 day.date == targetDate || day.scenarios.any { scenario ->
                     scenario.steps.any { step ->
-                        step.time.toLocalDate() == targetDate
+                        step.time.atZone(ZoneId.of("UTC")).withZoneSameInstant(zoneId).toLocalDate() == targetDate
                     }
                 }
             }
@@ -402,7 +405,11 @@ class WeatherParser(
 
                     if (daySteps.isEmpty()) null
                     else {
-                        val scenarioDayWmo = computeDailyWmoCode(daySteps.map { Pair(it.time, it.wmoCode) }, zoneId)
+                        val scenarioDayWmo = computeDailyWmoCode(
+                            daySteps.map { DailyWmoSample(it.time, it.wmoCode, it.precipitation, stepHours = 6) },
+                            zoneId,
+                            sunData
+                        )
                         scenario.copy(
                             wmoCode = scenarioDayWmo,
                             steps = daySteps
@@ -431,33 +438,11 @@ class WeatherParser(
         }
     }
 
-    private fun computeDailyWmoCode(
-        steps: List<Pair<LocalDateTime, Int>>,
-        zoneId: ZoneId
-    ): Int {
-        if (steps.isEmpty()) return 0
-
-        val maxWmo = steps.maxOf { it.second }
-
-        // Si le WMO max est supérieur à 4 (pluie, neige, brouillard, orage, etc.), on prend le max
-        if (maxWmo > 4) {
-            return maxWmo
-        }
-
-        // Sinon (maxWmo dans 0..4), on prend le WMO le plus fréquent entre 6h et 20h heure locale
-        val daytimeSteps = steps.filter { (time, _) ->
-            val localHour = time.atZone(ZoneId.of("UTC")).withZoneSameInstant(zoneId).hour
-            localHour in 6..20
-        }
-
-        val targetSteps = if (daytimeSteps.isNotEmpty()) daytimeSteps else steps
-
-        return targetSteps
-            .groupingBy { it.second }
-            .eachCount()
-            .maxByOrNull { it.value }
-            ?.key ?: maxWmo
-    }
+    internal fun computeDailyWmoCode(
+        samples: List<DailyWmoSample>,
+        zoneId: ZoneId,
+        sunData: DailySunData? = null
+    ): Int = aggregateDailyWmo(samples, zoneId, sunData)
 
     fun getDaily(
         date: LocalDate,
@@ -498,7 +483,7 @@ class WeatherParser(
             val synopticDay = extendedForecast?.longTermDays?.find { day ->
                 day.date == currentDate || day.scenarios.any { scenario ->
                     scenario.steps.any { step ->
-                        step.time.toLocalDate() == currentDate
+                        step.time.atZone(ZoneId.of("UTC")).withZoneSameInstant(zoneId).toLocalDate() == currentDate
                     }
                 }
             }
@@ -525,7 +510,11 @@ class WeatherParser(
                     val maxWind = shortSteps.maxOf { it.windSpeed }
                     val maxGust = shortSteps.maxOfOrNull { it.windGust } ?: maxWind
                     val windDir = shortSteps.firstOrNull()?.windDirection ?: 0f
-                    val wmo = computeDailyWmoCode(shortSteps.map { Pair(it.time, it.wmoCode) }, zoneId)
+                    val wmo = computeDailyWmoCode(
+                        shortSteps.map { DailyWmoSample(it.time, it.wmoCode, it.precipitation, stepHours = 1) },
+                        zoneId,
+                        sunData
+                    )
 
                     DailyForecastUI(
                         date = currentDate,
@@ -550,7 +539,11 @@ class WeatherParser(
                     val maxWind = mediumSteps.maxOf { it.windSpeedP50 }
                     val maxGust = mediumSteps.maxOfOrNull { it.windGustP50 } ?: maxWind
                     val windDir = mediumSteps.firstOrNull()?.windDirection ?: 0f
-                    val wmo = computeDailyWmoCode(mediumSteps.map { Pair(it.time, it.wmoCode) }, zoneId)
+                    val wmo = computeDailyWmoCode(
+                        mediumSteps.map { DailyWmoSample(it.time, it.wmoCode, it.totalPrecipitation, stepHours = 3) },
+                        zoneId,
+                        sunData
+                    )
 
                     DailyForecastUI(
                         date = currentDate,
@@ -577,7 +570,11 @@ class WeatherParser(
                         val windDir = if (steps.isNotEmpty()) steps.firstOrNull()?.windDirection ?: 0f else 0f
 
                         val scenarioWmo = if (steps.isNotEmpty()) {
-                            computeDailyWmoCode(steps.map { Pair(it.time, it.wmoCode) }, zoneId)
+                            computeDailyWmoCode(
+                                steps.map { DailyWmoSample(it.time, it.wmoCode, it.precipitation, stepHours = 6) },
+                                zoneId,
+                                sunData
+                            )
                         } else {
                             scenarioItem.wmoCode
                         }
@@ -624,7 +621,11 @@ class WeatherParser(
                     val maxWind = mediumSteps.maxOf { it.windSpeedP50 }
                     val maxGust = mediumSteps.maxOfOrNull { it.windGustP50 } ?: maxWind
                     val windDir = mediumSteps.firstOrNull()?.windDirection ?: 0f
-                    val wmo = computeDailyWmoCode(mediumSteps.map { Pair(it.time, it.wmoCode) }, zoneId)
+                    val wmo = computeDailyWmoCode(
+                        mediumSteps.map { DailyWmoSample(it.time, it.wmoCode, it.totalPrecipitation, stepHours = 3) },
+                        zoneId,
+                        sunData
+                    )
 
                     DailyForecastUI(
                         date = currentDate,
@@ -649,7 +650,11 @@ class WeatherParser(
                     val maxWind = shortSteps.maxOf { it.windSpeed }
                     val maxGust = shortSteps.maxOfOrNull { it.windGust } ?: maxWind
                     val windDir = shortSteps.firstOrNull()?.windDirection ?: 0f
-                    val wmo = computeDailyWmoCode(shortSteps.map { Pair(it.time, it.wmoCode) }, zoneId)
+                    val wmo = computeDailyWmoCode(
+                        shortSteps.map { DailyWmoSample(it.time, it.wmoCode, it.precipitation, stepHours = 1) },
+                        zoneId,
+                        sunData
+                    )
 
                     DailyForecastUI(
                         date = currentDate,
@@ -860,4 +865,136 @@ sealed class WeatherDataState {
     data class SuccessVigilance(val data: VigilanceInfos) : WeatherDataState()
     data class SuccessRainWithinHour(val data: MeteoFranceRainResponse) : WeatherDataState()
     data class Error(val message: String, val staleData: WeatherDataState? = null) : WeatherDataState()
+}
+
+internal data class DailyWmoSample(
+    val utcTime: LocalDateTime,
+    val wmoCode: Int,
+    val precipMm: Float = 0f,
+    val stepHours: Int = 1
+)
+
+private enum class DailyPrecipFamily { LIQUID, MIXED, SNOW }
+
+private fun classifyPrecipFamily(wmo: Int): DailyPrecipFamily? = when (wmo) {
+    in 50..55, in 60..65, in 80..82 -> DailyPrecipFamily.LIQUID
+    in 56..57, in 66..69, in 83..84, in 87..90 -> DailyPrecipFamily.MIXED
+    in 70..79, in 85..86 -> DailyPrecipFamily.SNOW
+    else -> null
+}
+
+private fun isStormWmo(wmo: Int): Boolean = wmo in 91..99
+
+private fun isFogWmo(wmo: Int): Boolean = wmo in 40..49
+
+internal fun aggregateDailyWmo(
+    samples: List<DailyWmoSample>,
+    zoneId: ZoneId,
+    sunData: DailySunData? = null
+): Int {
+    val valid = samples.filter { it.wmoCode >= 0 }
+    if (valid.isEmpty()) return 0
+
+    data class AnnotatedSample(
+        val sample: DailyWmoSample,
+        val isDaylight: Boolean
+    )
+
+    val annotated = valid.map { sample ->
+        val localDt = sample.utcTime.atZone(ZoneId.of("UTC")).withZoneSameInstant(zoneId).toLocalDateTime()
+        val isDaylight = if (sunData != null) {
+            when {
+                sunData.isPolarDay -> true
+                sunData.isPolarNight -> false
+                else -> !localDt.isBefore(sunData.sunrise.minusMinutes(30)) &&
+                    !localDt.isAfter(sunData.sunset.plusMinutes(15))
+            }
+        } else {
+            localDt.hour in 8..18
+        }
+        AnnotatedSample(sample, isDaylight)
+    }
+
+    val totalSpanHours = annotated.sumOf { it.sample.stepHours }.coerceAtLeast(1)
+
+    // 1. Orages : exiger persistance ou cumul significatif (pas un pic isolé sec)
+    val stormSamples = annotated.filter { isStormWmo(it.sample.wmoCode) }
+    val stormHours = stormSamples.sumOf { it.sample.stepHours }
+    val stormPrecipMm = stormSamples.sumOf { it.sample.precipMm.toDouble() }.toFloat()
+    if (stormHours >= 2 || stormPrecipMm >= 1.0f || (totalSpanHours <= 4 && stormHours >= 1)) {
+        return stormSamples.maxOf { it.sample.wmoCode }
+    }
+
+    // 2. Précipitations hors orage : regrouper par famille physique et voter par poids durée + cumul
+    val precipSamples = annotated.mapNotNull { ann ->
+        val family = classifyPrecipFamily(ann.sample.wmoCode) ?: return@mapNotNull null
+        Triple(ann, family, ann.sample.stepHours.toDouble() + ann.sample.precipMm.coerceAtLeast(0f) * 2.0)
+    }
+    val precipHours = precipSamples.sumOf { it.first.sample.stepHours }
+    val totalPrecipMm = precipSamples.sumOf { it.first.sample.precipMm.toDouble() }.toFloat()
+    if (precipHours >= 2 || totalPrecipMm >= 0.5f || (totalSpanHours <= 6 && precipHours >= 1)) {
+        val familyWeights = precipSamples.groupBy { it.second }
+            .mapValues { (_, items) -> items.sumOf { it.third } }
+        val winningFamily = familyWeights.entries
+            .maxWithOrNull(compareBy<Map.Entry<DailyPrecipFamily, Double>> { it.value }.thenBy { it.key.ordinal })
+            ?.key
+        if (winningFamily != null) {
+            val codeWeights = precipSamples.filter { it.second == winningFamily }
+                .groupBy { it.first.sample.wmoCode }
+                .mapValues { (_, items) -> items.sumOf { it.third } }
+            val winningCode = codeWeights.entries
+                .maxWithOrNull(compareBy<Map.Entry<Int, Double>> { it.value }.thenBy { it.key })
+                ?.key
+            if (winningCode != null) return winningCode
+        }
+    }
+
+    // 3. Brouillard persistant (diurne ou généralisé)
+    val fogSamples = annotated.filter { isFogWmo(it.sample.wmoCode) }
+    val fogHours = fogSamples.sumOf { it.sample.stepHours }
+    val fogDaylightHours = fogSamples.filter { it.isDaylight }.sumOf { it.sample.stepHours }
+    if (fogDaylightHours >= 3 || fogHours >= 6) {
+        val fogWeights = fogSamples.groupBy { it.sample.wmoCode }
+            .mapValues { (_, items) -> items.sumOf { it.sample.stepHours * if (it.isDaylight) 2 else 1 } }
+        val winningFog = fogWeights.entries
+            .maxWithOrNull(compareBy<Map.Entry<Int, Int>> { it.value }.thenBy { it.key })
+            ?.key
+        if (winningFog != null) return winningFog
+    }
+
+    // 4. Journée sèche : nébulosité moyenne pondérée sur les heures de jour (lever-30m .. coucher+15m)
+    val daylightSamples = annotated.filter { it.isDaylight }
+    val target = if (daylightSamples.isNotEmpty()) daylightSamples else annotated
+    var totalHours = 0f
+    var rankSum = 0f
+    var veiledHours = 0f
+    for (ann in target) {
+        val h = ann.sample.stepHours.toFloat().coerceAtLeast(1f)
+        val wmo = ann.sample.wmoCode
+        val rank = when (wmo) {
+            0 -> 0f
+            1 -> 1f
+            4 -> 1.3f
+            2 -> 2f
+            3 -> 3f
+            5, in 10..12 -> 2f
+            in 13..19 -> 2.5f
+            in 40..49 -> 3f
+            else -> 2f
+        }
+        totalHours += h
+        rankSum += rank * h
+        if (wmo == 4) veiledHours += h
+    }
+
+    val meanRank = if (totalHours > 0f) rankSum / totalHours else 0f
+    val veiledRatio = if (totalHours > 0f) veiledHours / totalHours else 0f
+    if (veiledRatio >= 0.40f && meanRank <= 2.2f) return 4
+
+    return when {
+        meanRank < 0.5f -> 0
+        meanRank < 1.5f -> 1
+        meanRank < 2.5f -> 2
+        else -> 3
+    }
 }

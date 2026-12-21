@@ -11,7 +11,7 @@
     <string name="dew_point">Point de rosée</string>
     <string name="humidity">Humidité (%)</string>
     <string name="rain">Pluie (mm)</string>
-    <string name="precipitation_prob">Probabilité de pluie (%)</string>
+    <string name="precipitation_prob">Probabilité de précipitations (%)</string>
     <string name="wind_speed">Vitesse du vent</string>
     <string name="pressure">Pression (hPa)</string>
     <string name="cloud_cover">Couverture nuageuse (%)</string>
@@ -361,4 +361,20 @@
     <string name="tomorrow_full">Demain</string>
     <string name="feels_like_short">Ressenti</string>
     <string name="period_afternoon_short">Après-m.</string>
+
+    <!-- Graphes et alertes de précipitations selon la phase -->
+    <string name="rain_medium">Pluie (mm/3h)</string>
+    <string name="snowfall_cm_3h">Chute de Neige (cm/3h)</string>
+    <string name="snow_alert_title">Alerte Neige</string>
+    <string name="snow_ongoing">Neige en cours</string>
+    <string name="snow_expected">Neige prévue</string>
+    <string name="snow_at_format">Neige à %s</string>
+    <string name="mixed_alert_title">Alerte Pluie et Neige</string>
+    <string name="mixed_ongoing">Pluie et neige en cours</string>
+    <string name="mixed_expected">Pluie et neige prévues</string>
+    <string name="mixed_at_format">Pluie et neige à %s</string>
+    <string name="freezing_rain_alert_title">Alerte Pluie verglaçante</string>
+    <string name="freezing_rain_ongoing">Pluie verglaçante en cours</string>
+    <string name="freezing_rain_expected">Pluie verglaçante prévue</string>
+    <string name="freezing_rain_at_format">Pluie verglaçante à %s</string>
 </resources>

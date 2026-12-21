@@ -143,6 +143,7 @@ import fr.matthstudio.themeteo.data.WindUnit
 import fr.matthstudio.themeteo.dayGraphsActivity.GenericGraphGlobal
 import fr.matthstudio.themeteo.dayGraphsActivity.GraphType
 import fr.matthstudio.themeteo.dayGraphsActivity.WeatherIconGraphGlobal
+import fr.matthstudio.themeteo.dayGraphsActivity.effectiveSnowfall
 import fr.matthstudio.themeteo.utilClasses.FullSunData
 import fr.matthstudio.themeteo.utilClasses.PhaseType
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
@@ -255,6 +256,35 @@ fun weatherCodeToSimpleWord(code: Int?): SimpleWeatherWord? {
         97, 98 -> SimpleWeatherWord.EXTREME_STORMY
         99 -> SimpleWeatherWord.EXTREME_STORMY_HAIL
         else -> SimpleWeatherWord.SUNNY               // Fallback for unknown codes
+    }
+}
+
+enum class PrecipitationAlertPhase {
+    RAIN,
+    SNOW,
+    MIXED,
+    FREEZING_RAIN
+}
+
+fun resolvePrecipitationAlertPhase(step: ShortTermStepUI?): PrecipitationAlertPhase {
+    if (step == null) return PrecipitationAlertPhase.RAIN
+    return when {
+        step.wmoCode in 56..57 || step.wmoCode in 66..67 -> PrecipitationAlertPhase.FREEZING_RAIN
+        step.wmoCode in 68..69 || step.wmoCode in 83..84 -> PrecipitationAlertPhase.MIXED
+        step.wmoCode in 70..79 || step.wmoCode in 85..86 -> PrecipitationAlertPhase.SNOW
+        step.precipitation >= 0.02f || step.snowfall >= 0.02f -> {
+            val total = maxOf(step.precipitation, step.snowfall)
+            val effSnow = effectiveSnowfall(total, step.snowfall, step.temperature, step.temperature, step.wmoCode)
+            when {
+                effSnow >= 0.80f * total && step.temperature <= 1.5f -> PrecipitationAlertPhase.SNOW
+                effSnow >= 0.15f * total -> PrecipitationAlertPhase.MIXED
+                step.temperature <= -0.5f && effSnow < 0.05f * total -> PrecipitationAlertPhase.FREEZING_RAIN
+                else -> PrecipitationAlertPhase.RAIN
+            }
+        }
+        step.temperature <= 0.0f -> PrecipitationAlertPhase.SNOW
+        step.temperature <= 1.5f -> PrecipitationAlertPhase.MIXED
+        else -> PrecipitationAlertPhase.RAIN
     }
 }
 

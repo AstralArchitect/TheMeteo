@@ -19,6 +19,7 @@ import fr.matthstudio.themeteo.proto.ShortTermStep
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 import kotlinx.serialization.Serializable
 import kotlin.math.roundToInt
 
@@ -165,7 +166,7 @@ object BinaryDecoder {
         if (precipitationCond != null && precipitationCond < precipitation) {
             precipitationCond = precipitation
         }
-        if (((precipitationCond ?: precipitation) - precipitation) < 0.1f && precipitation > 0f) {
+        if (((precipitationCond ?: precipitation) - precipitation) < 0.04f && precipitation > 0f) {
             precipitationCond = precipitation
         }
 
@@ -173,7 +174,7 @@ object BinaryDecoder {
         if (precipitationQ90 != null && precipitationQ90 < resolvedCond) {
             precipitationQ90 = resolvedCond
         }
-        if (((precipitationQ90 ?: resolvedCond) - resolvedCond) < 0.1f && resolvedCond > 0f) {
+        if (((precipitationQ90 ?: resolvedCond) - resolvedCond) < 0.04f && resolvedCond > 0f) {
             precipitationQ90 = resolvedCond
         }
 
@@ -305,13 +306,12 @@ object BinaryDecoder {
 
         val rawSteps = (0 until nSteps).map { i ->
             val utcTime = zeroZeroZulu.plusHours(dayNumber * 24L + offsets[i])
-            val stepTime = utcTime.plusHours(localOffsetHours.toLong())
 
             val wmoRaw = decodeUint8(bytes, 0 * nSteps + i)
             val stepWmo = if (wmoRaw == 255) -1 else wmoRaw
 
             SynopticStepUI(
-                time = stepTime,
+                time = utcTime,
                 wmoCode = stepWmo,
                 tempP10 = decodeInt8(bytes, 1 * nSteps + i).toFloat(),
                 tempP50 = decodeInt8(bytes, 2 * nSteps + i).toFloat(),
@@ -337,11 +337,10 @@ object BinaryDecoder {
 
         val dayUtcMidnight = zeroZeroZulu.plusHours((dayNumber * 24).toLong())
         val localDate = dayUtcMidnight.plusHours(localOffsetHours.toLong()).toLocalDate()
-        val dayFiltered = rawSteps.filter { it.time.toLocalDate() == localDate }
+        val dayFiltered = rawSteps.filter { it.time.plusHours(localOffsetHours.toLong()).toLocalDate() == localDate }
         val steps = if (dayFiltered.size == 4) dayFiltered else rawSteps.take(4)
 
-        val maxWmo = steps.maxOfOrNull { it.wmoCode } ?: 0
-        val scenarioWmo = if (maxWmo > 4) maxWmo else steps.groupingBy { it.wmoCode }.eachCount().maxByOrNull { it.value }?.key ?: maxWmo
+        val scenarioWmo = computeScenarioWmo(steps, localOffsetHours)
 
         return SynopticScenarioUI(
             probability = senario.probability,
@@ -372,13 +371,12 @@ object BinaryDecoder {
 
         val steps = (0 until nSteps).map { i ->
             val utcTime = zeroZeroZulu.plusHours(dayNumber * 24L + offsets[i])
-            val stepTime = utcTime.plusHours(localOffsetHours.toLong())
 
             val wmoRaw = decodeUint8(bytes, 0 * nSteps + i)
             val stepWmo = if (wmoRaw == 255) -1 else wmoRaw
 
             SynopticStepUI(
-                time = stepTime,
+                time = utcTime,
                 wmoCode = stepWmo,
                 tempP10 = decodeInt8(bytes, 1 * nSteps + i).toFloat(),
                 tempP50 = decodeInt8(bytes, 2 * nSteps + i).toFloat(),
@@ -402,8 +400,7 @@ object BinaryDecoder {
             )
         }
 
-        val maxWmo = steps.maxOfOrNull { it.wmoCode } ?: 0
-        val scenarioWmo = if (maxWmo > 4) maxWmo else steps.groupingBy { it.wmoCode }.eachCount().maxByOrNull { it.value }?.key ?: maxWmo
+        val scenarioWmo = computeScenarioWmo(steps, localOffsetHours)
 
         return SynopticScenarioUI(
             probability = senario.probability,
@@ -434,13 +431,12 @@ object BinaryDecoder {
 
         val steps = (0 until nSteps).map { i ->
             val utcTime = zeroZeroZulu.plusHours(dayNumber * 24L + offsets[i])
-            val stepTime = utcTime.plusHours(localOffsetHours.toLong())
 
             val wmoRaw = decodeUint8(bytes, 0 * nSteps + i)
             val stepWmo = if (wmoRaw == 255) -1 else wmoRaw
 
             SynopticStepUI(
-                time = stepTime,
+                time = utcTime,
                 wmoCode = stepWmo,
                 tempP10 = decodeInt8(bytes, 1 * nSteps + i).toFloat(),
                 tempP50 = decodeInt8(bytes, 2 * nSteps + i).toFloat(),
@@ -464,14 +460,22 @@ object BinaryDecoder {
             )
         }
 
-        val maxWmo = steps.maxOfOrNull { it.wmoCode } ?: 0
-        val scenarioWmo = if (maxWmo > 4) maxWmo else steps.groupingBy { it.wmoCode }.eachCount().maxByOrNull { it.value }?.key ?: maxWmo
+        val scenarioWmo = computeScenarioWmo(steps, localOffsetHours)
 
         return SynopticScenarioUI(
             probability = senario.probability,
             wmoCode = scenarioWmo,
             steps = steps,
             precipitationSum = senario.precipitationSum
+        )
+    }
+
+    internal fun computeScenarioWmo(steps: List<SynopticStepUI>, localOffsetHours: Int = 0): Int {
+        val zone = ZoneOffset.ofHours(localOffsetHours.coerceIn(-12, 14))
+        return aggregateDailyWmo(
+            samples = steps.map { DailyWmoSample(it.time, it.wmoCode, it.precipitation, stepHours = 6) },
+            zoneId = zone,
+            sunData = null
         )
     }
 
@@ -513,8 +517,8 @@ object BinaryDecoder {
         if (senarios.isEmpty()) return null
 
         val localOffsetHours = (lon / 15.0f).roundToInt().coerceIn(-12, 14)
-        val dayDate = senarios.firstOrNull()?.steps?.getOrNull(1)?.time?.toLocalDate()
-            ?: senarios.firstOrNull()?.steps?.firstOrNull()?.time?.toLocalDate()
+        val dayDate = senarios.firstOrNull()?.steps?.getOrNull(1)?.time?.plusHours(localOffsetHours.toLong())?.toLocalDate()
+            ?: senarios.firstOrNull()?.steps?.firstOrNull()?.time?.plusHours(localOffsetHours.toLong())?.toLocalDate()
             ?: zeroZeroZulu.plusHours((day.dayNumber * 24).toLong()).plusHours(localOffsetHours.toLong()).toLocalDate()
 
         return DailySynopticForecastUI(

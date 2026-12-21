@@ -38,13 +38,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.ContentScale
@@ -92,6 +95,49 @@ fun calculateDewPoint(temperature: Float, humidity: Int?): Int {
     val b = 237.7f
     val alpha = ((a * temperature) / (b + temperature)) + ln(rh / 100f)
     return ((b * alpha) / (a - alpha)).toInt()
+}
+
+internal fun effectiveSnowfall(
+    totalPrecip: Float,
+    rawSnow: Float,
+    tempP50: Float,
+    tempP90: Float = tempP50,
+    wmoCode: Int = -1
+): Float {
+    if (totalPrecip <= 0f) return 0f
+    val sf = rawSnow.coerceIn(0f, totalPrecip)
+    if (tempP90 <= -1.0f || tempP50 <= -2.0f || wmoCode in 70..79 || wmoCode in 85..86) {
+        return totalPrecip
+    }
+    if (tempP50 <= 0.5f && sf >= 0.80f * totalPrecip) {
+        return totalPrecip
+    }
+    if ((totalPrecip - sf) < 0.05f && sf > 0.50f * totalPrecip) {
+        return totalPrecip
+    }
+    if (sf < 0.05f && tempP50 > 2.5f && wmoCode !in 68..69 && wmoCode !in 83..84) {
+        return 0f
+    }
+    return sf
+}
+
+internal fun effectiveLiquidRain(
+    totalPrecip: Float,
+    rawSnow: Float,
+    tempP50: Float,
+    tempP90: Float = tempP50,
+    wmoCode: Int = -1
+): Float {
+    if (totalPrecip <= 0f) return 0f
+    val sf = effectiveSnowfall(totalPrecip, rawSnow, tempP50, tempP90, wmoCode)
+    val rawRain = (totalPrecip - sf).coerceAtLeast(0f)
+    if (rawRain < 0.02f) return 0f
+    if (totalPrecip in 0.10f..2.0f && sf >= 0.10f && rawRain >= 0.10f) {
+        val totalTenth = (totalPrecip * 10f).roundToInt() / 10f
+        val snowTenth = (sf * 10f).roundToInt() / 10f
+        return (totalTenth - snowTenth).coerceAtLeast(0f)
+    }
+    return rawRain
 }
 
 @Composable
@@ -229,8 +275,8 @@ fun GenericGraphGlobal(
                     }
                     shortTermData.map { it.precipitation }
                 }
-                GraphType.RAIN -> shortTermData.map { (it.precipitation - it.snowfall).coerceAtLeast(0f) }
-                GraphType.SNOWFALL -> shortTermData.map { it.snowfall }
+                GraphType.RAIN -> shortTermData.map { effectiveLiquidRain(it.precipitation, it.snowfall, it.temperature, it.temperature, it.wmoCode) }
+                GraphType.SNOWFALL -> shortTermData.map { effectiveSnowfall(it.precipitation, it.snowfall, it.temperature, it.temperature, it.wmoCode) }
                 GraphType.WIND_SPEED -> shortTermData.map { UnitConverter.convertWind(it.windSpeed, windUnit) }
                 GraphType.WIND_GUST -> shortTermData.map { UnitConverter.convertWind(it.windGust, windUnit) }
                 GraphType.PRESSURE -> shortTermData.map { it.pressure }
@@ -253,8 +299,8 @@ fun GenericGraphGlobal(
                 }
                 GraphType.PRECIPITATION_PROB -> mediumData.map { it.precipitationProbability }
                 GraphType.PRECIPITATION -> mediumData.map { it.totalPrecipitation }
-                GraphType.RAIN -> mediumData.map { it.totalPrecipitation }
-                GraphType.SNOWFALL -> mediumData.map { 0f }
+                GraphType.RAIN -> mediumData.map { effectiveLiquidRain(it.totalPrecipitation, it.snowPrecipitation, it.tempP50, it.tempP90, it.wmoCode) }
+                GraphType.SNOWFALL -> mediumData.map { effectiveSnowfall(it.totalPrecipitation, it.snowPrecipitation, it.tempP50, it.tempP90, it.wmoCode) }
                 GraphType.WIND_SPEED -> mediumData.map { UnitConverter.convertWind(it.windSpeedP50, windUnit) }
                 GraphType.WIND_GUST -> mediumData.map { UnitConverter.convertWind(it.windGustP50, windUnit) }
                 GraphType.PRESSURE -> mediumData.map { it.pressureP50 }
@@ -269,13 +315,26 @@ fun GenericGraphGlobal(
 
         if (forecast.isEmpty()) return@Box
 
+        val isBarChart = graphType == GraphType.PRECIPITATION || graphType == GraphType.RAIN || graphType == GraphType.SNOWFALL
+        val isCompact = contentHeight < 100.dp
+
         val hasCondPrecip = condForecast != null && condForecast.indices.any { i ->
-            condForecast[i].toFloat() > forecast[i].toFloat() + 0.01f
+            condForecast[i].toFloat() > forecast[i].toFloat() + 0.02f
         }
-        val hasQ90Precip = isExpertMode && q90Forecast != null && q90Forecast.indices.any { i ->
-            val baseVal = maxOf(forecast[i].toFloat(), condForecast?.getOrNull(i)?.toFloat() ?: 0f)
-            q90Forecast[i].toFloat() >= 0.02f && (q90Forecast[i].toFloat() > baseVal + 0.01f || baseVal >= 0.02f)
+        val isQ90DistinctList: List<Boolean> = if (isExpertMode && q90Forecast != null) {
+            q90Forecast.indices.map { i ->
+                val mainVal = forecast[i].toFloat()
+                val condVal = if (hasCondPrecip) condForecast.getOrNull(i)?.toFloat() ?: mainVal else mainVal
+                val q90Val = q90Forecast[i].toFloat()
+                q90Val >= 0.02f && q90Val > maxOf(mainVal, condVal) + 0.02f
+            }
+        } else {
+            emptyList()
         }
+        val hasQ90Precip = isQ90DistinctList.any { it }
+
+        val extraTopDp = (if (hasCondPrecip) 16.dp else 0.dp) + (if (hasQ90Precip) 18.dp else 0.dp)
+        val effectiveHeight = if (!isCompact && isBarChart) contentHeight + extraTopDp else contentHeight
 
         val textColor: Int = AndroidColor.rgb(
             MaterialTheme.colorScheme.onBackground.red,
@@ -286,17 +345,32 @@ fun GenericGraphGlobal(
         Canvas(
             modifier = Modifier
                 .width(contentWidth)
-                .height(contentHeight)
+                .height(effectiveHeight)
         ) {
-            val xPadding = with(density) { 20.dp.toPx() }
-            val yPaddingBottom = 80f
-            val yPaddingTop = 50f
+            val xPadding = 20.dp.toPx()
+            val yPaddingBottom = if (isCompact) 20.dp.toPx() else 28.dp.toPx()
+            val yPaddingTop = if (isCompact) {
+                16.dp.toPx()
+            } else {
+                (24.dp +
+                    (if (isBarChart && hasCondPrecip) 14.dp else 0.dp) +
+                    (if (isBarChart && hasQ90Precip) 16.dp else 0.dp)).toPx()
+            }
+
             var maxValue = forecast.maxOf { if (roundToInt) it.toDouble().roundToInt().toDouble() else it.toDouble() }
             if (hasCondPrecip) {
                 maxValue = maxOf(maxValue, condForecast.maxOf { if (roundToInt) it.toDouble().roundToInt().toDouble() else it.toDouble() })
             }
-            if (hasQ90Precip) {
-                maxValue = maxOf(maxValue, q90Forecast.maxOf { if (roundToInt) it.toDouble().roundToInt().toDouble() else it.toDouble() })
+            if (hasQ90Precip && q90Forecast != null) {
+                val maxDistinctQ90 = q90Forecast.indices
+                    .filter { isQ90DistinctList.getOrElse(it) { false } }
+                    .maxOfOrNull { idx ->
+                        val pt = q90Forecast[idx]
+                        if (roundToInt) pt.toDouble().roundToInt().toDouble() else pt.toDouble()
+                    }
+                if (maxDistinctQ90 != null) {
+                    maxValue = maxOf(maxValue, maxDistinctQ90)
+                }
             }
             var minValue = forecast.minOf { if (roundToInt) it.toDouble().roundToInt().toDouble() else it.toDouble() }
 
@@ -309,61 +383,95 @@ fun GenericGraphGlobal(
             val xStep = (canvasWidth - 2 * xPadding) / (totalSteps - 1).coerceAtLeast(1)
             val yScale = (size.height - (yPaddingBottom + yPaddingTop)) / (maxValue - minValue).coerceAtLeast(1.0)
 
-            val isBarChart = graphType == GraphType.PRECIPITATION || graphType == GraphType.RAIN || graphType == GraphType.SNOWFALL
+            val mainBarTextPx = (if (isCompact) 10.dp else 13.dp).toPx()
+            val condTextPx = (if (isCompact) 9.dp else 11.5.dp).toPx()
+            val q90TextPx = (if (isCompact) 8.5.dp else 10.5.dp).toPx()
+            val lineValueTextPx = (if (isCompact) 10.5.dp else 13.5.dp).toPx()
+            val timeTextPx = (if (isCompact) 10.dp else 13.dp).toPx()
+            val timeBaselineY = size.height - (if (isCompact) 4.dp else 6.dp).toPx()
 
             if (isBarChart) {
                 val yZero = (size.height - yPaddingBottom - ((0.0 - minValue) * yScale)).toFloat()
-                val barWidth = (xStep * .75f).coerceIn(14f, 100f)
+                val barWidth = (xStep * 0.75f).coerceIn(6.dp.toPx(), 36.dp.toPx())
                 val barRadius = CornerRadius(barWidth * 0.15f, barWidth * 0.15f)
-                val zeroStubHeight = 4f
+                val zeroStubHeight = 1.5.dp.toPx()
+                val minBarHeight = 2.5.dp.toPx()
+                val labelOffset = 4.dp.toPx()
+                val condGap = (if (isCompact) 10.dp else 14.dp).toPx()
+                val q90Gap = (if (isCompact) 9.5.dp else 12.5.dp).toPx()
+                val topFloorY = q90TextPx + 2.dp.toPx()
+                val cutoutPad = 3.dp.toPx()
+
+                data class BarLabelSpec(
+                    val text: String,
+                    val x: Float,
+                    val y: Float,
+                    val paint: Paint
+                )
+
+                val mainPaintNormal = Paint().apply {
+                    textAlign = Paint.Align.CENTER
+                    textSize = mainBarTextPx
+                    color = textColor
+                    isAntiAlias = true
+                }
+                val mainPaintBold = Paint().apply {
+                    textAlign = Paint.Align.CENTER
+                    textSize = mainBarTextPx
+                    color = textColor
+                    isFakeBoldText = true
+                    isAntiAlias = true
+                }
+                val condPaint = Paint().apply {
+                    textAlign = Paint.Align.CENTER
+                    textSize = condTextPx
+                    color = textColor
+                    alpha = (255 * 0.80f).toInt()
+                    isAntiAlias = true
+                }
+                val q90Paint = Paint().apply {
+                    textAlign = Paint.Align.CENTER
+                    textSize = q90TextPx
+                    color = textColor
+                    alpha = (255 * 0.75f).toInt()
+                    isAntiAlias = true
+                }
+                val timePaint = Paint().apply {
+                    textAlign = Paint.Align.CENTER
+                    textSize = timeTextPx
+                    color = textColor
+                    isAntiAlias = true
+                }
+
+                val labelsToDraw = mutableListOf<BarLabelSpec>()
+                val labelCutoutsPath = Path()
+
+                fun addLabelWithCutout(text: String, x: Float, y: Float, paint: Paint) {
+                    labelsToDraw.add(BarLabelSpec(text, x, y, paint))
+                    val halfW = paint.measureText(text) / 2f
+                    val fm = paint.fontMetrics
+                    labelCutoutsPath.addRect(
+                        Rect(
+                            left = x - halfW - cutoutPad,
+                            top = y + fm.ascent - cutoutPad,
+                            right = x + halfW + cutoutPad,
+                            bottom = y + fm.descent + cutoutPad
+                        )
+                    )
+                }
 
                 // Ligne de base horizontale positionnée selon l'intervalle (yZero)
                 drawLine(
                     color = graphColor.copy(alpha = 0.25f),
                     start = Offset(xPadding - barWidth / 2f, yZero),
                     end = Offset(xPadding + (forecast.size - 1) * xStep + barWidth / 2f, yZero),
-                    strokeWidth = 2f
+                    strokeWidth = 1.dp.toPx()
                 )
 
-                // Courbe pointillée Q90 (Mode Expert)
-                if (hasQ90Precip) {
-                    val q90Path = Path()
-                    val q90Color = graphColor.copy(alpha = 0.90f)
-                    var inSegment = false
-                    q90Forecast.forEachIndexed { i, q90Pt ->
-                        val q90Val = q90Pt.toFloat()
-                        if (q90Val >= 0.02f) {
-                            val x = xPadding + (i * xStep)
-                            val q90ValDouble = if (roundToInt) q90Pt.toDouble().roundToInt().toDouble() else q90Pt.toDouble()
-                            val yQ90 = (size.height - yPaddingBottom - ((q90ValDouble - minValue) * yScale)).toFloat()
-                            if (!inSegment) {
-                                q90Path.moveTo(x, yQ90)
-                                inSegment = true
-                            } else {
-                                q90Path.lineTo(x, yQ90)
-                            }
-                        } else {
-                            inSegment = false
-                        }
-                    }
-                    drawPath(
-                        path = q90Path,
-                        color = q90Color,
-                        style = Stroke(
-                            width = 3.5f,
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
-                        )
-                    )
-                    q90Forecast.forEachIndexed { i, q90Pt ->
-                        val q90Val = q90Pt.toFloat()
-                        if (q90Val >= 0.02f) {
-                            val x = xPadding + (i * xStep)
-                            val q90ValDouble = if (roundToInt) q90Pt.toDouble().roundToInt().toDouble() else q90Pt.toDouble()
-                            val yQ90 = (size.height - yPaddingBottom - ((q90ValDouble - minValue) * yScale)).toFloat()
-                            drawCircle(q90Color, radius = 4.5f, center = Offset(x, yQ90))
-                        }
-                    }
-                }
+                // 1 & 2. Barres (conditionnelle puis nominale) + précalcul des étiquettes et cutouts
+                val q90Dots = mutableListOf<Offset>()
+                val q90Path = Path()
+                var inQ90Segment = false
 
                 forecast.forEachIndexed { i, mainPoint ->
                     val x = xPadding + (i * xStep)
@@ -383,11 +491,10 @@ fun GenericGraphGlobal(
 
                     val hasMainBar = mainVal >= 0.02f
                     val hasCondBar = hasCondPrecip && condVal > mainVal + 0.02f && condVal >= 0.02f
-                    val hasQ90Label = hasQ90Precip && q90Point != null && q90Val >= 0.02f && q90Val > maxOf(mainVal, condVal) + 0.02f
+                    val isQ90Distinct = isQ90DistinctList.getOrElse(i) { false } && q90Point != null
 
-                    // 1. Barre translucide (médiane conditionnelle / potentiel d'averse sur le point p)
                     if (hasCondBar) {
-                        val condBarHeight = (yZero - yCond).coerceAtLeast(6f)
+                        val condBarHeight = (yZero - yCond).coerceAtLeast(minBarHeight)
                         val condBarTop = yZero - condBarHeight
                         drawRoundRect(
                             color = graphColor.copy(alpha = 0.28f),
@@ -401,15 +508,14 @@ fun GenericGraphGlobal(
                             size = Size(barWidth, condBarHeight),
                             cornerRadius = barRadius,
                             style = Stroke(
-                                width = 3f,
-                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+                                width = 1.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 2.dp.toPx()), 0f)
                             )
                         )
                     }
 
-                    // 2. Barre pleine (pluie nominale recalibrée par épisode Wet Spells, ou barre plate de hauteur 0 au socle)
                     if (hasMainBar) {
-                        val mainBarHeight = (yZero - yMain).coerceAtLeast(6f)
+                        val mainBarHeight = (yZero - yMain).coerceAtLeast(minBarHeight)
                         val mainBarTop = yZero - mainBarHeight
                         drawRoundRect(
                             brush = Brush.verticalGradient(
@@ -425,7 +531,6 @@ fun GenericGraphGlobal(
                             cornerRadius = barRadius
                         )
                     } else {
-                        // Barre de hauteur 0 sur la ligne de base
                         drawRoundRect(
                             color = graphColor.copy(alpha = 0.65f),
                             topLeft = Offset(x - barWidth / 2f, yZero - zeroStubHeight / 2f),
@@ -434,89 +539,85 @@ fun GenericGraphGlobal(
                         )
                     }
 
-                    // 3. Étiquettes de valeurs (Nominale principale, Cond secondaire, et Q90 expert secondaire)
-                    // Le label principal est fixe : toujours au-dessus de la barre nominale (ou sur le socle si 0)
-                    val mainBarTop = if (hasMainBar) yZero - (yZero - yMain).coerceAtLeast(6f) else yZero
-                    val mainTextY = if (hasMainBar) mainBarTop - 12f else yZero - 12f
+                    val mainBarTop = if (hasMainBar) yZero - (yZero - yMain).coerceAtLeast(minBarHeight) else yZero
+                    val mainTextY = (if (hasMainBar) mainBarTop - labelOffset else yZero - labelOffset).coerceAtLeast(topFloorY)
+                    val mainText = if (hasMainBar) {
+                        if (roundToInt) mainPoint.toDouble().roundToInt().toString() else mainPoint.toPrecipString()
+                    } else {
+                        "0"
+                    }
+                    addLabelWithCutout(mainText, x, mainTextY, if (hasMainBar) mainPaintBold else mainPaintNormal)
 
-                    drawContext.canvas.nativeCanvas.drawText(
-                        if (hasMainBar) {
-                            if (roundToInt) mainPoint.toDouble().roundToInt().toString() else mainPoint.toPrecipString()
-                        } else {
-                            "0"
-                        },
-                        x,
-                        mainTextY,
-                        Paint().apply {
-                            textAlign = Paint.Align.CENTER
-                            textSize = 38f
-                            color = textColor
-                            if (hasMainBar) isFakeBoldText = true
-                        }
-                    )
-
-                    // Les labels des graphes secondaires s'adaptent au label principal et ne le déplacent jamais
                     var condTextY: Float? = null
                     if (hasCondBar && condPoint != null) {
-                        val condBarTop = yZero - (yZero - yCond).coerceAtLeast(6f)
-                        val naturalCondY = condBarTop - 12f
-                        val adaptedCondY = naturalCondY.coerceAtMost(mainTextY - 38f).coerceAtLeast(20f)
+                        val condBarTop = yZero - (yZero - yCond).coerceAtLeast(minBarHeight)
+                        val naturalCondY = condBarTop - labelOffset
+                        val adaptedCondY = naturalCondY.coerceAtMost(mainTextY - condGap).coerceAtLeast(topFloorY)
                         condTextY = adaptedCondY
-                        drawContext.canvas.nativeCanvas.drawText(
-                            if (roundToInt) condPoint.toDouble().roundToInt().toString() else condPoint.toPrecipString(),
-                            x,
-                            adaptedCondY,
-                            Paint().apply {
-                                textAlign = Paint.Align.CENTER
-                                textSize = 34f
-                                color = textColor
-                                alpha = (255 * 0.80f).toInt()
-                            }
-                        )
+                        val condText = if (roundToInt) condPoint.toDouble().roundToInt().toString() else condPoint.toPrecipString()
+                        addLabelWithCutout(condText, x, adaptedCondY, condPaint)
                     }
 
-                    if (hasQ90Label) {
-                        val naturalQ90Y = yQ90 - 12f
-                        val lowerBoundY = condTextY ?: mainTextY
-                        val adaptedQ90Y = naturalQ90Y.coerceAtMost(lowerBoundY - 34f).coerceAtLeast(20f)
-                        drawContext.canvas.nativeCanvas.drawText(
-                            if (roundToInt) q90Point.toDouble().roundToInt().toString() else q90Point.toPrecipString(),
-                            x,
-                            adaptedQ90Y,
-                            Paint().apply {
-                                textAlign = Paint.Align.CENTER
-                                textSize = 28f
-                                color = textColor
-                                alpha = (255 * 0.75f).toInt()
-                            }
-                        )
-                    }
-
-                    // 4. Heure en bas
-                    drawContext.canvas.nativeCanvas.drawText(
-                        times[i],
-                        x,
-                        size.height - 20f,
-                        Paint().apply {
-                            textAlign = Paint.Align.CENTER
-                            textSize = 40f
-                            color = textColor
+                    if (isQ90Distinct) {
+                        if (!inQ90Segment) {
+                            q90Path.moveTo(x, yQ90)
+                            inQ90Segment = true
+                        } else {
+                            q90Path.lineTo(x, yQ90)
                         }
-                    )
+                        q90Dots.add(Offset(x, yQ90))
+
+                        val naturalQ90Y = yQ90 - labelOffset
+                        val lowerBoundY = condTextY ?: mainTextY
+                        val adaptedQ90Y = naturalQ90Y.coerceAtMost(lowerBoundY - q90Gap).coerceAtLeast(topFloorY)
+                        val q90Text = if (roundToInt) q90Point.toDouble().roundToInt().toString() else q90Point.toPrecipString()
+                        addLabelWithCutout(q90Text, x, adaptedQ90Y, q90Paint)
+                    } else {
+                        inQ90Segment = false
+                    }
+                }
+
+                // 3. Courbe pointillée Q90 masquée sous les étiquettes (Mode Expert)
+                if (hasQ90Precip) {
+                    val q90Color = graphColor.copy(alpha = 0.90f)
+                    clipPath(labelCutoutsPath, clipOp = ClipOp.Difference) {
+                        drawPath(
+                            path = q90Path,
+                            color = q90Color,
+                            style = Stroke(
+                                width = 1.3.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()), 0f)
+                            )
+                        )
+                    }
+                    val dotRadius = 2.dp.toPx()
+                    q90Dots.forEach { pt ->
+                        drawCircle(q90Color, radius = dotRadius, center = pt)
+                    }
+                }
+
+                // 4. Étiquettes de valeurs puis heures en bas
+                val nativeCanvas = drawContext.canvas.nativeCanvas
+                labelsToDraw.forEach { spec ->
+                    nativeCanvas.drawText(spec.text, spec.x, spec.y, spec.paint)
+                }
+                forecast.indices.forEach { i ->
+                    val x = xPadding + (i * xStep)
+                    nativeCanvas.drawText(times[i], x, timeBaselineY, timePaint)
                 }
             } else {
                 val linePath = Path()
                 val gradientPath = Path()
 
                 val firstX = xPadding
-                val firstY = size.height - yPaddingBottom - (((if(roundToInt) forecast.first().toDouble().roundToInt().toDouble() else forecast.first().toDouble()) - minValue) * yScale)
+                val firstY = size.height - yPaddingBottom - (((if (roundToInt) forecast.first().toDouble().roundToInt().toDouble() else forecast.first().toDouble()) - minValue) * yScale)
                 linePath.moveTo(firstX, firstY.toFloat())
                 gradientPath.moveTo(firstX, size.height)
                 gradientPath.lineTo(firstX, firstY.toFloat())
 
                 forecast.forEachIndexed { i, point ->
                     val x = xPadding + (i * xStep)
-                    val y = size.height - yPaddingBottom - (((if(roundToInt) point.toDouble().roundToInt().toDouble() else point.toDouble()) - minValue) * yScale)
+                    val y = size.height - yPaddingBottom - (((if (roundToInt) point.toDouble().roundToInt().toDouble() else point.toDouble()) - minValue) * yScale)
                     linePath.lineTo(x, y.toFloat())
                     gradientPath.lineTo(x, y.toFloat())
                 }
@@ -538,35 +639,43 @@ fun GenericGraphGlobal(
                 )
 
                 // Courbe principale (ligne continue)
-                drawPath(linePath, graphColor, style = Stroke(width = 8f))
+                drawPath(linePath, graphColor, style = Stroke(width = 2.6.dp.toPx()))
+
+                val valuePaint = Paint().apply {
+                    textAlign = Paint.Align.CENTER
+                    textSize = lineValueTextPx
+                    color = textColor
+                    isAntiAlias = true
+                }
+                val timePaint = Paint().apply {
+                    textAlign = Paint.Align.CENTER
+                    textSize = timeTextPx
+                    color = textColor
+                    isAntiAlias = true
+                }
+                val dotRadius = 2.5.dp.toPx()
+                val valueOffset = 6.dp.toPx()
+                val valueTopFloor = lineValueTextPx + 2.dp.toPx()
 
                 forecast.forEachIndexed { i, mainPoint ->
                     val x = xPadding + (i * xStep)
                     val mainValDouble = if (roundToInt) mainPoint.toDouble().roundToInt().toDouble() else mainPoint.toDouble()
                     val yMain = size.height - yPaddingBottom - ((mainValDouble - minValue) * yScale)
 
-                    drawCircle(Color.White, radius = 6f, center = Offset(x, yMain.toFloat()))
+                    drawCircle(Color.White, radius = dotRadius, center = Offset(x, yMain.toFloat()))
 
                     drawContext.canvas.nativeCanvas.drawText(
                         if (roundToInt) mainPoint.toDouble().roundToInt().toString() else mainPoint.toSmartString(),
                         x,
-                        yMain.toFloat() - 20f,
-                        Paint().apply {
-                            textAlign = Paint.Align.CENTER
-                            textSize = 40f
-                            color = textColor
-                        }
+                        (yMain.toFloat() - valueOffset).coerceAtLeast(valueTopFloor),
+                        valuePaint
                     )
 
                     drawContext.canvas.nativeCanvas.drawText(
                         times[i],
                         x,
-                        size.height - 20f,
-                        Paint().apply {
-                            textAlign = Paint.Align.CENTER
-                            textSize = 40f
-                            color = textColor
-                        }
+                        timeBaselineY,
+                        timePaint
                     )
                 }
             }
@@ -871,8 +980,8 @@ fun MediumTermTripleLineGraph(
                 .width(contentWidth)
                 .height(contentHeight)
         ) {
-            val xPadding = with(density) { 20.dp.toPx() }
-            val yPadding = 80f
+            val xPadding = 20.dp.toPx()
+            val yPadding = 28.dp.toPx()
             val xStep = (size.width - 2 * xPadding) / (steps.size - 1).coerceAtLeast(1)
             val yScale = (size.height - 2 * yPadding) / range
 
@@ -923,14 +1032,15 @@ fun MediumTermTripleLineGraph(
             val p50Color = mainColor
             val p90Color = mainColor.copy(alpha = 0.85f)
             val p10Color = mainColor.copy(alpha = 0.65f)
+            val dashEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()), 0f)
 
             if (isExpertMode) {
                 drawPath(
                     path = p90Path,
                     color = p90Color,
                     style = Stroke(
-                        width = 3.5f,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
+                        width = 1.3.dp.toPx(),
+                        pathEffect = dashEffect
                     )
                 )
             }
@@ -938,7 +1048,7 @@ fun MediumTermTripleLineGraph(
             drawPath(
                 path = p50Path,
                 color = p50Color,
-                style = Stroke(width = 5f, cap = StrokeCap.Round)
+                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
             )
 
             if (isExpertMode) {
@@ -946,35 +1056,51 @@ fun MediumTermTripleLineGraph(
                     path = p10Path,
                     color = p10Color,
                     style = Stroke(
-                        width = 3.5f,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
+                        width = 1.3.dp.toPx(),
+                        pathEffect = dashEffect
                     )
                 )
             }
 
+            val p50TextPx = 13.5.dp.toPx()
+            val sideTextPx = 10.dp.toPx()
+            val dateTextPx = 12.dp.toPx()
+            val minYGap = 11.dp.toPx()
+            val y90Offset = 4.dp.toPx()
+            val y50Offset = 6.dp.toPx()
+            val y10Offset = 10.dp.toPx()
+            val timeBaselineY = size.height - 6.dp.toPx()
+            val dotRadiusP50 = 2.5.dp.toPx()
+            val dotRadiusSide = 1.8.dp.toPx()
+            val topFloor = sideTextPx + 2.dp.toPx()
+
             drawIntoCanvas { canvas ->
                 val p50Paint = Paint().apply {
                     textAlign = Paint.Align.CENTER
-                    textSize = 40f
+                    textSize = p50TextPx
                     color = textColor
+                    isAntiAlias = true
                 }
 
                 val p90Paint = Paint().apply {
-                    textSize = 28f
+                    textSize = sideTextPx
                     color = textColor
                     textAlign = Paint.Align.CENTER
+                    isAntiAlias = true
                 }
 
                 val p10Paint = Paint().apply {
-                    textSize = 28f
+                    textSize = sideTextPx
                     color = textColor
                     textAlign = Paint.Align.CENTER
+                    isAntiAlias = true
                 }
 
                 val datePaint = Paint().apply {
-                    textSize = 35f
+                    textSize = dateTextPx
                     color = textColor
                     textAlign = Paint.Align.CENTER
+                    isAntiAlias = true
                 }
 
                 steps.forEachIndexed { i, step ->
@@ -984,20 +1110,20 @@ fun MediumTermTripleLineGraph(
                     val y90 = getY(p90s[i])
 
                     if (isExpertMode) {
-                        drawCircle(p90Color, radius = 4f, center = Offset(x, y90))
+                        drawCircle(p90Color, radius = dotRadiusSide, center = Offset(x, y90))
                     }
-                    drawCircle(if (isDark) Color.White else p50Color, radius = 6f, center = Offset(x, y50))
+                    drawCircle(if (isDark) Color.White else p50Color, radius = dotRadiusP50, center = Offset(x, y50))
                     if (isExpertMode) {
-                        drawCircle(p10Color, radius = 4f, center = Offset(x, y10))
+                        drawCircle(p10Color, radius = dotRadiusSide, center = Offset(x, y10))
                     }
 
-                    val minYGap = 24f
-                    val y90Text = y90 - 10f
-                    var y50Text = y50 - 14f
+                    val y90Text = (y90 - y90Offset).coerceAtLeast(topFloor)
+                    var y50Text = y50 - y50Offset
                     if (y50Text > y90Text - minYGap) {
                         y50Text = y90Text - minYGap
                     }
-                    var y10Text = y10 + 26f
+                    y50Text = y50Text.coerceAtLeast(topFloor)
+                    var y10Text = y10 + y10Offset
                     if (y10Text < y50Text + minYGap) {
                         y10Text = y50Text + minYGap
                     }
@@ -1015,7 +1141,7 @@ fun MediumTermTripleLineGraph(
                     canvas.nativeCanvas.drawText(
                         timeLabel,
                         x,
-                        size.height - 20f,
+                        timeBaselineY,
                         datePaint
                     )
                 }
