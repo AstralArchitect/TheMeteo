@@ -72,6 +72,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.ScrollState
 import androidx.compose.ui.graphics.nativeCanvas
@@ -80,6 +81,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import fr.matthstudio.themeteo.AppStateManager
+import fr.matthstudio.themeteo.BuildConfig
 import fr.matthstudio.themeteo.LocationIdentifier
 import fr.matthstudio.themeteo.R
 import fr.matthstudio.themeteo.TheMeteo
@@ -1638,6 +1640,12 @@ fun AdditionalInfos(viewModel: WeatherViewModel, context: Context) {
                 style = MaterialTheme.typography.bodyMedium,
                 color = Color.White.copy(alpha = 0.7f)
             )
+
+            // Encart debug discret (build debug uniquement)
+            if (BuildConfig.DEBUG) {
+                Spacer(modifier = Modifier.height(6.dp))
+                DebugTechnicalInfoBox(info = info, locale = locale)
+            }
         } ?: run {
             val locationText = when (val loc = selectedLocation) {
                 is LocationIdentifier.CurrentUserLocation -> stringResource(
@@ -1657,6 +1665,113 @@ fun AdditionalInfos(viewModel: WeatherViewModel, context: Context) {
                 style = MaterialTheme.typography.bodyMedium,
                 color = Color.White.copy(alpha = 0.7f)
             )
+        }
+    }
+}
+
+@Composable
+private fun DebugTechnicalInfoBox(
+    info: fr.matthstudio.themeteo.data.ForecastTechnicalInfo,
+    locale: Locale
+) {
+    val runFmt = remember { DateTimeFormatter.ofPattern("dd/MM HH:mm") }
+    fun formatDist(km: Double): String = if (km < 10.0) {
+        String.format(locale, "%.2f km (%d m)", km, (km * 1000.0).toInt())
+    } else {
+        String.format(locale, "%.2f km", km)
+    }
+
+    val monoStyle = MaterialTheme.typography.labelSmall.copy(
+        fontFamily = FontFamily.Monospace,
+        fontSize = 10.5.sp,
+        lineHeight = 14.sp
+    )
+
+    val tiers = listOfNotNull(
+        info.shortTermTierDebug,
+        info.mediumTermTierDebug,
+        info.longTermTierDebug
+    )
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = Color.Black.copy(alpha = 0.25f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = "DEBUG (${BuildConfig.BUILD_TYPE})",
+                style = monoStyle.copy(fontWeight = FontWeight.Bold),
+                color = Color.White.copy(alpha = 0.85f)
+            )
+            Text(
+                text = String.format(
+                    locale,
+                    "Pos : %.5f, %.5f (req: %.3f, %.3f)",
+                    info.requestedLat, info.requestedLon,
+                    info.queryLat, info.queryLon
+                ),
+                style = monoStyle,
+                color = Color.White.copy(alpha = 0.72f)
+            )
+
+            tiers.forEach { tier ->
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 2.dp),
+                    color = Color.White.copy(alpha = 0.12f)
+                )
+                val meshTag = when {
+                    tier.isVariableMesh && tier.isHighRes == true -> " · HR"
+                    tier.isVariableMesh && tier.isHighRes == false -> " · LR"
+                    tier.isVariableMesh -> " · mesh"
+                    tier.resolutionDeg != null -> " · ${tier.resolutionDeg.toBigDecimal().stripTrailingZeros().toPlainString()}°"
+                    else -> ""
+                }
+                val runPart = tier.runHour?.let { " · ${it.format(runFmt)}" } ?: ""
+                Text(
+                    text = "${tier.label.padEnd(2)}  : ${tier.binFile} (${tier.model}$meshTag)$runPart",
+                    style = monoStyle,
+                    color = Color.White.copy(alpha = 0.84f)
+                )
+                Text(
+                    text = "      meta: ${tier.metaFile}",
+                    style = monoStyle,
+                    color = Color.White.copy(alpha = 0.60f)
+                )
+                val ptLine = if (tier.gridLat != null && tier.gridLon != null && tier.distanceKm != null) {
+                    String.format(
+                        locale,
+                        "      pt %.4f, %.4f · dist %s",
+                        tier.gridLat, tier.gridLon,
+                        formatDist(tier.distanceKm)
+                    )
+                } else {
+                    "      pt — (indisponible)"
+                }
+                Text(
+                    text = ptLine,
+                    style = monoStyle,
+                    color = Color.White.copy(alpha = 0.72f)
+                )
+                val coordPart = when {
+                    tier.isVariableMesh -> " (mesh)"
+                    tier.rowY != null && tier.colX != null -> " (${tier.rowY},${tier.colX})"
+                    else -> ""
+                }
+                val sizePart = tier.pointByteSize?.let { " (${it}B)" } ?: ""
+                val rangePart = tier.byteRange?.let { " · $it$sizePart" } ?: ""
+                Text(
+                    text = "      idx #${tier.pointIndex}$coordPart$rangePart",
+                    style = monoStyle,
+                    color = Color.White.copy(alpha = 0.65f)
+                )
+            }
         }
     }
 }

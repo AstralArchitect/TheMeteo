@@ -336,11 +336,20 @@ class WeatherViewModel(
         AppStateManager.currentGpsPosition,
         _refreshEvent
     ) { loc, gps, refresh ->
-        Triple(resolveCoords(loc, gps), refresh.counter, refresh.forceRefresh)
-    }.distinctUntilChanged().flatMapLatest { (coords, _, force) ->
+        val raw = when (loc) {
+            is LocationIdentifier.Saved -> GpsCoordinates(loc.location.latitude, loc.location.longitude)
+            is LocationIdentifier.CurrentUserLocation -> gps
+        }
+        Triple(resolveCoords(loc, gps), raw, refresh)
+    }.distinctUntilChanged { old, new ->
+        old.first == new.first &&
+            old.third.counter == new.third.counter &&
+            old.third.forceRefresh == new.third.forceRefresh
+    }.flatMapLatest { (rounded, raw, refresh) ->
         flow {
-            if (coords != null) {
-                emit(weatherParser.getTechnicalInfo(coords.latitude, coords.longitude, forceRefresh = force))
+            val target = raw ?: rounded
+            if (target != null) {
+                emit(weatherParser.getTechnicalInfo(target.latitude, target.longitude, forceRefresh = refresh.forceRefresh))
             } else {
                 emit(null)
             }

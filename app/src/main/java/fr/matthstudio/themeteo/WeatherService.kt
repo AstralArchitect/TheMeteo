@@ -460,6 +460,15 @@ class WeatherService(
 
     companion object {
         const val CDN_BASE_URL = "https://weatherdata.19374629.xyz"
+        const val AROME_BIN_FILE = "arome_short_term.bin"
+        const val AROME_META_FILE = "arome_short_term_metadata.json"
+        const val IFS_SHORT_BIN_FILE = "ifs_short_term_0p1.bin"
+        const val IFS_SHORT_META_FILE = "ifs_short_term_0p1_metadata.json"
+        const val IFS_MEDIUM_BIN_FILE = "ifs_medium_term_0p1.bin"
+        const val IFS_MEDIUM_META_FILE = "ifs_medium_term_0p1_metadata.json"
+        const val AIFS_LONG_BIN_FILE = "aifs_long_term.bin"
+        const val AIFS_LONG_META_FILE = "aifs_long_term_metadata.json"
+
         private const val VIGILANCE_TTL_MS = 15 * 60 * 1000L
         private const val AIR_QUALITY_TTL_MS = 30 * 60 * 1000L
         private const val ENV_FORECAST_TTL_MS = 60 * 60 * 1000L
@@ -540,6 +549,19 @@ class WeatherService(
             return Pair(byteStart, byteEnd)
         }
     }
+
+    data class GridPointLookup(
+        val rowY: Int?,
+        val colX: Int?,
+        val pointIndex: Long,
+        val binFileName: String,
+        val metaFileName: String,
+        val isVariableMesh: Boolean = false,
+        val isHighRes: Boolean? = null,
+        val resolutionDeg: Double? = null,
+        val pointByteSize: Int? = null,
+        val byteRange: String? = null
+    )
 
     private val vigilanceDomainProvider by lazy {
         externalVigilanceDomainProvider ?: VigilanceDomainProvider(appContext)
@@ -1228,18 +1250,131 @@ class WeatherService(
         }
     }
 
-    fun getPointIndex(lon: Double, lat: Double, forceGlobal: Boolean = false): Long {
-        val AROME = !forceGlobal && shouldUseAROME(lon, lat)
-        return if (AROME) {
-            // Grille France 0.025° (717 x 1121)
-            computeAromeIndex(lon, lat)
-        } else if (!forceGlobal) {
-            getKnownIfsShortMetadata()?.let { computePointIndex(lon, lat, it) }
-                ?: computeGlobal0p25Index(lon, lat)
+    private fun buildTierLookup(
+        lon: Double,
+        lat: Double,
+        meta: CDNMeteoMetadata?,
+        binFileName: String,
+        metaFileName: String,
+        isArome: Boolean
+    ): GridPointLookup {
+        val vm = meta?.variableMesh
+        val index: Long
+        val rowY: Int?
+        val colX: Int?
+        val isVariableMesh: Boolean
+        val isHighRes: Boolean?
+        val resolutionDeg: Double?
+
+        if (vm != null) {
+            val res = MeshFormulaEvaluator.lookup(lat, lon, vm)
+            index = res.pointIndex
+            rowY = null
+            colX = null
+            isVariableMesh = true
+            isHighRes = res.isHighRes
+            resolutionDeg = if (res.isHighRes) vm.hrStepDeg else vm.lrStepDeg
+        } else if (isArome) {
+            rowY = ((55.4 - lat) / 0.025).roundToInt().coerceIn(0, 716)
+            colX = ((lon + 12.0) / 0.025).roundToInt().coerceIn(0, 1120)
+            index = meta?.let { computePointIndex(lon, lat, it) } ?: computeAromeIndex(lon, lat)
+            isVariableMesh = false
+            isHighRes = null
+            resolutionDeg = meta?.bounds?.resolution ?: 0.025
         } else {
-            // Grille Mondiale 0.25° (721 x 1440)
-            computeGlobal0p25Index(lon, lat)
+            val shape = meta?.spatialShape
+            val bounds = meta?.bounds
+            val resDeg = bounds?.resolution ?: 0.25
+            if (bounds != null && shape != null && shape.size >= 2) {
+                val nLat = shape[0].coerceAtLeast(1)
+                val nLon = shape[1].coerceAtLeast(1)
+                rowY = ((bounds.latMax - lat) / resDeg).roundToInt().coerceIn(0, nLat - 1)
+                val rawCol = ((lon - bounds.lonMin) / resDeg).roundToInt()
+                val wrapsGlobe = (nLon * resDeg) >= 359.5
+                colX = if (wrapsGlobe) ((rawCol % nLon) + nLon) % nLon else rawCol.coerceIn(0, nLon - 1)
+                index = computePointIndex(lon, lat, meta)
+            } else {
+                rowY = ((90.0 - lat) / 0.25).roundToInt().coerceIn(0, 720)
+                colX = (((lon + 180.0) / 0.25).roundToInt() % 1440 + 1440) % 1440
+                index = meta?.let { computePointIndex(lon, lat, it) } ?: computeGlobal0p25Index(lon, lat)
+            }
+            isVariableMesh = false
+            isHighRes = null
+            resolutionDeg = resDeg
         }
+
+        val pointByteSize = meta?.pointByteSize?.takeIf { it > 0 }
+        val byteRange = pointByteSize?.let { size ->
+            val start = index * size.toLong()
+            val end = start + size.toLong() - 1L
+            "bytes=$start-$end"
+        }
+
+        return GridPointLookup(
+            rowY = rowY,
+            colX = colX,
+            pointIndex = index,
+            binFileName = binFileName,
+            metaFileName = metaFileName,
+            isVariableMesh = isVariableMesh,
+            isHighRes = isHighRes,
+            resolutionDeg = resolutionDeg,
+            pointByteSize = pointByteSize,
+            byteRange = byteRange
+        )
+    }
+
+    fun resolveShortTermLookup(lon: Double, lat: Double): GridPointLookup {
+        val useArome = shouldUseAROME(lon, lat)
+        return if (useArome) {
+            buildTierLookup(
+                lon = lon,
+                lat = lat,
+                meta = getKnownAromeMetadata(),
+                binFileName = AROME_BIN_FILE,
+                metaFileName = AROME_META_FILE,
+                isArome = true
+            )
+        } else {
+            buildTierLookup(
+                lon = lon,
+                lat = lat,
+                meta = getKnownIfsShortMetadata(),
+                binFileName = IFS_SHORT_BIN_FILE,
+                metaFileName = IFS_SHORT_META_FILE,
+                isArome = false
+            )
+        }
+    }
+
+    fun resolveMediumTermLookup(lon: Double, lat: Double): GridPointLookup {
+        return buildTierLookup(
+            lon = lon,
+            lat = lat,
+            meta = getKnownMediumMetadata(),
+            binFileName = IFS_MEDIUM_BIN_FILE,
+            metaFileName = IFS_MEDIUM_META_FILE,
+            isArome = false
+        )
+    }
+
+    fun resolveLongTermLookup(lon: Double, lat: Double): GridPointLookup {
+        return buildTierLookup(
+            lon = lon,
+            lat = lat,
+            meta = getKnownLongMetadata(),
+            binFileName = AIFS_LONG_BIN_FILE,
+            metaFileName = AIFS_LONG_META_FILE,
+            isArome = false
+        )
+    }
+
+    fun resolveGridPoint(lon: Double, lat: Double, forceGlobal: Boolean = false): GridPointLookup {
+        return if (!forceGlobal) resolveShortTermLookup(lon, lat) else resolveMediumTermLookup(lon, lat)
+    }
+
+    fun getPointIndex(lon: Double, lat: Double, forceGlobal: Boolean = false): Long {
+        return resolveGridPoint(lon, lat, forceGlobal).pointIndex
     }
 
     fun getRangeForLocation(lon: Double, lat: Double, pointByteSize: Int, forceGlobal: Boolean = false): Pair<Long, Long> {

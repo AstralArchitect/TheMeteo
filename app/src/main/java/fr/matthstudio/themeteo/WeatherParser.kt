@@ -9,6 +9,7 @@ import fr.matthstudio.themeteo.data.DailyScenario
 import fr.matthstudio.themeteo.data.DailySynopticForecastUI
 import fr.matthstudio.themeteo.data.ExtendedForecastUI
 import fr.matthstudio.themeteo.data.ForecastTechnicalInfo
+import fr.matthstudio.themeteo.data.R2TierDebugInfo
 import fr.matthstudio.themeteo.data.GpsCoordinates
 import fr.matthstudio.themeteo.data.MediumTermStepUI
 import fr.matthstudio.themeteo.telemetry.TelemetryManager
@@ -1210,8 +1211,8 @@ class WeatherParser(
         }
         if (shortTerm == null) return null
 
-        val requestedLat = lat
-        val requestedLon = lon
+        val requestedLat = if (BuildConfig.DEBUG) latitude else lat
+        val requestedLon = if (BuildConfig.DEBUG) longitude else lon
         val gridLat = shortTerm.latitude.toDouble()
         val gridLon = shortTerm.longitude.toDouble()
 
@@ -1219,20 +1220,106 @@ class WeatherParser(
         Location.distanceBetween(requestedLat, requestedLon, gridLat, gridLon, results)
         val distanceKm = results[0] / 1000.0
 
-        val useArome = weatherService.shouldUseAROME(requestedLon, requestedLat)
+        val useArome = weatherService.shouldUseAROME(lon, lat)
         val shortTermModel = if (useArome) {
             "AROME"
-        } else if (weatherService.isHighResShortPointSync(requestedLon, requestedLat) == false) {
+        } else if (weatherService.isHighResShortPointSync(lon, lat) == false) {
             "IFS 0.5°"
         } else {
             "IFS 0.1°"
         }
-        val medIfsLabel = if (weatherService.isHighResMediumPointSync(requestedLon, requestedLat) == false) {
+        val medIfsLabel = if (weatherService.isHighResMediumPointSync(lon, lat) == false) {
             "IFS 0.5°"
         } else {
             "IFS 0.1°"
         }
         val extendedModel = if (useArome) "$medIfsLabel + AIFS" else "AIFS"
+        val extendedRunHour = mediumTerm?.runHour ?: longTerm?.runHour
+
+        if (!BuildConfig.DEBUG) {
+            return ForecastTechnicalInfo(
+                requestedLat = requestedLat,
+                requestedLon = requestedLon,
+                gridLat = gridLat,
+                gridLon = gridLon,
+                distanceKm = distanceKm,
+                shortTermModel = shortTermModel,
+                extendedModel = extendedModel,
+                shortTermRunHour = shortTerm.runHour,
+                extendedRunHour = extendedRunHour
+            )
+        }
+
+        fun distanceBetweenKm(fromLat: Double, fromLon: Double, toLat: Double?, toLon: Double?): Double? {
+            if (toLat == null || toLon == null) return null
+            val out = FloatArray(1)
+            Location.distanceBetween(fromLat, fromLon, toLat, toLon, out)
+            return out[0] / 1000.0
+        }
+
+        val shortLookup = weatherService.resolveShortTermLookup(lon, lat)
+        val mediumLookup = weatherService.resolveMediumTermLookup(lon, lat)
+        val longLookup = weatherService.resolveLongTermLookup(lon, lat)
+
+        val medGridLat = mediumTerm?.latitude?.toDouble()
+        val medGridLon = mediumTerm?.longitude?.toDouble()
+        val longGridLat = longTerm?.latitude?.toDouble()
+        val longGridLon = longTerm?.longitude?.toDouble()
+
+        val shortTierDebug = R2TierDebugInfo(
+            label = "CT",
+            binFile = shortLookup.binFileName,
+            metaFile = shortLookup.metaFileName,
+            model = shortTermModel,
+            gridLat = gridLat,
+            gridLon = gridLon,
+            distanceKm = distanceKm,
+            pointIndex = shortLookup.pointIndex,
+            rowY = shortLookup.rowY,
+            colX = shortLookup.colX,
+            isVariableMesh = shortLookup.isVariableMesh,
+            isHighRes = shortLookup.isHighRes,
+            resolutionDeg = shortLookup.resolutionDeg,
+            byteRange = shortLookup.byteRange,
+            pointByteSize = shortLookup.pointByteSize,
+            runHour = shortTerm.runHour
+        )
+        val mediumTierDebug = R2TierDebugInfo(
+            label = "MT",
+            binFile = mediumLookup.binFileName,
+            metaFile = mediumLookup.metaFileName,
+            model = medIfsLabel,
+            gridLat = medGridLat,
+            gridLon = medGridLon,
+            distanceKm = distanceBetweenKm(requestedLat, requestedLon, medGridLat, medGridLon),
+            pointIndex = mediumLookup.pointIndex,
+            rowY = mediumLookup.rowY,
+            colX = mediumLookup.colX,
+            isVariableMesh = mediumLookup.isVariableMesh,
+            isHighRes = mediumLookup.isHighRes,
+            resolutionDeg = mediumLookup.resolutionDeg,
+            byteRange = mediumLookup.byteRange,
+            pointByteSize = mediumLookup.pointByteSize,
+            runHour = mediumTerm?.runHour
+        )
+        val longTierDebug = R2TierDebugInfo(
+            label = "LT",
+            binFile = longLookup.binFileName,
+            metaFile = longLookup.metaFileName,
+            model = "AIFS",
+            gridLat = longGridLat,
+            gridLon = longGridLon,
+            distanceKm = distanceBetweenKm(requestedLat, requestedLon, longGridLat, longGridLon),
+            pointIndex = longLookup.pointIndex,
+            rowY = longLookup.rowY,
+            colX = longLookup.colX,
+            isVariableMesh = longLookup.isVariableMesh,
+            isHighRes = longLookup.isHighRes,
+            resolutionDeg = longLookup.resolutionDeg,
+            byteRange = longLookup.byteRange,
+            pointByteSize = longLookup.pointByteSize,
+            runHour = longTerm?.runHour
+        )
 
         return ForecastTechnicalInfo(
             requestedLat = requestedLat,
@@ -1243,7 +1330,12 @@ class WeatherParser(
             shortTermModel = shortTermModel,
             extendedModel = extendedModel,
             shortTermRunHour = shortTerm.runHour,
-            extendedRunHour = mediumTerm?.runHour ?: longTerm?.runHour
+            extendedRunHour = extendedRunHour,
+            queryLat = lat,
+            queryLon = lon,
+            shortTermTierDebug = shortTierDebug,
+            mediumTermTierDebug = mediumTierDebug,
+            longTermTierDebug = longTierDebug
         )
     }
 }
