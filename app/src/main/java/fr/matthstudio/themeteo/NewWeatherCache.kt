@@ -11,6 +11,9 @@ import fr.matthstudio.themeteo.data.TemperatureUnit
 import fr.matthstudio.themeteo.data.ThemeMode
 import fr.matthstudio.themeteo.data.WindUnit
 import fr.matthstudio.themeteo.forecastMainActivity.toEventLocalDateTime
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.parcelize.Parcelize
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -82,6 +85,12 @@ data class CacheDiskState(
     val extended: Map<Long, CachedExtendedTermForecast> = emptyMap()
 )
 
+data class CacheLookupResult<T>(
+    val data: T?,
+    val metadata: CDNMeteoMetadata?,
+    val resolvedKey: String?
+)
+
 class NewWeatherCache(
     private val applicationContext: Application
 ) {
@@ -97,92 +106,154 @@ class NewWeatherCache(
     companion object {
         private const val MAX_RAM_ENTRIES = 6
         private const val METADATA_RECHECK_INTERVAL_MS = 30 * 60 * 1000L
+        private val LEGACY_FILE_REGEX = Regex("^(short|extended)_-?\\d+\\.json$")
+        private val UNSAFE_KEY_CHARS = Regex("[^a-zA-Z0-9._-]")
+
+        private fun legacyKey(index: Long): String = "legacy_idx_$index"
+        private fun sanitizeKey(key: String): String = key.replace(UNSAFE_KEY_CHARS, "_")
     }
 
-    // En mémoire vive (RAM) : petit cache LRU borné pour éviter de relire le disque lors d'alternance multi-villes / widgets
-    private val shortTermCache = object : LinkedHashMap<Long, CachedShortTermForecast>(MAX_RAM_ENTRIES, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, CachedShortTermForecast>?): Boolean {
+    // En mémoire vive (RAM) : 3 caches LRU bornés indépendants (court terme, moyen terme IFS 0.1°, long terme AIFS)
+    private val shortKeyCache = object : LinkedHashMap<String, CachedShortTermForecast>(MAX_RAM_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedShortTermForecast>?): Boolean {
             return size > MAX_RAM_ENTRIES
         }
     }
-    private val extendedForecastCache = object : LinkedHashMap<Long, CachedExtendedTermForecast>(MAX_RAM_ENTRIES, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, CachedExtendedTermForecast>?): Boolean {
+    private val mediumKeyCache = object : LinkedHashMap<String, CachedExtendedTermForecast>(MAX_RAM_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedExtendedTermForecast>?): Boolean {
+            return size > MAX_RAM_ENTRIES
+        }
+    }
+    private val longKeyCache = object : LinkedHashMap<String, CachedExtendedTermForecast>(MAX_RAM_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedExtendedTermForecast>?): Boolean {
             return size > MAX_RAM_ENTRIES
         }
     }
 
-    private val lastShortFetchTimes = java.util.concurrent.ConcurrentHashMap<Long, Long>()
-    private val lastExtendedFetchTimes = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+    private val lastShortKeyFetchTimes = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val lastMediumKeyFetchTimes = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val lastLongKeyFetchTimes = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
     @Volatile
-    private var forceRecheckMetadata = false
+    private var forceRecheckShortMetadata = false
+    @Volatile
+    private var forceRecheckMediumMetadata = false
+    @Volatile
+    private var forceRecheckLongMetadata = false
+
+    private val _shortKeyUpdates = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val shortKeyUpdates: SharedFlow<String> = _shortKeyUpdates.asSharedFlow()
+
+    private val _mediumKeyUpdates = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val mediumKeyUpdates: SharedFlow<String> = _mediumKeyUpdates.asSharedFlow()
+
+    private val _longKeyUpdates = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val longKeyUpdates: SharedFlow<String> = _longKeyUpdates.asSharedFlow()
+
+    // Flux historiques conservés pour compatibilité ascendante
+    private val _shortCacheUpdates = MutableSharedFlow<Long>(extraBufferCapacity = 16)
+    val shortCacheUpdates: SharedFlow<Long> = _shortCacheUpdates.asSharedFlow()
+
+    private val _extendedCacheUpdates = MutableSharedFlow<Long>(extraBufferCapacity = 16)
+    val extendedCacheUpdates: SharedFlow<Long> = _extendedCacheUpdates.asSharedFlow()
 
     init {
         // Supprime l'ancien fichier de cache monolithique s'il existe
         if (oldCacheFile.exists()) {
             oldCacheFile.delete()
         }
+        // Purge les fichiers de cache v1 indexés par entier brut (incompatibles avec le maillage variable 0.1°)
+        try {
+            cacheDir.listFiles()?.forEach { file ->
+                if (file.isFile && LEGACY_FILE_REGEX.matches(file.name)) {
+                    file.delete()
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("NewWeatherCache", "Error cleaning legacy cache files", e)
+        }
     }
 
-    private fun loadShortFromDisk(index: Long): CachedShortTermForecast? {
-        val file = File(cacheDir, "short_$index.json")
+    private fun shortFile(key: String): File = File(cacheDir, "short_v2_${sanitizeKey(key)}.json")
+    private fun mediumFile(key: String): File = File(cacheDir, "medium_v2_${sanitizeKey(key)}.json")
+    private fun longFile(key: String): File = File(cacheDir, "long_v2_${sanitizeKey(key)}.json")
+
+    private fun loadShortFromDisk(key: String): CachedShortTermForecast? {
+        val file = shortFile(key)
         if (!file.exists()) return null
         return try {
             val text = file.readText()
             if (text.isNotBlank()) json.decodeFromString<CachedShortTermForecast>(text) else null
         } catch (e: Exception) {
-            Log.e("NewWeatherCache", "Error reading short term cache for $index", e)
+            Log.e("NewWeatherCache", "Error reading short term cache for $key", e)
             file.delete()
             null
         }
     }
 
-    private fun saveShortToDisk(index: Long, item: CachedShortTermForecast) {
-        val file = File(cacheDir, "short_$index.json")
+    private fun saveShortToDisk(key: String, item: CachedShortTermForecast) {
+        val file = shortFile(key)
         try {
-            val text = json.encodeToString(item)
-            file.writeText(text)
+            file.writeText(json.encodeToString(item))
         } catch (e: Exception) {
-            Log.e("NewWeatherCache", "Error saving short term cache for $index", e)
+            Log.e("NewWeatherCache", "Error saving short term cache for $key", e)
         }
     }
 
-    private fun loadExtendedFromDisk(index: Long): CachedExtendedTermForecast? {
-        val file = File(cacheDir, "extended_$index.json")
+    private fun loadExtendedFromDisk(file: File, label: String, key: String): CachedExtendedTermForecast? {
         if (!file.exists()) return null
         return try {
             val text = file.readText()
             if (text.isNotBlank()) json.decodeFromString<CachedExtendedTermForecast>(text) else null
         } catch (e: Exception) {
-            Log.e("NewWeatherCache", "Error reading extended cache for $index", e)
+            Log.e("NewWeatherCache", "Error reading $label cache for $key", e)
             file.delete()
             null
         }
     }
 
-    private fun saveExtendedToDisk(index: Long, item: CachedExtendedTermForecast) {
-        val file = File(cacheDir, "extended_$index.json")
+    private fun saveExtendedToDisk(file: File, label: String, key: String, item: CachedExtendedTermForecast) {
         try {
-            val text = json.encodeToString(item)
-            file.writeText(text)
+            file.writeText(json.encodeToString(item))
         } catch (e: Exception) {
-            Log.e("NewWeatherCache", "Error saving extended cache for $index", e)
+            Log.e("NewWeatherCache", "Error saving $label cache for $key", e)
         }
     }
 
     @Synchronized
-    private fun getShortInRam(index: Long): CachedShortTermForecast? = shortTermCache[index]
+    private fun getShortInRam(key: String): CachedShortTermForecast? = shortKeyCache[key]
 
     @Synchronized
-    private fun keepShortInRam(index: Long, item: CachedShortTermForecast) {
-        shortTermCache[index] = item
+    private fun keepShortInRam(key: String, item: CachedShortTermForecast) {
+        shortKeyCache[key] = item
     }
 
     @Synchronized
-    private fun getExtendedInRam(index: Long): CachedExtendedTermForecast? = extendedForecastCache[index]
+    private fun getMediumInRam(key: String): CachedExtendedTermForecast? = mediumKeyCache[key]
 
     @Synchronized
-    private fun keepExtendedInRam(index: Long, item: CachedExtendedTermForecast) {
-        extendedForecastCache[index] = item
+    private fun keepMediumInRam(key: String, item: CachedExtendedTermForecast) {
+        mediumKeyCache[key] = item
+    }
+
+    @Synchronized
+    private fun getLongInRam(key: String): CachedExtendedTermForecast? = longKeyCache[key]
+
+    @Synchronized
+    private fun keepLongInRam(key: String, item: CachedExtendedTermForecast) {
+        longKeyCache[key] = item
+    }
+
+    private fun loadOrCacheShort(key: String): CachedShortTermForecast? {
+        return getShortInRam(key) ?: loadShortFromDisk(key)?.also { keepShortInRam(key, it) }
+    }
+
+    private fun loadOrCacheMedium(key: String): CachedExtendedTermForecast? {
+        return getMediumInRam(key) ?: loadExtendedFromDisk(mediumFile(key), "medium term", key)?.also { keepMediumInRam(key, it) }
+    }
+
+    private fun loadOrCacheLong(key: String): CachedExtendedTermForecast? {
+        return getLongInRam(key) ?: loadExtendedFromDisk(longFile(key), "long term", key)?.also { keepLongInRam(key, it) }
     }
 
     fun saveToDisk() {
@@ -191,10 +262,15 @@ class NewWeatherCache(
 
     @Synchronized
     fun clearCache() {
-        shortTermCache.clear()
-        extendedForecastCache.clear()
-        lastShortFetchTimes.clear()
-        lastExtendedFetchTimes.clear()
+        shortKeyCache.clear()
+        mediumKeyCache.clear()
+        longKeyCache.clear()
+        lastShortKeyFetchTimes.clear()
+        lastMediumKeyFetchTimes.clear()
+        lastLongKeyFetchTimes.clear()
+        forceRecheckShortMetadata = false
+        forceRecheckMediumMetadata = false
+        forceRecheckLongMetadata = false
         try {
             cacheDir.listFiles()?.forEach { it.delete() }
             if (oldCacheFile.exists()) oldCacheFile.delete()
@@ -204,9 +280,12 @@ class NewWeatherCache(
     }
 
     fun clearFetchTimes() {
-        lastShortFetchTimes.clear()
-        lastExtendedFetchTimes.clear()
-        forceRecheckMetadata = true
+        lastShortKeyFetchTimes.clear()
+        lastMediumKeyFetchTimes.clear()
+        lastLongKeyFetchTimes.clear()
+        forceRecheckShortMetadata = true
+        forceRecheckMediumMetadata = true
+        forceRecheckLongMetadata = true
     }
 
     private fun isShortTermUsable(cached: CachedShortTermForecast): Boolean {
@@ -215,41 +294,247 @@ class NewWeatherCache(
         return futureSteps >= 6
     }
 
-    private fun isExtendedUsable(cached: CachedExtendedTermForecast): Boolean {
+    private fun isMediumTermUsable(cached: CachedExtendedTermForecast): Boolean {
+        val todayUTC = LocalDate.now(ZoneOffset.UTC)
+        val futureMedSteps = cached.data.mediumTermSteps.count { !it.time.toLocalDate().isBefore(todayUTC) }
+        return futureMedSteps >= 4
+    }
+
+    private fun isLongTermUsable(cached: CachedExtendedTermForecast): Boolean {
         val todayUTC = LocalDate.now(ZoneOffset.UTC)
         val futureDays = cached.data.longTermDays.count { !it.date.isBefore(todayUTC) }
-        val futureMedSteps = cached.data.mediumTermSteps.count { !it.time.toLocalDate().isBefore(todayUTC) }
-        return futureDays >= 2 || futureMedSteps >= 4
+        return futureDays >= 2
+    }
+
+    private fun isExtendedUsable(cached: CachedExtendedTermForecast): Boolean {
+        return isMediumTermUsable(cached) || isLongTermUsable(cached)
+    }
+
+    private suspend fun <E, T> lookupTierByKey(
+        hintKey: String?,
+        forceRefresh: Boolean,
+        fetchMetadata: suspend () -> CDNMeteoMetadata?,
+        keyFromMetadata: (CDNMeteoMetadata) -> String,
+        loadEntry: (String) -> E?,
+        saveEntry: (String, E) -> Unit,
+        extractData: (E) -> T,
+        extractRunHour: (E) -> LocalDateTime,
+        extractFetchTimestamp: (E) -> Long,
+        copyWithTimestamp: (E, Long) -> E,
+        isUsable: (E) -> Boolean,
+        fetchTimes: java.util.concurrent.ConcurrentHashMap<String, Long>,
+        getForceRecheck: () -> Boolean,
+        setForceRecheck: (Boolean) -> Unit
+    ): CacheLookupResult<T> {
+        var currentKey = hintKey
+        var cachedPoint = currentKey?.let { loadEntry(it) }
+        var usable = cachedPoint != null && isUsable(cachedPoint)
+
+        val now = System.currentTimeMillis()
+        val lastFetchTime = currentKey?.let { fetchTimes[it] } ?: cachedPoint?.let { extractFetchTimestamp(it) } ?: 0L
+
+        if (currentKey != null && cachedPoint != null && usable && !forceRefresh && !getForceRecheck() && (now - lastFetchTime < METADATA_RECHECK_INTERVAL_MS)) {
+            return CacheLookupResult(extractData(cachedPoint), null, currentKey)
+        }
+
+        val meta = fetchMetadata()
+        if (meta == null) {
+            return CacheLookupResult(if (usable && cachedPoint != null) extractData(cachedPoint) else null, null, currentKey)
+        }
+
+        val actualKey = keyFromMetadata(meta)
+        if (actualKey != currentKey) {
+            currentKey = actualKey
+            cachedPoint = loadEntry(actualKey)
+            usable = cachedPoint != null && isUsable(cachedPoint)
+        }
+
+        val serverRunUTC = meta.latestRunDatetimeUtc.toEventLocalDateTime(applicationContext)
+            ?: return CacheLookupResult(if (usable && cachedPoint != null) extractData(cachedPoint) else null, meta, actualKey)
+
+        val point = cachedPoint ?: return CacheLookupResult(null, meta, actualKey)
+
+        return if (!forceRefresh && usable && !extractRunHour(point).isBefore(serverRunUTC)) {
+            setForceRecheck(false)
+            fetchTimes[actualKey] = now
+            val refreshedPoint = copyWithTimestamp(point, now)
+            saveEntry(actualKey, refreshedPoint)
+            CacheLookupResult(extractData(refreshedPoint), meta, actualKey)
+        } else {
+            // Un run plus récent est disponible sur le serveur : on ne met PAS à jour lastFetchTime
+            // tant que le nouveau binaire n'a pas été téléchargé et stocké avec succès.
+            CacheLookupResult(null, meta, actualKey)
+        }
     }
 
     /**
-     * Retourne immédiatement les données court terme en cache si elles sont encore utilisables,
-     * sans appel réseau ni vérification de métadonnées.
+     * Retourne immédiatement les données court terme en cache si elles sont encore utilisables.
      */
+    fun getCachedShortByKeyIfUsable(key: String?): ShortTermForecastUI? {
+        if (key == null) return null
+        val cachedPoint = loadOrCacheShort(key) ?: return null
+        return if (isShortTermUsable(cachedPoint)) cachedPoint.data else null
+    }
+
+    /**
+     * Retourne immédiatement les données moyen terme (IFS 0.1°) en cache si elles sont encore utilisables.
+     */
+    fun getCachedMediumByKeyIfUsable(key: String?): ExtendedForecastUI? {
+        if (key == null) return null
+        val cachedPoint = loadOrCacheMedium(key) ?: return null
+        return if (isMediumTermUsable(cachedPoint)) cachedPoint.data else null
+    }
+
+    /**
+     * Retourne immédiatement les données long terme (AIFS) en cache si elles sont encore utilisables.
+     */
+    fun getCachedLongByKeyIfUsable(key: String?): ExtendedForecastUI? {
+        if (key == null) return null
+        val cachedPoint = loadOrCacheLong(key) ?: return null
+        return if (isLongTermUsable(cachedPoint)) cachedPoint.data else null
+    }
+
+    suspend fun getShortByKey(
+        hintKey: String?,
+        forceRefresh: Boolean = false,
+        fetchMetadata: suspend () -> CDNMeteoMetadata? = { null },
+        keyFromMetadata: (CDNMeteoMetadata) -> String = { hintKey ?: "short_unknown" }
+    ): CacheLookupResult<ShortTermForecastUI> = lookupTierByKey(
+        hintKey = hintKey,
+        forceRefresh = forceRefresh,
+        fetchMetadata = fetchMetadata,
+        keyFromMetadata = keyFromMetadata,
+        loadEntry = ::loadOrCacheShort,
+        saveEntry = { k, item ->
+            keepShortInRam(k, item)
+            saveShortToDisk(k, item)
+        },
+        extractData = { it.data },
+        extractRunHour = { it.runHourUTC },
+        extractFetchTimestamp = { it.fetchTimestamp },
+        copyWithTimestamp = { it, ts -> it.copy(fetchTimestamp = ts) },
+        isUsable = ::isShortTermUsable,
+        fetchTimes = lastShortKeyFetchTimes,
+        getForceRecheck = { forceRecheckShortMetadata },
+        setForceRecheck = { forceRecheckShortMetadata = it }
+    )
+
+    fun setShortByKey(
+        key: String,
+        runHourUTC: LocalDateTime,
+        data: ShortTermForecastUI
+    ) {
+        forceRecheckShortMetadata = false
+        val now = System.currentTimeMillis()
+        lastShortKeyFetchTimes[key] = now
+        val item = CachedShortTermForecast(
+            data = data,
+            pointIdx = key.hashCode().toLong(),
+            runHourUTC = runHourUTC,
+            fetchTimestamp = now
+        )
+        keepShortInRam(key, item)
+        saveShortToDisk(key, item)
+        _shortKeyUpdates.tryEmit(key)
+    }
+
+    suspend fun getMediumByKey(
+        hintKey: String?,
+        forceRefresh: Boolean = false,
+        fetchMetadata: suspend () -> CDNMeteoMetadata? = { null },
+        keyFromMetadata: (CDNMeteoMetadata) -> String = { hintKey ?: "medium_unknown" }
+    ): CacheLookupResult<ExtendedForecastUI> = lookupTierByKey(
+        hintKey = hintKey,
+        forceRefresh = forceRefresh,
+        fetchMetadata = fetchMetadata,
+        keyFromMetadata = keyFromMetadata,
+        loadEntry = ::loadOrCacheMedium,
+        saveEntry = { k, item ->
+            keepMediumInRam(k, item)
+            saveExtendedToDisk(mediumFile(k), "medium term", k, item)
+        },
+        extractData = { it.data },
+        extractRunHour = { it.runHourUTC },
+        extractFetchTimestamp = { it.fetchTimestamp },
+        copyWithTimestamp = { it, ts -> it.copy(fetchTimestamp = ts) },
+        isUsable = ::isMediumTermUsable,
+        fetchTimes = lastMediumKeyFetchTimes,
+        getForceRecheck = { forceRecheckMediumMetadata },
+        setForceRecheck = { forceRecheckMediumMetadata = it }
+    )
+
+    fun setMediumByKey(
+        key: String,
+        runHourUTC: LocalDateTime,
+        data: ExtendedForecastUI
+    ) {
+        forceRecheckMediumMetadata = false
+        val now = System.currentTimeMillis()
+        lastMediumKeyFetchTimes[key] = now
+        val item = CachedExtendedTermForecast(
+            data = data,
+            pointIdx = key.hashCode().toLong(),
+            runHourUTC = runHourUTC,
+            fetchTimestamp = now
+        )
+        keepMediumInRam(key, item)
+        saveExtendedToDisk(mediumFile(key), "medium term", key, item)
+        _mediumKeyUpdates.tryEmit(key)
+    }
+
+    suspend fun getLongByKey(
+        hintKey: String?,
+        forceRefresh: Boolean = false,
+        fetchMetadata: suspend () -> CDNMeteoMetadata? = { null },
+        keyFromMetadata: (CDNMeteoMetadata) -> String = { hintKey ?: "long_unknown" }
+    ): CacheLookupResult<ExtendedForecastUI> = lookupTierByKey(
+        hintKey = hintKey,
+        forceRefresh = forceRefresh,
+        fetchMetadata = fetchMetadata,
+        keyFromMetadata = keyFromMetadata,
+        loadEntry = ::loadOrCacheLong,
+        saveEntry = { k, item ->
+            keepLongInRam(k, item)
+            saveExtendedToDisk(longFile(k), "long term", k, item)
+        },
+        extractData = { it.data },
+        extractRunHour = { it.runHourUTC },
+        extractFetchTimestamp = { it.fetchTimestamp },
+        copyWithTimestamp = { it, ts -> it.copy(fetchTimestamp = ts) },
+        isUsable = ::isLongTermUsable,
+        fetchTimes = lastLongKeyFetchTimes,
+        getForceRecheck = { forceRecheckLongMetadata },
+        setForceRecheck = { forceRecheckLongMetadata = it }
+    )
+
+    fun setLongByKey(
+        key: String,
+        runHourUTC: LocalDateTime,
+        data: ExtendedForecastUI
+    ) {
+        forceRecheckLongMetadata = false
+        val now = System.currentTimeMillis()
+        lastLongKeyFetchTimes[key] = now
+        val item = CachedExtendedTermForecast(
+            data = data,
+            pointIdx = key.hashCode().toLong(),
+            runHourUTC = runHourUTC,
+            fetchTimestamp = now
+        )
+        keepLongInRam(key, item)
+        saveExtendedToDisk(longFile(key), "long term", key, item)
+        _longKeyUpdates.tryEmit(key)
+    }
+
+    // --- Méthodes historiques indexées par Long (conservées pour compatibilité tests/appelants existants) ---
+
     fun getCachedShortIfUsable(index: Long): ShortTermForecastUI? {
-        var cachedPoint = getShortInRam(index)
-        if (cachedPoint == null) {
-            cachedPoint = loadShortFromDisk(index)
-            if (cachedPoint != null) {
-                keepShortInRam(index, cachedPoint)
-            }
-        }
-        return if (cachedPoint != null && isShortTermUsable(cachedPoint)) cachedPoint.data else null
+        return getCachedShortByKeyIfUsable(legacyKey(index))
     }
 
-    /**
-     * Retourne immédiatement les données long terme en cache si elles sont encore utilisables,
-     * sans appel réseau ni vérification de métadonnées.
-     */
     fun getCachedExtendedIfUsable(index: Long): ExtendedForecastUI? {
-        var cachedPoint = getExtendedInRam(index)
-        if (cachedPoint == null) {
-            cachedPoint = loadExtendedFromDisk(index)
-            if (cachedPoint != null) {
-                keepExtendedInRam(index, cachedPoint)
-            }
-        }
-        return if (cachedPoint != null && isExtendedUsable(cachedPoint)) cachedPoint.data else null
+        val cachedPoint = loadOrCacheMedium(legacyKey(index)) ?: return null
+        return if (isExtendedUsable(cachedPoint)) cachedPoint.data else null
     }
 
     suspend fun getShortFromIndex(
@@ -257,44 +542,14 @@ class NewWeatherCache(
         forceRefresh: Boolean = false,
         fetchMetadata: suspend () -> CDNMeteoMetadata? = { null }
     ): Pair<ShortTermForecastUI?, CDNMeteoMetadata?> {
-        var cachedPoint = getShortInRam(index)
-        if (cachedPoint == null) {
-            cachedPoint = loadShortFromDisk(index)
-            if (cachedPoint != null) {
-                keepShortInRam(index, cachedPoint)
-            }
-        }
-
-        val now = System.currentTimeMillis()
-        val lastFetchTime = lastShortFetchTimes[index] ?: cachedPoint?.fetchTimestamp ?: 0L
-
-        val isUsable = cachedPoint != null && isShortTermUsable(cachedPoint)
-
-        if (cachedPoint != null && isUsable && !forceRefresh && !forceRecheckMetadata && (now - lastFetchTime < METADATA_RECHECK_INTERVAL_MS)) {
-            return Pair(cachedPoint.data, null)
-        }
-
-        val meta = fetchMetadata()
-        if (meta == null) {
-            return Pair(if (isUsable) cachedPoint.data else null, null)
-        }
-
-        val serverRunUTC = meta.latestRunDatetimeUtc.toEventLocalDateTime(applicationContext)
-            ?: return Pair(if (isUsable) cachedPoint.data else null, meta)
-
-        val point = cachedPoint ?: return Pair(null, meta)
-
-        return if (!forceRefresh && isUsable && !point.runHourUTC.isBefore(serverRunUTC)) {
-            lastShortFetchTimes[index] = now
-            val refreshedPoint = point.copy(fetchTimestamp = now)
-            keepShortInRam(index, refreshedPoint)
-            saveShortToDisk(index, refreshedPoint)
-            Pair(refreshedPoint.data, meta)
-        } else {
-            // Un run plus récent est disponible sur le serveur.
-            // On ne met PAS à jour lastShortFetchTimes ici pour ne pas prétendre que la donnée a été revalidée si le téléchargement échoue.
-            Pair(null, meta)
-        }
+        val key = legacyKey(index)
+        val result = getShortByKey(
+            hintKey = key,
+            forceRefresh = forceRefresh,
+            fetchMetadata = fetchMetadata,
+            keyFromMetadata = { key }
+        )
+        return Pair(result.data, result.metadata)
     }
 
     fun setShortFromIndex(
@@ -302,17 +557,20 @@ class NewWeatherCache(
         runHourUTC: LocalDateTime,
         data: ShortTermForecastUI
     ) {
-        forceRecheckMetadata = false
+        val key = legacyKey(index)
+        forceRecheckShortMetadata = false
         val now = System.currentTimeMillis()
-        lastShortFetchTimes[index] = now
+        lastShortKeyFetchTimes[key] = now
         val item = CachedShortTermForecast(
             data = data,
             pointIdx = index,
             runHourUTC = runHourUTC,
             fetchTimestamp = now
         )
-        keepShortInRam(index, item)
-        saveShortToDisk(index, item)
+        keepShortInRam(key, item)
+        saveShortToDisk(key, item)
+        _shortKeyUpdates.tryEmit(key)
+        _shortCacheUpdates.tryEmit(index)
     }
 
     suspend fun getExtendedFromIndex(
@@ -320,44 +578,27 @@ class NewWeatherCache(
         forceRefresh: Boolean = false,
         fetchMetadata: suspend () -> CDNMeteoMetadata? = { null }
     ): Pair<ExtendedForecastUI?, CDNMeteoMetadata?> {
-        var cachedPoint = getExtendedInRam(index)
-        if (cachedPoint == null) {
-            cachedPoint = loadExtendedFromDisk(index)
-            if (cachedPoint != null) {
-                keepExtendedInRam(index, cachedPoint)
-            }
-        }
-
-        val now = System.currentTimeMillis()
-        val lastFetchTime = lastExtendedFetchTimes[index] ?: cachedPoint?.fetchTimestamp ?: 0L
-
-        val isUsable = cachedPoint != null && isExtendedUsable(cachedPoint)
-
-        if (cachedPoint != null && isUsable && !forceRefresh && !forceRecheckMetadata && (now - lastFetchTime < METADATA_RECHECK_INTERVAL_MS)) {
-            return Pair(cachedPoint.data, null)
-        }
-
-        val meta = fetchMetadata()
-        if (meta == null) {
-            return Pair(if (isUsable && cachedPoint != null) cachedPoint.data else null, null)
-        }
-
-        val serverRunUTC = meta.latestRunDatetimeUtc.toEventLocalDateTime(applicationContext)
-            ?: return Pair(if (isUsable && cachedPoint != null) cachedPoint.data else null, meta)
-
-        val point = cachedPoint ?: return Pair(null, meta)
-
-        return if (!forceRefresh && isUsable && !point.runHourUTC.isBefore(serverRunUTC)) {
-            lastExtendedFetchTimes[index] = now
-            val refreshedPoint = point.copy(fetchTimestamp = now)
-            keepExtendedInRam(index, refreshedPoint)
-            saveExtendedToDisk(index, refreshedPoint)
-            Pair(refreshedPoint.data, meta)
-        } else {
-            // Un run plus récent est disponible sur le serveur.
-            // On ne met PAS à jour lastExtendedFetchTimes ici si le téléchargement échoue ultérieurement.
-            Pair(null, meta)
-        }
+        val key = legacyKey(index)
+        val result = lookupTierByKey(
+            hintKey = key,
+            forceRefresh = forceRefresh,
+            fetchMetadata = fetchMetadata,
+            keyFromMetadata = { key },
+            loadEntry = ::loadOrCacheMedium,
+            saveEntry = { k, item ->
+                keepMediumInRam(k, item)
+                saveExtendedToDisk(mediumFile(k), "medium term", k, item)
+            },
+            extractData = { it.data },
+            extractRunHour = { it.runHourUTC },
+            extractFetchTimestamp = { it.fetchTimestamp },
+            copyWithTimestamp = { it, ts -> it.copy(fetchTimestamp = ts) },
+            isUsable = ::isExtendedUsable,
+            fetchTimes = lastMediumKeyFetchTimes,
+            getForceRecheck = { forceRecheckMediumMetadata },
+            setForceRecheck = { forceRecheckMediumMetadata = it }
+        )
+        return Pair(result.data, result.metadata)
     }
 
     fun setExtendedFromIndex(
@@ -365,16 +606,19 @@ class NewWeatherCache(
         runHourUTC: LocalDateTime,
         data: ExtendedForecastUI
     ) {
-        forceRecheckMetadata = false
+        val key = legacyKey(index)
+        forceRecheckMediumMetadata = false
         val now = System.currentTimeMillis()
-        lastExtendedFetchTimes[index] = now
+        lastMediumKeyFetchTimes[key] = now
         val item = CachedExtendedTermForecast(
             data = data,
             pointIdx = index,
             runHourUTC = runHourUTC,
             fetchTimestamp = now
         )
-        keepExtendedInRam(index, item)
-        saveExtendedToDisk(index, item)
+        keepMediumInRam(key, item)
+        saveExtendedToDisk(mediumFile(key), "medium term", key, item)
+        _mediumKeyUpdates.tryEmit(key)
+        _extendedCacheUpdates.tryEmit(index)
     }
 }

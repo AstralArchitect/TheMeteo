@@ -6,10 +6,11 @@ package fr.matthstudio.themeteo.utilClasses
 
 import fr.matthstudio.themeteo.data.TemperatureUnit
 import fr.matthstudio.themeteo.data.WindUnit
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
 import java.util.Locale
-import kotlin.math.roundToInt
 
 /**
  * Utilitaire pour la conversion et le formatage des unités.
@@ -62,8 +63,17 @@ object UnitConverter {
      */
     fun formatValue(value: Number): String {
         return if (value is Double || value is Float) {
-            val df = DecimalFormat("0.#", DecimalFormatSymbols.getInstance(Locale.getDefault()))
-            df.format(value.toDouble())
+            val symbols = DecimalFormatSymbols.getInstance(Locale.getDefault())
+            val df = DecimalFormat("0.#", symbols).apply {
+                roundingMode = RoundingMode.HALF_UP
+            }
+            val raw = value.toDouble()
+            if (raw.isNaN() || raw.isInfinite()) {
+                return df.format(raw)
+            }
+            val formatted = df.format(BigDecimal(value.toString()))
+            val minusZero = "${symbols.minusSign}0"
+            if (formatted == minusZero) "0" else formatted
         } else {
             value.toString()
         }

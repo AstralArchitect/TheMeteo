@@ -40,7 +40,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
-import kotlin.math.roundToInt
+import fr.matthstudio.themeteo.utilClasses.roundToInt
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Umbrella

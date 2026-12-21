@@ -71,6 +71,7 @@ import fr.matthstudio.themeteo.forecastMainActivity.weatherCodeToSimpleWord
 import fr.matthstudio.themeteo.utilClasses.DailySunData
 import fr.matthstudio.themeteo.utilClasses.FullSunCalculator
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
+import fr.matthstudio.themeteo.utilClasses.roundToInt
 import fr.matthstudio.themeteo.utilClasses.toPrecipString
 import fr.matthstudio.themeteo.utilClasses.toSmartString
 import java.time.LocalDate

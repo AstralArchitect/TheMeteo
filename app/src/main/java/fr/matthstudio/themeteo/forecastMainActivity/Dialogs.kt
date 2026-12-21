@@ -117,7 +117,7 @@ import fr.matthstudio.themeteo.utilClasses.toSmartString
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
-import kotlin.math.roundToInt
+import fr.matthstudio.themeteo.utilClasses.roundToInt
 
 @Preview()
 @Composable

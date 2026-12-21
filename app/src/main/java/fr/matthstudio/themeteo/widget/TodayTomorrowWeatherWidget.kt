@@ -74,7 +74,7 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.roundToInt
+import fr.matthstudio.themeteo.utilClasses.roundToInt
 
 data class DayPeriodSummary(
     val labelResId: Int,

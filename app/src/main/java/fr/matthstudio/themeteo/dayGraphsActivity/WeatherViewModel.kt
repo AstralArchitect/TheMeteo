@@ -16,7 +16,7 @@ import fr.matthstudio.themeteo.telemetry.TelemetryManager
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.temporal.ChronoUnit
-import kotlin.math.roundToInt
+import fr.matthstudio.themeteo.utilClasses.roundToInt
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -92,7 +92,7 @@ class WeatherViewModel(
             val daysDiff = ChronoUnit.DAYS.between(today, reqDate)
 
             if (daysDiff < 2) {
-                weatherParser.getShortTerm(start, durationHours.toInt(), lat, lon).flatMapLatest { shortState ->
+                weatherParser.getShortTerm(start, durationHours.toInt(), lat, lon, keepObserving = true).flatMapLatest { shortState ->
                     val isFromYesterday = (shortState as? WeatherDataState.SuccessShortTermHourly)?.runHour?.toLocalDate()?.isBefore(today) ?: false
                     val canUseShort = if (daysDiff == 0L) {
                         shortState is WeatherDataState.SuccessShortTermHourly && shortState.data.size >= 12
@@ -146,7 +146,7 @@ class WeatherViewModel(
         resolveCoords(loc, gps)
     }.distinctUntilChanged().flatMapLatest { coords ->
         if (coords != null) {
-            weatherParser.getDaily(LocalDate.now(), 14, coords.latitude, coords.longitude)
+            weatherParser.getDaily(LocalDate.now(), 14, coords.latitude, coords.longitude, keepObserving = true)
         } else {
             flowOf(WeatherDataState.Loading)
         }

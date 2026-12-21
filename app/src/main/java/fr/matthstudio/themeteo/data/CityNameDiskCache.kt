@@ -14,7 +14,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.Locale
-import kotlin.math.round
+import fr.matthstudio.themeteo.utilClasses.round
 
 @Serializable
 data class CityDiskEntry(

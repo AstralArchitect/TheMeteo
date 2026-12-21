@@ -21,15 +21,22 @@ import fr.matthstudio.themeteo.utilClasses.MoonCalculator
 import fr.matthstudio.themeteo.utilClasses.MoonData
 import fr.matthstudio.themeteo.utilClasses.PollenResponse
 import fr.matthstudio.themeteo.utilClasses.VigilanceInfos
+import fr.matthstudio.themeteo.utilClasses.round
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -52,7 +59,7 @@ class WeatherParser(
     private val weatherCache = NewWeatherCache(appContext as TheMeteo)
 
     private fun roundTo3Decimals(value: Double): Double {
-        return kotlin.math.round(value * 1000.0) / 1000.0
+        return round(value * 1000.0) / 1000.0
     }
 
     private var lastResolvedCoords: Pair<Double, Double>? = null
@@ -71,9 +78,11 @@ class WeatherParser(
         val lon = roundTo3Decimals(longitude)
         coroutineScope {
             val shortDeferred = async { fetchShortTermForecast(lat, lon, forceRefresh = true) }
-            val extendedDeferred = async { fetchExtendedTermForecast(lat, lon, forceRefresh = true) }
+            val mediumDeferred = async { fetchMediumTermForecast(lat, lon, forceRefresh = true) }
+            val longDeferred = async { fetchLongTermForecast(lat, lon, forceRefresh = true) }
             shortDeferred.await()
-            extendedDeferred.await()
+            mediumDeferred.await()
+            longDeferred.await()
         }
     }
 
@@ -161,8 +170,8 @@ class WeatherParser(
         AppStateManager.updateIsNight(sunData.currentPosition.elevation <= 0.0)
         AppStateManager.updateMoonData(moonData)
 
-        val pointIndex = weatherService.getPointIndex(lon, lat)
-        val cachedPoint = weatherCache.getCachedShortIfUsable(pointIndex)
+        val shortKey = weatherService.resolveShortCacheKeySync(lon, lat)
+        val cachedPoint = weatherCache.getCachedShortByKeyIfUsable(shortKey)
         if (cachedPoint != null) {
             val zoneId = ZoneId.systemDefault()
             val now = LocalDateTime.now(zoneId).withMinute(0).withSecond(0).withNano(0)
@@ -229,7 +238,8 @@ class WeatherParser(
         numHours: Int,
         latitude: Double,
         longitude: Double,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        keepObserving: Boolean = false
     ): Flow<WeatherDataState> = flow {
         val lat = roundTo3Decimals(latitude)
         val lon = roundTo3Decimals(longitude)
@@ -244,25 +254,35 @@ class WeatherParser(
 
         val requestedEnd = startHour.plusHours(numHours.toLong())
         val endHour = if (requestedEnd.isAfter(cutoffLocal)) cutoffLocal else requestedEnd
-        val pointIndex = weatherService.getPointIndex(lon, lat)
+        var shortKey = weatherService.resolveShortCacheKeySync(lon, lat)
 
         val today = LocalDate.now(zoneId)
         val isDay2OrLater = startHour.toLocalDate().isAfter(today)
+        val minSteps = if (isDay2OrLater) 20 else 1
+
+        fun buildShortSuccess(forecast: ShortTermForecastUI): WeatherDataState.SuccessShortTermHourly? {
+            val isForecastFromYesterday = forecast.runHour.toLocalDate().isBefore(today)
+            if (isDay2OrLater && isForecastFromYesterday) return null
+            val filtered = filterShortTermSteps(forecast.steps, startHour, endHour, zoneId)
+            return if (filtered.size >= minSteps) {
+                WeatherDataState.SuccessShortTermHourly(filtered, forecast.runHour)
+            } else {
+                null
+            }
+        }
 
         // 1. Émission immédiate du cache utilisable si présent (Stale-While-Revalidate)
         var hasEmittedData = false
+        var lastEmittedSuccess: WeatherDataState.SuccessShortTermHourly? = null
         if (!forceRefresh) {
-            val initialCached = weatherCache.getCachedShortIfUsable(pointIndex)
+            val initialCached = weatherCache.getCachedShortByKeyIfUsable(shortKey)
             if (initialCached != null) {
-                val isCachedFromYesterday = initialCached.runHour.toLocalDate().isBefore(today)
-                if (!isDay2OrLater || !isCachedFromYesterday) {
-                    val cachedFiltered = filterShortTermSteps(initialCached.steps, startHour, endHour, zoneId)
-                    val minSteps = if (isDay2OrLater) 20 else 1
-                    if (cachedFiltered.size >= minSteps) {
-                        updateCurrentWmoFromSteps(initialCached.steps, zoneId)
-                        emit(WeatherDataState.SuccessShortTermHourly(cachedFiltered, initialCached.runHour))
-                        hasEmittedData = true
-                    }
+                val cachedSuccess = buildShortSuccess(initialCached)
+                if (cachedSuccess != null) {
+                    updateCurrentWmoFromSteps(initialCached.steps, zoneId)
+                    emit(cachedSuccess)
+                    lastEmittedSuccess = cachedSuccess
+                    hasEmittedData = true
                 }
             }
         }
@@ -273,29 +293,81 @@ class WeatherParser(
 
         // 2. Revalidation réseau
         val forecast = fetchShortTermForecast(lat, lon, forceRefresh)
+        shortKey = weatherService.resolveShortCacheKeySync(lon, lat) ?: shortKey
         if (forecast == null) {
             if (!hasEmittedData) {
                 emit(WeatherDataState.Error("Unable to get short term forecast"))
             }
-            return@flow
-        }
-
-        val isForecastFromYesterday = forecast.runHour.toLocalDate().isBefore(today)
-        if (isDay2OrLater && isForecastFromYesterday) {
-            if (!hasEmittedData) {
-                emit(WeatherDataState.Error("Short term forecast is from yesterday, not available for day 2+"))
+        } else {
+            val isForecastFromYesterday = forecast.runHour.toLocalDate().isBefore(today)
+            if (isDay2OrLater && isForecastFromYesterday) {
+                if (!hasEmittedData) {
+                    emit(WeatherDataState.Error("Short term forecast is from yesterday, not available for day 2+"))
+                }
+            } else {
+                val success = buildShortSuccess(forecast)
+                updateCurrentWmoFromSteps(forecast.steps, zoneId)
+                if (success != null) {
+                    if (success != lastEmittedSuccess) {
+                        emit(success)
+                        lastEmittedSuccess = success
+                    }
+                    hasEmittedData = true
+                } else if (!hasEmittedData) {
+                    emit(WeatherDataState.Error("Unable to get short term forecast"))
+                }
             }
-            return@flow
         }
 
-        val finalValue = filterShortTermSteps(forecast.steps, startHour, endHour, zoneId)
-        updateCurrentWmoFromSteps(forecast.steps, zoneId)
+        if (!keepObserving) return@flow
 
-        val minSteps = if (isDay2OrLater) 20 else 1
-        if (finalValue.size >= minSteps) {
-            emit(WeatherDataState.SuccessShortTermHourly(finalValue, forecast.runHour))
-        } else if (!hasEmittedData) {
-            emit(WeatherDataState.Error("Unable to get short term forecast"))
+        // 3. Reprise différée en cas d'échec initial et observation réactive du cache
+        val retryDelaysMs = longArrayOf(3_000L, 7_000L, 15_000L)
+        var retryIndex = 0
+        while (currentCoroutineContext().isActive && !hasEmittedData && retryIndex < retryDelaysMs.size) {
+            val notified = withTimeoutOrNull(retryDelaysMs[retryIndex]) {
+                weatherCache.shortKeyUpdates.first { shortKey == null || it == shortKey }
+            }
+            val candidate = if (notified != null) {
+                val resolvedKey = weatherService.resolveShortCacheKeySync(lon, lat) ?: notified
+                shortKey = resolvedKey
+                weatherCache.getCachedShortByKeyIfUsable(resolvedKey)
+            } else {
+                val fetched = fetchShortTermForecast(lat, lon, forceRefresh = false)
+                shortKey = weatherService.resolveShortCacheKeySync(lon, lat) ?: shortKey
+                fetched
+            }
+            if (candidate != null) {
+                val success = buildShortSuccess(candidate)
+                if (success != null) {
+                    updateCurrentWmoFromSteps(candidate.steps, zoneId)
+                    if (success != lastEmittedSuccess) {
+                        emit(success)
+                        lastEmittedSuccess = success
+                    }
+                    hasEmittedData = true
+                    break
+                }
+            }
+            if (notified == null) {
+                retryIndex++
+            }
+        }
+
+        if (currentCoroutineContext().isActive) {
+            weatherCache.shortKeyUpdates
+                .filter { shortKey == null || it == shortKey }
+                .collect { emittedKey ->
+                    val resolvedKey = weatherService.resolveShortCacheKeySync(lon, lat) ?: emittedKey
+                    shortKey = resolvedKey
+                    val updated = weatherCache.getCachedShortByKeyIfUsable(resolvedKey) ?: return@collect
+                    val updatedSuccess = buildShortSuccess(updated) ?: return@collect
+                    if (updatedSuccess != lastEmittedSuccess) {
+                        updateCurrentWmoFromSteps(updated.steps, zoneId)
+                        emit(updatedSuccess)
+                        lastEmittedSuccess = updatedSuccess
+                    }
+                }
         }
     }
 
@@ -309,25 +381,32 @@ class WeatherParser(
         val lat = roundTo3Decimals(latitude)
         val lon = roundTo3Decimals(longitude)
         val zoneId = ZoneId.systemDefault()
-        val pointIndex = weatherService.getPointIndex(lon, lat, true)
+        val mediumKey = weatherService.resolveMediumCacheKeySync(lon, lat)
+
+        fun buildMediumSteps(forecast: ExtendedForecastUI): List<MediumTermStepUI> {
+            return forecast.mediumTermSteps.mapNotNull { step ->
+                val localTime = step.time.atZone(ZoneId.of("UTC"))
+                    .withZoneSameInstant(zoneId)
+                    .toLocalDateTime()
+
+                if (!localTime.isBefore(startHour) && localTime.isBefore(endHour)) {
+                    step.copy(time = localTime)
+                } else {
+                    null
+                }
+            }
+        }
 
         var hasEmittedData = false
+        var lastEmittedSuccess: WeatherDataState.SuccessMediumTermHourly? = null
         if (!forceRefresh) {
-            val initialCached = weatherCache.getCachedExtendedIfUsable(pointIndex)
+            val initialCached = weatherCache.getCachedMediumByKeyIfUsable(mediumKey)
             if (initialCached != null) {
-                val cachedFiltered = initialCached.mediumTermSteps.mapNotNull { step ->
-                    val localTime = step.time.atZone(ZoneId.of("UTC"))
-                        .withZoneSameInstant(zoneId)
-                        .toLocalDateTime()
-
-                    if (!localTime.isBefore(startHour) && localTime.isBefore(endHour)) {
-                        step.copy(time = localTime)
-                    } else {
-                        null
-                    }
-                }
+                val cachedFiltered = buildMediumSteps(initialCached)
                 if (cachedFiltered.isNotEmpty()) {
-                    emit(WeatherDataState.SuccessMediumTermHourly(cachedFiltered))
+                    val state = WeatherDataState.SuccessMediumTermHourly(cachedFiltered)
+                    emit(state)
+                    lastEmittedSuccess = state
                     hasEmittedData = true
                 }
             }
@@ -337,29 +416,21 @@ class WeatherParser(
             emit(WeatherDataState.Loading)
         }
 
-        val extendedForecast = fetchExtendedTermForecast(lat, lon, forceRefresh)
-        if (extendedForecast == null) {
+        val mediumForecast = fetchMediumTermForecast(lat, lon, forceRefresh)
+        if (mediumForecast == null) {
             if (!hasEmittedData) {
                 emit(WeatherDataState.Error("Unable to get extended forecast"))
             }
             return@flow
         }
 
-        val mediumTermSteps = extendedForecast.mediumTermSteps
-        val finalValue = mediumTermSteps.mapNotNull { step ->
-            val localTime = step.time.atZone(ZoneId.of("UTC"))
-                .withZoneSameInstant(zoneId)
-                .toLocalDateTime()
-
-            if (!localTime.isBefore(startHour) && localTime.isBefore(endHour)) {
-                step.copy(time = localTime)
-            } else {
-                null
-            }
-        }
+        val finalValue = buildMediumSteps(mediumForecast)
 
         if (finalValue.isNotEmpty()) {
-            emit(WeatherDataState.SuccessMediumTermHourly(finalValue))
+            val state = WeatherDataState.SuccessMediumTermHourly(finalValue)
+            if (state != lastEmittedSuccess) {
+                emit(state)
+            }
         } else if (!hasEmittedData) {
             emit(WeatherDataState.Error("No medium term steps available for this period"))
         }
@@ -372,69 +443,92 @@ class WeatherParser(
         longitude: Double,
         forceRefresh: Boolean = false
     ): Flow<WeatherDataState> = flow {
-        emit(WeatherDataState.Loading)
-
         val lat = roundTo3Decimals(latitude)
         val lon = roundTo3Decimals(longitude)
         val zoneId = ZoneId.systemDefault()
         val sunCalculator = FullSunCalculator(lat, lon, zoneId)
-        val extendedForecast = fetchExtendedTermForecast(lat, lon, forceRefresh)
-        if (extendedForecast == null) {
-            emit(WeatherDataState.Error("Unable to get extended forecast"))
+        val longKey = weatherService.resolveLongCacheKeySync(lon, lat)
+
+        fun buildLongTermList(longForecast: ExtendedForecastUI): List<DailySynopticForecastUI> {
+            val resultList = mutableListOf<DailySynopticForecastUI>()
+            var currentDate = startDate
+            while (!currentDate.isAfter(endDate)) {
+                val targetDate = currentDate
+                val sunData = sunCalculator.getDailySunData(targetDate)
+                val matchingDay = longForecast.longTermDays.find { day ->
+                    day.date == targetDate || day.scenarios.any { scenario ->
+                        scenario.steps.any { step ->
+                            step.time.atZone(ZoneId.of("UTC")).withZoneSameInstant(zoneId).toLocalDate() == targetDate
+                        }
+                    }
+                }
+
+                if (matchingDay != null) {
+                    val convertedScenarios = matchingDay.scenarios.mapNotNull { scenario ->
+                        val daySteps = scenario.steps.ifEmpty { emptyList() }
+                        if (daySteps.isEmpty()) null
+                        else {
+                            val scenarioDayWmo = computeDailyWmoCode(
+                                daySteps.map { DailyWmoSample(it.time, it.wmoCode, it.precipitation, stepHours = 6) },
+                                zoneId,
+                                sunData
+                            )
+                            scenario.copy(
+                                wmoCode = scenarioDayWmo,
+                                steps = daySteps
+                            )
+                        }
+                    }
+
+                    if (convertedScenarios.isNotEmpty()) {
+                        resultList.add(
+                            DailySynopticForecastUI(
+                                dayNumber = matchingDay.dayNumber,
+                                date = targetDate,
+                                scenarios = convertedScenarios
+                            )
+                        )
+                    }
+                }
+
+                currentDate = currentDate.plusDays(1)
+            }
+            return resultList
+        }
+
+        var hasEmittedData = false
+        var lastEmittedList: List<DailySynopticForecastUI>? = null
+        if (!forceRefresh) {
+            val initialCached = weatherCache.getCachedLongByKeyIfUsable(longKey)
+            if (initialCached != null) {
+                val cachedList = buildLongTermList(initialCached)
+                if (cachedList.isNotEmpty()) {
+                    emit(WeatherDataState.SuccessLongTermDaily(cachedList))
+                    lastEmittedList = cachedList
+                    hasEmittedData = true
+                }
+            }
+        }
+
+        if (!hasEmittedData) {
+            emit(WeatherDataState.Loading)
+        }
+
+        val longForecast = fetchLongTermForecast(lat, lon, forceRefresh)
+        if (longForecast == null) {
+            if (!hasEmittedData) {
+                emit(WeatherDataState.Error("Unable to get extended forecast"))
+            }
             return@flow
         }
 
-        val resultList = mutableListOf<DailySynopticForecastUI>()
-
-        var currentDate = startDate
-        while (!currentDate.isAfter(endDate)) {
-            val targetDate = currentDate
-            val sunData = sunCalculator.getDailySunData(targetDate)
-            // Find matching long term day or scenarios by date
-            val matchingDay = extendedForecast.longTermDays.find { day ->
-                day.date == targetDate || day.scenarios.any { scenario ->
-                    scenario.steps.any { step ->
-                        step.time.atZone(ZoneId.of("UTC")).withZoneSameInstant(zoneId).toLocalDate() == targetDate
-                    }
-                }
+        val resultList = buildLongTermList(longForecast)
+        if (resultList.isNotEmpty()) {
+            if (resultList != lastEmittedList) {
+                emit(WeatherDataState.SuccessLongTermDaily(resultList))
             }
-
-            if (matchingDay != null) {
-                val convertedScenarios = matchingDay.scenarios.mapNotNull { scenario ->
-                    val daySteps = scenario.steps.ifEmpty { emptyList() }
-
-                    if (daySteps.isEmpty()) null
-                    else {
-                        val scenarioDayWmo = computeDailyWmoCode(
-                            daySteps.map { DailyWmoSample(it.time, it.wmoCode, it.precipitation, stepHours = 6) },
-                            zoneId,
-                            sunData
-                        )
-                        scenario.copy(
-                            wmoCode = scenarioDayWmo,
-                            steps = daySteps
-                        )
-                    }
-                }
-
-                if (convertedScenarios.isNotEmpty()) {
-                    resultList.add(
-                        DailySynopticForecastUI(
-                            dayNumber = matchingDay.dayNumber,
-                            date = targetDate,
-                            scenarios = convertedScenarios
-                        )
-                    )
-                }
-            }
-
-            currentDate = currentDate.plusDays(1)
-        }
-
-        if (resultList.isEmpty()) {
+        } else if (!hasEmittedData) {
             emit(WeatherDataState.Error("No long term forecast available for $startDate"))
-        } else {
-            emit(WeatherDataState.SuccessLongTermDaily(resultList))
         }
     }
 
@@ -449,8 +543,9 @@ class WeatherParser(
         nDays: Long,
         latitude: Double,
         longitude: Double,
-        forceRefresh: Boolean = false
-    ): Flow<WeatherDataState> = getDaily(date, date.plusDays(nDays), latitude, longitude, forceRefresh)
+        forceRefresh: Boolean = false,
+        keepObserving: Boolean = false
+    ): Flow<WeatherDataState> = getDaily(date, date.plusDays(nDays), latitude, longitude, forceRefresh, keepObserving)
 
     private fun buildDailyForecastList(
         shortForecast: ShortTermForecastUI?,
@@ -490,13 +585,19 @@ class WeatherParser(
 
             val isShortFromYesterday = shortForecast?.runHour?.toLocalDate()?.isBefore(today) ?: false
 
+            val nowLocalHour = LocalDateTime.now(zoneId).withMinute(0).withSecond(0).withNano(0)
+            val hasRemainingTodayShortSteps = shortSteps?.any { step ->
+                val stepLocal = step.time.atZone(ZoneId.of("UTC")).withZoneSameInstant(zoneId).toLocalDateTime()
+                !stepLocal.isBefore(nowLocalHour)
+            } ?: false
+
             val hasCompleteDay2ShortSteps = (shortSteps?.size ?: 0) >= 20 && (shortSteps?.any {
                 val localH = it.time.atZone(ZoneId.of("UTC")).withZoneSameInstant(zoneId).hour
                 localH >= 20
             } ?: false)
 
             val canUseShortTerm = when (daysDiff) {
-                0L -> !shortSteps.isNullOrEmpty()
+                0L -> !shortSteps.isNullOrEmpty() && (hasRemainingTodayShortSteps || mediumSteps.isNullOrEmpty())
                 1L -> !isShortFromYesterday && hasCompleteDay2ShortSteps
                 else -> false
             }
@@ -683,28 +784,60 @@ class WeatherParser(
         return resultList
     }
 
+    private fun mergeExtendedForecasts(
+        medium: ExtendedForecastUI?,
+        long: ExtendedForecastUI?
+    ): ExtendedForecastUI? {
+        return when {
+            medium == null && long == null -> null
+            medium == null -> long
+            long == null -> medium
+            else -> ExtendedForecastUI(
+                latitude = medium.latitude,
+                longitude = medium.longitude,
+                runHour = medium.runHour,
+                mediumTermSteps = medium.mediumTermSteps,
+                longTermDays = long.longTermDays,
+                mediumTermDailyPrecipitation = medium.mediumTermDailyPrecipitation
+            )
+        }
+    }
+
     fun getDaily(
         startDate: LocalDate,
         endDate: LocalDate,
         latitude: Double,
         longitude: Double,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        keepObserving: Boolean = false
     ): Flow<WeatherDataState> = flow {
         val lat = roundTo3Decimals(latitude)
         val lon = roundTo3Decimals(longitude)
         val zoneId = ZoneId.systemDefault()
-        val shortPointIndex = weatherService.getPointIndex(lon, lat)
-        val extPointIndex = weatherService.getPointIndex(lon, lat, true)
+        var shortKey = weatherService.resolveShortCacheKeySync(lon, lat)
+        var mediumKey = weatherService.resolveMediumCacheKeySync(lon, lat)
+        var longKey = weatherService.resolveLongCacheKeySync(lon, lat)
+
+        var currentShort: ShortTermForecastUI? = null
+        var currentMedium: ExtendedForecastUI? = null
+        var currentLong: ExtendedForecastUI? = null
+        var lastEmittedList: List<DailyForecastUI>? = null
 
         // 1. Émission immédiate du cache utilisable si disponible (Stale-While-Revalidate)
         var hasEmittedData = false
         if (!forceRefresh) {
-            val cachedShort = weatherCache.getCachedShortIfUsable(shortPointIndex)
-            val cachedExt = weatherCache.getCachedExtendedIfUsable(extPointIndex)
-            if (cachedShort != null || cachedExt != null) {
-                val cachedList = buildDailyForecastList(cachedShort, cachedExt, startDate, endDate, lat, lon, zoneId)
+            val cachedShort = weatherCache.getCachedShortByKeyIfUsable(shortKey)
+            val cachedMedium = weatherCache.getCachedMediumByKeyIfUsable(mediumKey)
+            val cachedLong = weatherCache.getCachedLongByKeyIfUsable(longKey)
+            currentShort = cachedShort
+            currentMedium = cachedMedium
+            currentLong = cachedLong
+            val mergedCached = mergeExtendedForecasts(cachedMedium, cachedLong)
+            if (cachedShort != null || mergedCached != null) {
+                val cachedList = buildDailyForecastList(cachedShort, mergedCached, startDate, endDate, lat, lon, zoneId)
                 if (cachedList.isNotEmpty()) {
                     emit(WeatherDataState.SuccessDaily(cachedList))
+                    lastEmittedList = cachedList
                     hasEmittedData = true
                 }
             }
@@ -715,112 +848,365 @@ class WeatherParser(
         }
 
         val today = LocalDate.now()
-        val requiresExtended = ChronoUnit.DAYS.between(today, endDate) > 0
+        val daysSpan = ChronoUnit.DAYS.between(today, endDate)
+        val requiresMedium = daysSpan > 0
+        val requiresLong = daysSpan >= 7
 
         val time = LocalDateTime.now()
-        val (shortForecast, extendedForecast) = coroutineScope {
-            if (requiresExtended) {
-                val shortDeferred = async { fetchShortTermForecast(lat, lon, forceRefresh) }
-                val extendedDeferred = async { fetchExtendedTermForecast(lat, lon, forceRefresh) }
-                Pair(shortDeferred.await(), extendedDeferred.await())
+        val (shortForecast, mediumForecast, longForecast) = coroutineScope {
+            val shortDeferred = async { fetchShortTermForecast(lat, lon, forceRefresh) }
+            val mediumDeferred = if (requiresMedium) async { fetchMediumTermForecast(lat, lon, forceRefresh) } else null
+            val longDeferred = if (requiresLong) async { fetchLongTermForecast(lat, lon, forceRefresh) } else null
+
+            val shortRes = shortDeferred.await()
+            val mediumRes = if (mediumDeferred != null) {
+                mediumDeferred.await()
             } else {
-                val shortOnly = fetchShortTermForecast(lat, lon, forceRefresh)
-                val hasShortForStart = shortOnly?.steps?.any { step ->
+                val hasShortForStart = shortRes?.steps?.any { step ->
                     step.time.atZone(ZoneId.of("UTC")).withZoneSameInstant(zoneId).toLocalDate() == startDate
                 } == true
-                val extFallback = if (hasShortForStart) null else fetchExtendedTermForecast(lat, lon, forceRefresh)
-                Pair(shortOnly, extFallback)
+                if (hasShortForStart) null else fetchMediumTermForecast(lat, lon, forceRefresh)
             }
+            val longRes = longDeferred?.await()
+            Triple(shortRes, mediumRes, longRes)
         }
         val duration = Duration.between(time, LocalDateTime.now())
 
-        Log.d("WeatherParser", "Got short and extended forecast in ${duration.toMillis()} ms")
+        Log.d("WeatherParser", "Got short/medium/long forecast in ${duration.toMillis()} ms")
 
-        val resultList = buildDailyForecastList(shortForecast, extendedForecast, startDate, endDate, lat, lon, zoneId)
+        shortKey = weatherService.resolveShortCacheKeySync(lon, lat) ?: shortKey
+        mediumKey = weatherService.resolveMediumCacheKeySync(lon, lat) ?: mediumKey
+        longKey = weatherService.resolveLongCacheKeySync(lon, lat)
+
+        currentShort = shortForecast ?: currentShort
+        currentMedium = mediumForecast ?: currentMedium
+        currentLong = longForecast ?: currentLong
+
+        val resultList = buildDailyForecastList(
+            currentShort,
+            mergeExtendedForecasts(currentMedium, currentLong),
+            startDate,
+            endDate,
+            lat,
+            lon,
+            zoneId
+        )
 
         if (resultList.isNotEmpty()) {
-            emit(WeatherDataState.SuccessDaily(resultList))
+            if (resultList != lastEmittedList) {
+                emit(WeatherDataState.SuccessDaily(resultList))
+                lastEmittedList = resultList
+            }
+            hasEmittedData = true
         } else if (!hasEmittedData) {
             emit(WeatherDataState.Error("No forecast data available"))
         }
+
+        if (!keepObserving) return@flow
+
+        // 2. Reprise différée ciblée sur la/les source(s) manquante(s) + observation réactive du cache
+        val cacheUpdates = merge(
+            weatherCache.shortKeyUpdates.filter { shortKey == null || it == shortKey },
+            weatherCache.mediumKeyUpdates.filter { mediumKey == null || it == mediumKey },
+            weatherCache.longKeyUpdates.filter { it == longKey }
+        )
+        val retryDelaysMs = longArrayOf(3_000L, 7_000L, 15_000L)
+        var retryIndex = 0
+        while (currentCoroutineContext().isActive && retryIndex < retryDelaysMs.size) {
+            val missingShort = currentShort == null
+            val missingMedium = if (requiresMedium) {
+                currentMedium == null
+            } else {
+                val hasShortForStart = currentShort?.steps?.any { step ->
+                    step.time.atZone(ZoneId.of("UTC")).withZoneSameInstant(zoneId).toLocalDate() == startDate
+                } == true
+                !hasShortForStart && currentMedium == null
+            }
+            val missingLong = requiresLong && currentLong == null
+            if (!missingShort && !missingMedium && !missingLong) break
+
+            val notified = withTimeoutOrNull(retryDelaysMs[retryIndex]) {
+                cacheUpdates.first()
+            }
+            if (notified != null) {
+                shortKey = weatherService.resolveShortCacheKeySync(lon, lat) ?: shortKey
+                mediumKey = weatherService.resolveMediumCacheKeySync(lon, lat) ?: mediumKey
+                longKey = weatherService.resolveLongCacheKeySync(lon, lat)
+                currentShort = weatherCache.getCachedShortByKeyIfUsable(shortKey) ?: currentShort
+                currentMedium = weatherCache.getCachedMediumByKeyIfUsable(mediumKey) ?: currentMedium
+                currentLong = weatherCache.getCachedLongByKeyIfUsable(longKey) ?: currentLong
+            } else {
+                coroutineScope {
+                    val shortDef = if (missingShort) async { fetchShortTermForecast(lat, lon, forceRefresh = false) } else null
+                    val medDef = if (missingMedium) async { fetchMediumTermForecast(lat, lon, forceRefresh = false) } else null
+                    val longDef = if (missingLong) async { fetchLongTermForecast(lat, lon, forceRefresh = false) } else null
+                    shortDef?.await()?.let { currentShort = it }
+                    medDef?.await()?.let { currentMedium = it }
+                    longDef?.await()?.let { currentLong = it }
+                }
+                shortKey = weatherService.resolveShortCacheKeySync(lon, lat) ?: shortKey
+                mediumKey = weatherService.resolveMediumCacheKeySync(lon, lat) ?: mediumKey
+                longKey = weatherService.resolveLongCacheKeySync(lon, lat)
+                retryIndex++
+            }
+
+            val updatedList = buildDailyForecastList(
+                currentShort,
+                mergeExtendedForecasts(currentMedium, currentLong),
+                startDate,
+                endDate,
+                lat,
+                lon,
+                zoneId
+            )
+            if (updatedList.isNotEmpty() && updatedList != lastEmittedList) {
+                emit(WeatherDataState.SuccessDaily(updatedList))
+                lastEmittedList = updatedList
+                hasEmittedData = true
+            }
+        }
+
+        if (currentCoroutineContext().isActive) {
+            cacheUpdates.collect {
+                shortKey = weatherService.resolveShortCacheKeySync(lon, lat) ?: shortKey
+                mediumKey = weatherService.resolveMediumCacheKeySync(lon, lat) ?: mediumKey
+                longKey = weatherService.resolveLongCacheKeySync(lon, lat)
+                currentShort = weatherCache.getCachedShortByKeyIfUsable(shortKey) ?: currentShort
+                currentMedium = weatherCache.getCachedMediumByKeyIfUsable(mediumKey) ?: currentMedium
+                currentLong = weatherCache.getCachedLongByKeyIfUsable(longKey) ?: currentLong
+                val updatedList = buildDailyForecastList(
+                    currentShort,
+                    mergeExtendedForecasts(currentMedium, currentLong),
+                    startDate,
+                    endDate,
+                    lat,
+                    lon,
+                    zoneId
+                )
+                if (updatedList.isNotEmpty() && updatedList != lastEmittedList) {
+                    emit(WeatherDataState.SuccessDaily(updatedList))
+                    lastEmittedList = updatedList
+                }
+            }
+        }
     }
 
+    private class InFlightRequest<T>(
+        val forceRefresh: Boolean,
+        val deferred: Deferred<T>
+    )
+
     private val shortTermMutex = Mutex()
-    private val extendedTermMutex = Mutex()
+    private val mediumTermMutex = Mutex()
+    private val longTermMutex = Mutex()
+    private val inFlightShortLock = Any()
+    private val inFlightShort = mutableMapOf<String, InFlightRequest<ShortTermForecastUI?>>()
+    private val inFlightMediumLock = Any()
+    private val inFlightMedium = mutableMapOf<String, InFlightRequest<ExtendedForecastUI?>>()
+    private val inFlightLongLock = Any()
+    private val inFlightLong = mutableMapOf<String, InFlightRequest<ExtendedForecastUI?>>()
 
     private suspend fun fetchShortTermForecast(
         latitude: Double,
         longitude: Double,
         forceRefresh: Boolean = false
-    ): ShortTermForecastUI? = shortTermMutex.withLock {
+    ): ShortTermForecastUI? {
         val lat = roundTo3Decimals(latitude)
         val lon = roundTo3Decimals(longitude)
-        val pointIndex = weatherService.getPointIndex(lon, lat)
+        val hintKey = weatherService.resolveShortCacheKeySync(lon, lat)
+        val flightKey = hintKey ?: "short:$lat,$lon"
 
-        val (cachedPoint, meta) = weatherCache.getShortFromIndex(pointIndex, forceRefresh) {
-            weatherService.downloadShortTermMeta(lon, lat)
-        }
+        // Strict lock ordering: never acquire shortTermMutex while holding inFlightShortLock.
+        val request = synchronized(inFlightShortLock) {
+            val existing = inFlightShort[flightKey]
+            if (existing != null && (!forceRefresh || existing.forceRefresh) && !existing.deferred.isCompleted) {
+                existing
+            } else {
+                lateinit var created: InFlightRequest<ShortTermForecastUI?>
+                val deferred = scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                    try {
+                        val result = shortTermMutex.withLock {
+                            val lookup = weatherCache.getShortByKey(
+                                hintKey = hintKey,
+                                forceRefresh = forceRefresh,
+                                fetchMetadata = { weatherService.downloadShortTermMeta(lon, lat) },
+                                keyFromMetadata = { WeatherService.buildGridCacheKey(lon, lat, it) }
+                            )
 
-        if (cachedPoint != null) {
-            updateCurrentWmoAndNight(lat, lon)
-            return@withLock cachedPoint
-        }
+                            if (lookup.data != null) {
+                                return@withLock lookup.data
+                            }
 
-        val rawData = weatherService.getShortTermForecast(lon, lat, appContext, meta)
-        if (rawData == null) {
-            val fallback = weatherCache.getCachedShortIfUsable(pointIndex)
-            if (fallback != null) {
-                updateCurrentWmoAndNight(lat, lon)
-                return@withLock fallback
+                            val fetched = weatherService.fetchShortTermForecastPayload(lon, lat, appContext, lookup.metadata)
+                                ?: return@withLock weatherCache.getCachedShortByKeyIfUsable(lookup.resolvedKey ?: hintKey)
+                            val forecast = BinaryDecoder.parseFullShortTerm(fetched.payload, fetched.runUtc)
+                            val actualKey = WeatherService.buildGridCacheKey(lon, lat, fetched.metadata)
+
+                            weatherCache.setShortByKey(actualKey, forecast.runHour, forecast)
+                            forecast
+                        }
+                        if (result != null) {
+                            updateCurrentWmoFromSteps(result.steps, ZoneId.systemDefault())
+                            scope.launch {
+                                runCatching { updateCurrentWmoAndNight(lat, lon) }
+                                    .onFailure { Log.w("WeatherParser", "updateCurrentWmoAndNight failed", it) }
+                            }
+                        }
+                        result
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.e("WeatherParser", "Error fetching short term forecast", e)
+                        weatherCache.getCachedShortByKeyIfUsable(hintKey)
+                    } finally {
+                        synchronized(inFlightShortLock) {
+                            if (inFlightShort[flightKey] === created) {
+                                inFlightShort.remove(flightKey)
+                            }
+                        }
+                    }
+                }
+                created = InFlightRequest(forceRefresh, deferred)
+                inFlightShort[flightKey] = created
+                created
             }
-            return@withLock null
         }
-        val forecast = BinaryDecoder.parseFullShortTerm(rawData.first, rawData.second)
-
-        weatherCache.setShortFromIndex(pointIndex, forecast.runHour, forecast)
-        updateCurrentWmoAndNight(lat, lon)
-        return@withLock forecast
+        request.deferred.start()
+        return request.deferred.await()
     }
 
-    private suspend fun fetchExtendedTermForecast(
+    private suspend fun fetchMediumTermForecast(
         latitude: Double,
         longitude: Double,
         forceRefresh: Boolean = false
-    ): ExtendedForecastUI? = extendedTermMutex.withLock {
+    ): ExtendedForecastUI? {
         val lat = roundTo3Decimals(latitude)
         val lon = roundTo3Decimals(longitude)
-        val pointIndex = weatherService.getPointIndex(lon, lat, true)
+        val hintKey = weatherService.resolveMediumCacheKeySync(lon, lat)
+        val flightKey = hintKey ?: "medium:$lat,$lon"
 
-        val (cachedPoint, meta) = weatherCache.getExtendedFromIndex(pointIndex, forceRefresh) {
-            weatherService.getExtendedMetadata()
-        }
+        // Strict lock ordering: never acquire mediumTermMutex while holding inFlightMediumLock.
+        val request = synchronized(inFlightMediumLock) {
+            val existing = inFlightMedium[flightKey]
+            if (existing != null && (!forceRefresh || existing.forceRefresh) && !existing.deferred.isCompleted) {
+                existing
+            } else {
+                lateinit var created: InFlightRequest<ExtendedForecastUI?>
+                val deferred = scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                    try {
+                        mediumTermMutex.withLock {
+                            val lookup = weatherCache.getMediumByKey(
+                                hintKey = hintKey,
+                                forceRefresh = forceRefresh,
+                                fetchMetadata = { weatherService.getMediumTermMetadata() },
+                                keyFromMetadata = { WeatherService.buildGridCacheKey(lon, lat, it) }
+                            )
 
-        if (cachedPoint != null) {
-            return@withLock cachedPoint
-        }
+                            if (lookup.data != null) {
+                                return@withLock lookup.data
+                            }
 
-        val rawData = weatherService.getExtendedForecast(lon, lat, appContext, meta)
-        if (rawData == null) {
-            val fallback = weatherCache.getCachedExtendedIfUsable(pointIndex)
-            if (fallback != null) {
-                return@withLock fallback
+                            val fetched = weatherService.fetchMediumTermForecastPayload(lon, lat, appContext, lookup.metadata)
+                                ?: return@withLock weatherCache.getCachedMediumByKeyIfUsable(lookup.resolvedKey ?: hintKey)
+                            val version = fetched.metadata.formatVersion ?: fetched.metadata.version
+                            val forecast = BinaryDecoder.parseFullExtendedTerm(fetched.payload, fetched.runUtc, version)
+                            val actualKey = WeatherService.buildGridCacheKey(lon, lat, fetched.metadata)
+
+                            weatherCache.setMediumByKey(actualKey, forecast.runHour, forecast)
+                            forecast
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.e("WeatherParser", "Error fetching medium term forecast", e)
+                        weatherCache.getCachedMediumByKeyIfUsable(hintKey)
+                    } finally {
+                        synchronized(inFlightMediumLock) {
+                            if (inFlightMedium[flightKey] === created) {
+                                inFlightMedium.remove(flightKey)
+                            }
+                        }
+                    }
+                }
+                created = InFlightRequest(forceRefresh, deferred)
+                inFlightMedium[flightKey] = created
+                created
             }
-            return@withLock null
         }
-        val forecast = BinaryDecoder.parseFullExtendedTerm(rawData.first, rawData.second, meta?.version ?: 2)
+        request.deferred.start()
+        return request.deferred.await()
+    }
 
-        weatherCache.setExtendedFromIndex(pointIndex, forecast.runHour, forecast)
-        return@withLock forecast
+    private suspend fun fetchLongTermForecast(
+        latitude: Double,
+        longitude: Double,
+        forceRefresh: Boolean = false
+    ): ExtendedForecastUI? {
+        val lat = roundTo3Decimals(latitude)
+        val lon = roundTo3Decimals(longitude)
+        val hintKey = weatherService.resolveLongCacheKeySync(lon, lat)
+
+        // Strict lock ordering: never acquire longTermMutex while holding inFlightLongLock.
+        val request = synchronized(inFlightLongLock) {
+            val existing = inFlightLong[hintKey]
+            if (existing != null && (!forceRefresh || existing.forceRefresh) && !existing.deferred.isCompleted) {
+                existing
+            } else {
+                lateinit var created: InFlightRequest<ExtendedForecastUI?>
+                val deferred = scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                    try {
+                        longTermMutex.withLock {
+                            val lookup = weatherCache.getLongByKey(
+                                hintKey = hintKey,
+                                forceRefresh = forceRefresh,
+                                fetchMetadata = { weatherService.getLongTermMetadata() },
+                                keyFromMetadata = { WeatherService.buildGridCacheKey(lon, lat, it) }
+                            )
+
+                            if (lookup.data != null) {
+                                return@withLock lookup.data
+                            }
+
+                            val fetched = weatherService.fetchLongTermForecastPayload(lon, lat, appContext, lookup.metadata)
+                                ?: return@withLock weatherCache.getCachedLongByKeyIfUsable(lookup.resolvedKey ?: hintKey)
+                            val version = fetched.metadata.formatVersion ?: fetched.metadata.version
+                            val forecast = BinaryDecoder.parseFullExtendedTerm(fetched.payload, fetched.runUtc, version)
+                            val actualKey = WeatherService.buildGridCacheKey(lon, lat, fetched.metadata)
+
+                            weatherCache.setLongByKey(actualKey, forecast.runHour, forecast)
+                            forecast
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.e("WeatherParser", "Error fetching long term forecast", e)
+                        weatherCache.getCachedLongByKeyIfUsable(hintKey)
+                    } finally {
+                        synchronized(inFlightLongLock) {
+                            if (inFlightLong[hintKey] === created) {
+                                inFlightLong.remove(hintKey)
+                            }
+                        }
+                    }
+                }
+                created = InFlightRequest(forceRefresh, deferred)
+                inFlightLong[hintKey] = created
+                created
+            }
+        }
+        request.deferred.start()
+        return request.deferred.await()
     }
 
     suspend fun getTechnicalInfo(latitude: Double, longitude: Double, forceRefresh: Boolean = false): ForecastTechnicalInfo? {
         val lat = roundTo3Decimals(latitude)
         val lon = roundTo3Decimals(longitude)
 
-        val (shortTerm, extendedTerm) = coroutineScope {
+        val (shortTerm, mediumTerm, longTerm) = coroutineScope {
             val shortDeferred = async { fetchShortTermForecast(lat, lon, forceRefresh) }
-            val extendedDeferred = async { fetchExtendedTermForecast(lat, lon, forceRefresh) }
-            Pair(shortDeferred.await(), extendedDeferred.await())
+            val mediumDeferred = async { fetchMediumTermForecast(lat, lon, forceRefresh) }
+            val longDeferred = async { fetchLongTermForecast(lat, lon, forceRefresh) }
+            Triple(shortDeferred.await(), mediumDeferred.await(), longDeferred.await())
         }
         if (shortTerm == null) return null
 
@@ -834,8 +1220,19 @@ class WeatherParser(
         val distanceKm = results[0] / 1000.0
 
         val useArome = weatherService.shouldUseAROME(requestedLon, requestedLat)
-        val shortTermModel = if (useArome) "AROME" else "IFS"
-        val extendedModel = if (shortTermModel[0] == 'I') "AIFS" else "IFS + AIFS"
+        val shortTermModel = if (useArome) {
+            "AROME"
+        } else if (weatherService.isHighResShortPointSync(requestedLon, requestedLat) == false) {
+            "IFS 0.5°"
+        } else {
+            "IFS 0.1°"
+        }
+        val medIfsLabel = if (weatherService.isHighResMediumPointSync(requestedLon, requestedLat) == false) {
+            "IFS 0.5°"
+        } else {
+            "IFS 0.1°"
+        }
+        val extendedModel = if (useArome) "$medIfsLabel + AIFS" else "AIFS"
 
         return ForecastTechnicalInfo(
             requestedLat = requestedLat,
@@ -846,7 +1243,7 @@ class WeatherParser(
             shortTermModel = shortTermModel,
             extendedModel = extendedModel,
             shortTermRunHour = shortTerm.runHour,
-            extendedRunHour = extendedTerm?.runHour
+            extendedRunHour = mediumTerm?.runHour ?: longTerm?.runHour
         )
     }
 }

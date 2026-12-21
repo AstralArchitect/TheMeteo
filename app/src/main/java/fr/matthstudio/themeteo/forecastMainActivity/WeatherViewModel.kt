@@ -65,7 +65,7 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import java.util.Calendar
-import kotlin.math.roundToInt
+import fr.matthstudio.themeteo.utilClasses.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
@@ -287,7 +287,8 @@ class WeatherViewModel(
                 24,
                 coords.latitude,
                 coords.longitude,
-                forceRefresh = force
+                forceRefresh = force,
+                keepObserving = true
             )
         } else {
             flowOf(WeatherDataState.Loading)
@@ -317,7 +318,8 @@ class WeatherViewModel(
                 8,
                 coords.latitude,
                 coords.longitude,
-                forceRefresh = force
+                forceRefresh = force,
+                keepObserving = true
             )
         } else {
             flowOf(WeatherDataState.Loading)
@@ -823,7 +825,7 @@ class WeatherViewModel(
                 val daysDiff = ChronoUnit.DAYS.between(today, reqDate)
 
                 if (daysDiff < 2) {
-                    weatherParser.getShortTerm(startDateTime, durationInHours.toInt(), lat, lon).flatMapLatest { shortState ->
+                    weatherParser.getShortTerm(startDateTime, durationInHours.toInt(), lat, lon, keepObserving = true).flatMapLatest { shortState ->
                         val isFromYesterday = (shortState as? WeatherDataState.SuccessShortTermHourly)?.runHour?.toLocalDate()?.isBefore(today) ?: false
                         val canUseShort = if (daysDiff == 0L) {
                             shortState is WeatherDataState.SuccessShortTermHourly && shortState.data.size >= 12
@@ -855,7 +857,7 @@ class WeatherViewModel(
         }
     }
 
-    private var lastRefreshTimestamp: Long = 0L
+    private var lastRefreshTimestamp: Long = System.currentTimeMillis()
     private var lastLoadedDate: LocalDate = LocalDate.now()
 
     /**

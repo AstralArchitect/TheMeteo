@@ -21,6 +21,7 @@ import fr.matthstudio.themeteo.utilClasses.AirQualityLocation
 import fr.matthstudio.themeteo.utilClasses.AirQualityPeriod
 import fr.matthstudio.themeteo.utilClasses.AirQualityRequest
 import fr.matthstudio.themeteo.utilClasses.AlertStep
+import fr.matthstudio.themeteo.utilClasses.MeshFormulaEvaluator
 import fr.matthstudio.themeteo.utilClasses.MeteoFranceRainResponse
 import fr.matthstudio.themeteo.utilClasses.PhenomenonAlert
 import fr.matthstudio.themeteo.utilClasses.PollenResponse
@@ -54,11 +55,12 @@ import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
+import fr.matthstudio.themeteo.utilClasses.round
+import fr.matthstudio.themeteo.utilClasses.roundToInt
 import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.round
-import kotlin.math.roundToInt
 import kotlin.math.sqrt
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.parcelize.Parcelize
@@ -377,16 +379,41 @@ object PolicyUpdateInfoSerializer : KSerializer<PolicyUpdateInfo> {
 }
 
 @Serializable
+data class CDNVariableMesh(
+    @SerialName("mesh_type") val meshType: String = "variable_tile_1deg_0p1_0p5",
+    @SerialName("tile_deg") val tileDeg: Double = 1.0,
+    @SerialName("n_tiles_lat") val nTilesLat: Int = 180,
+    @SerialName("n_tiles_lon") val nTilesLon: Int = 360,
+    @SerialName("hr_step_deg") val hrStepDeg: Double = 0.1,
+    @SerialName("hr_points_per_tile") val hrPointsPerTile: Int = 100,
+    @SerialName("lr_step_deg") val lrStepDeg: Double = 0.5,
+    @SerialName("lr_offsets_in_tile") val lrOffsetsInTile: List<Int> = listOf(2, 7),
+    @SerialName("lr_points_per_tile") val lrPointsPerTile: Int = 4,
+    @SerialName("bits_per_tile") val bitsPerTile: Int = 1,
+    @SerialName("tier_points_per_tile") val tierPointsPerTile: List<Int>? = null,
+    @SerialName("origin_lat") val originLat: Double = 90.0,
+    @SerialName("origin_lon") val originLon: Double = -180.0,
+    @SerialName("wrap_lon") val wrapLon: Boolean = true,
+    @SerialName("total_points") val totalPoints: Int = 0,
+    @SerialName("tile_mask_bitorder") val tileMaskBitorder: String = "little",
+    @SerialName("tile_mask_bitset_b64") val tileMaskBitsetB64: String,
+    @SerialName("lookup_program") val lookupProgram: String? = null,
+    @SerialName("lookup_formula") val lookupFormula: String? = null
+)
+
+@Serializable
 data class CDNMeteoMetadata(
-    val format: String,
+    val format: String? = null,
     val model: String,
-    val domain: String,
+    val domain: String = "global",
     @SerialName("window_hours") val windowHours: Int? = null,
     @SerialName("window_offset_utc") val windowOffsetUtc: Int? = null,
     @SerialName("point_byte_size") val pointByteSize: Int,
     @SerialName("total_file_size_bytes") val totalFileSizeBytes: Long,
-    @SerialName("spatial_shape") val spatialShape: List<Int>,
-    val bounds: CDNMetadataBounds,
+    @SerialName("total_points") val totalPoints: Int? = null,
+    @SerialName("spatial_shape") val spatialShape: List<Int>? = null,
+    val bounds: CDNMetadataBounds? = null,
+    @SerialName("variable_mesh") val variableMesh: CDNVariableMesh? = null,
     @SerialName("n_steps") val nSteps: Int? = null,
     @SerialName("base_timestamp_utc") val baseTimestampUtc: Long? = null,
     @SerialName("base_datetime_utc") val baseDatetimeUtc: String? = null,
@@ -402,6 +429,12 @@ data class CDNMeteoMetadata(
     @SerialName("version") val version: Int = 1,
     @SerialName("format_version") val formatVersion: Int? = null,
     @SerialName("aifs_steps_per_day") val aifsStepsPerDay: Int? = null
+)
+
+data class FetchedBinaryForecast<T>(
+    val payload: T,
+    val runUtc: LocalDateTime,
+    val metadata: CDNMeteoMetadata
 )
 
 @Serializable
@@ -426,6 +459,7 @@ class WeatherService(
     private data class TimedEntry<T>(val value: T, val timestampMs: Long)
 
     companion object {
+        const val CDN_BASE_URL = "https://weatherdata.19374629.xyz"
         private const val VIGILANCE_TTL_MS = 15 * 60 * 1000L
         private const val AIR_QUALITY_TTL_MS = 30 * 60 * 1000L
         private const val ENV_FORECAST_TTL_MS = 60 * 60 * 1000L
@@ -433,6 +467,78 @@ class WeatherService(
         private const val METADATA_TTL_MS = 2 * 60 * 1000L
         private const val POLICY_TTL_MS = 30 * 60 * 1000L
         private const val NO_DEPT_SENTINEL = "__NONE__"
+        private const val META_SLOT_AROME = "arome_short"
+        private const val META_SLOT_IFS_SHORT = "ifs_short_0p1"
+        private const val META_SLOT_IFS_MEDIUM = "ifs_medium_0p1"
+        private const val META_SLOT_AIFS_LONG = "aifs_long"
+
+        private val metadataJson = Json {
+            ignoreUnknownKeys = true
+            prettyPrint = false
+            coerceInputValues = true
+        }
+
+        private fun computeAromeIndex(lon: Double, lat: Double): Long {
+            val rowY = ((55.4 - lat) / 0.025).roundToInt().coerceIn(0, 716)
+            val colX = ((lon + 12.0) / 0.025).roundToInt().coerceIn(0, 1120)
+            return rowY.toLong() * 1121L + colX.toLong()
+        }
+
+        private fun computeGlobal0p25Index(lon: Double, lat: Double): Long {
+            val rowY = ((90.0 - lat) / 0.25).roundToInt().coerceIn(0, 720)
+            val rawCol = ((lon + 180.0) / 0.25).roundToInt()
+            val colX = ((rawCol % 1440) + 1440) % 1440
+            return rowY.toLong() * 1440L + colX.toLong()
+        }
+
+        fun computePointIndex(lon: Double, lat: Double, metadata: CDNMeteoMetadata): Long {
+            val vm = metadata.variableMesh
+            if (vm != null) {
+                return MeshFormulaEvaluator.lookup(lat, lon, vm).pointIndex
+            }
+            val bounds = metadata.bounds
+            val shape = metadata.spatialShape
+            if (bounds != null && shape != null && shape.size >= 2) {
+                val nLat = shape[0].coerceAtLeast(1)
+                val nLon = shape[1].coerceAtLeast(1)
+                val res = bounds.resolution
+                val rowY = ((bounds.latMax - lat) / res).roundToInt().coerceIn(0, nLat - 1)
+                val rawCol = ((lon - bounds.lonMin) / res).roundToInt()
+                val wrapsGlobe = (nLon * res) >= 359.5
+                val colX = if (wrapsGlobe) ((rawCol % nLon) + nLon) % nLon else rawCol.coerceIn(0, nLon - 1)
+                return rowY.toLong() * nLon.toLong() + colX.toLong()
+            }
+            return if (metadata.model.equals("arome", ignoreCase = true)) {
+                computeAromeIndex(lon, lat)
+            } else {
+                computeGlobal0p25Index(lon, lat)
+            }
+        }
+
+        fun buildGridCacheKey(lon: Double, lat: Double, metadata: CDNMeteoMetadata): String {
+            val idx = computePointIndex(lon, lat, metadata)
+            val vm = metadata.variableMesh
+            return if (vm != null) {
+                val maskHash = vm.tileMaskBitsetB64.hashCode().toUInt().toString(16)
+                "vm_${vm.totalPoints}_${maskHash}_$idx"
+            } else if (metadata.spatialShape != null && metadata.spatialShape.size >= 2) {
+                "reg_${metadata.model.lowercase()}_${metadata.spatialShape[0]}x${metadata.spatialShape[1]}_$idx"
+            } else {
+                "grid_${metadata.model.lowercase()}_$idx"
+            }
+        }
+
+        fun getRangeForMetadata(lon: Double, lat: Double, metadata: CDNMeteoMetadata): Pair<Long, Long> {
+            val pointIndex = computePointIndex(lon, lat, metadata)
+            val size = metadata.pointByteSize.toLong()
+            require(size > 0L) { "Invalid pointByteSize=$size for model=${metadata.model}" }
+            val byteStart = pointIndex * size
+            val byteEnd = byteStart + size - 1L
+            require(byteStart >= 0L && (metadata.totalFileSizeBytes <= 0L || byteEnd < metadata.totalFileSizeBytes)) {
+                "Computed byte range $byteStart-$byteEnd out of bounds (total=${metadata.totalFileSizeBytes}) for model=${metadata.model}"
+            }
+            return Pair(byteStart, byteEnd)
+        }
     }
 
     private val vigilanceDomainProvider by lazy {
@@ -440,11 +546,7 @@ class WeatherService(
     }
 
     // On définit la config une seule fois ici
-    private val jsonParser = Json {
-        ignoreUnknownKeys = true
-        prettyPrint = false
-        coerceInputValues = true
-    }
+    private val jsonParser = metadataJson
 
     private val client =
         HttpClient(OkHttp) {
@@ -524,7 +626,61 @@ class WeatherService(
     private val metadataMutex = Mutex()
     private var cachedAromeMeta: TimedEntry<CDNMeteoMetadata>? = null
     private var cachedIfsMeta: TimedEntry<CDNMeteoMetadata>? = null
-    private var cachedExtendedMeta: TimedEntry<CDNMeteoMetadata>? = null
+    private var cachedMediumMeta: TimedEntry<CDNMeteoMetadata>? = null
+    private var cachedLongMeta: TimedEntry<CDNMeteoMetadata>? = null
+
+    @Volatile
+    private var lastKnownAromeMeta: CDNMeteoMetadata? = loadMetadataSnapshot(META_SLOT_AROME)
+    @Volatile
+    private var lastKnownIfsShortMeta: CDNMeteoMetadata? = loadMetadataSnapshot(META_SLOT_IFS_SHORT)
+    @Volatile
+    private var lastKnownIfsMediumMeta: CDNMeteoMetadata? = loadMetadataSnapshot(META_SLOT_IFS_MEDIUM)
+    @Volatile
+    private var lastKnownAifsLongMeta: CDNMeteoMetadata? = loadMetadataSnapshot(META_SLOT_AIFS_LONG)
+
+    private fun getMetadataSnapshotDir(): File? {
+        val ctx = appContext ?: return null
+        return File(ctx.cacheDir, "cdn_meta_v2").apply { if (!exists()) mkdirs() }
+    }
+
+    private fun persistMetadataSnapshot(slot: String, meta: CDNMeteoMetadata) {
+        try {
+            val dir = getMetadataSnapshotDir() ?: return
+            val target = File(dir, "$slot.json")
+            val tmp = File(dir, "$slot.json.tmp")
+            tmp.writeText(metadataJson.encodeToString(CDNMeteoMetadata.serializer(), meta))
+            if (!tmp.renameTo(target)) {
+                target.writeText(tmp.readText())
+                tmp.delete()
+            }
+        } catch (e: Exception) {
+            Log.w("WeatherService", "Unable to persist metadata snapshot for $slot: ${e.message}")
+        }
+    }
+
+    private fun loadMetadataSnapshot(slot: String): CDNMeteoMetadata? {
+        return try {
+            val dir = getMetadataSnapshotDir() ?: return null
+            val file = File(dir, "$slot.json")
+            if (!file.exists()) return null
+            val text = file.readText()
+            if (text.isBlank()) {
+                file.delete()
+                null
+            } else {
+                metadataJson.decodeFromString(CDNMeteoMetadata.serializer(), text)
+            }
+        } catch (e: Exception) {
+            Log.w("WeatherService", "Corrupt metadata snapshot for $slot, deleting: ${e.message}")
+            runCatching { getMetadataSnapshotDir()?.let { File(it, "$slot.json").delete() } }
+            null
+        }
+    }
+
+    private fun getKnownAromeMetadata(): CDNMeteoMetadata? = cachedAromeMeta?.value ?: lastKnownAromeMeta
+    private fun getKnownIfsShortMetadata(): CDNMeteoMetadata? = cachedIfsMeta?.value ?: lastKnownIfsShortMeta
+    private fun getKnownMediumMetadata(): CDNMeteoMetadata? = cachedMediumMeta?.value ?: lastKnownIfsMediumMeta
+    private fun getKnownLongMetadata(): CDNMeteoMetadata? = cachedLongMeta?.value ?: lastKnownAifsLongMeta
 
     private val policyMutex = Mutex()
     private var cachedPolicyInfo: TimedEntry<PolicyUpdateInfo>? = null
@@ -532,7 +688,8 @@ class WeatherService(
     fun clearVolatileCaches() {
         cachedAromeMeta = null
         cachedIfsMeta = null
-        cachedExtendedMeta = null
+        cachedMediumMeta = null
+        cachedLongMeta = null
         cachedVigilanceMap = null
         airQualityCache.clear()
         airQualityForecastCache.clear()
@@ -1075,14 +1232,13 @@ class WeatherService(
         val AROME = !forceGlobal && shouldUseAROME(lon, lat)
         return if (AROME) {
             // Grille France 0.025° (717 x 1121)
-            val rowY = ((55.4 - lat) / 0.025).roundToInt()
-            val colX = ((lon + 12.0) / 0.025).roundToInt()
-            rowY.toLong() * 1121L + colX.toLong()
+            computeAromeIndex(lon, lat)
+        } else if (!forceGlobal) {
+            getKnownIfsShortMetadata()?.let { computePointIndex(lon, lat, it) }
+                ?: computeGlobal0p25Index(lon, lat)
         } else {
             // Grille Mondiale 0.25° (721 x 1440)
-            val rowY = ((90.0 - lat) / 0.25).roundToInt()
-            val colX = ((lon + 180.0) / 0.25).roundToInt() % 1440
-            rowY.toLong() * 1440L + colX.toLong()
+            computeGlobal0p25Index(lon, lat)
         }
     }
 
@@ -1091,6 +1247,35 @@ class WeatherService(
         val byteStart = pointIndex * pointByteSize.toLong()
         val byteEnd = byteStart + pointByteSize.toLong() - 1
         return Pair(byteStart, byteEnd)
+    }
+
+    fun resolveShortCacheKeySync(lon: Double, lat: Double): String? {
+        return if (shouldUseAROME(lon, lat)) {
+            getKnownAromeMetadata()?.let { buildGridCacheKey(lon, lat, it) }
+                ?: "reg_arome_717x1121_${computeAromeIndex(lon, lat)}"
+        } else {
+            getKnownIfsShortMetadata()?.let { buildGridCacheKey(lon, lat, it) }
+        }
+    }
+
+    fun resolveMediumCacheKeySync(lon: Double, lat: Double): String? {
+        return getKnownMediumMetadata()?.let { buildGridCacheKey(lon, lat, it) }
+    }
+
+    fun resolveLongCacheKeySync(lon: Double, lat: Double): String {
+        return getKnownLongMetadata()?.let { buildGridCacheKey(lon, lat, it) }
+            ?: "reg_aifs_long_term_721x1440_${computeGlobal0p25Index(lon, lat)}"
+    }
+
+    fun isHighResShortPointSync(lon: Double, lat: Double): Boolean? {
+        if (shouldUseAROME(lon, lat)) return true
+        val vm = getKnownIfsShortMetadata()?.variableMesh ?: return null
+        return MeshFormulaEvaluator.lookup(lat, lon, vm).isHighRes
+    }
+
+    fun isHighResMediumPointSync(lon: Double, lat: Double): Boolean? {
+        val vm = getKnownMediumMetadata()?.variableMesh ?: return null
+        return MeshFormulaEvaluator.lookup(lat, lon, vm).isHighRes
     }
 
     fun shouldUseAROME(lon: Double, lat: Double): Boolean {
@@ -1111,28 +1296,75 @@ class WeatherService(
         return abs(lon - 2.0) <= halfWidth
     }
 
-    suspend fun getAromeMetadata(): CDNMeteoMetadata? = metadataMutex.withLock {
-        val now = System.currentTimeMillis()
-        cachedAromeMeta?.takeIf { now - it.timestampMs < METADATA_TTL_MS }?.let { return@withLock it.value }
+    private suspend fun <T> retryWithBackoff(
+        delaysMs: LongArray = longArrayOf(600L, 1500L),
+        block: suspend (attempt: Int) -> T
+    ): T {
+        var lastException: Exception? = null
+        for (attempt in 0..delaysMs.size) {
+            try {
+                return block(attempt)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                lastException = e
+                if (attempt < delaysMs.size) {
+                    delay(delaysMs[attempt])
+                }
+            }
+        }
+        throw lastException ?: IllegalStateException("Retry failed")
+    }
 
-        val url = "https://weatherdata.19374629.xyz/arome_short_term_metadata.json"
+    private suspend fun fetchMetadataEndpoint(
+        url: String,
+        slot: String,
+        label: String,
+        forceNetwork: Boolean,
+        getCached: () -> TimedEntry<CDNMeteoMetadata>?,
+        setCached: (TimedEntry<CDNMeteoMetadata>) -> Unit,
+        setLastKnown: (CDNMeteoMetadata) -> Unit
+    ): CDNMeteoMetadata? = metadataMutex.withLock {
+        val now = System.currentTimeMillis()
+        if (!forceNetwork) {
+            getCached()?.takeIf { now - it.timestampMs < METADATA_TTL_MS }?.let { return@withLock it.value }
+        }
+
         try {
-            val response = client.get(url)
-            if (response.status.value / 100 == 2) {
-                val meta = response.body<CDNMeteoMetadata>()
-                cachedAromeMeta = TimedEntry(meta, now)
-                meta
-            } else {
-                Log.e("WeatherService", "Error fetching AROME metadata: ${response.status}")
-                throw Exception("Error fetching AROME metadata: ${response.status}")
+            retryWithBackoff { attempt ->
+                val response = client.get(url) {
+                    if (forceNetwork || attempt > 0) {
+                        header(HttpHeaders.CacheControl, "no-cache")
+                    }
+                }
+                if (response.status.value / 100 == 2) {
+                    val meta = response.body<CDNMeteoMetadata>()
+                    setCached(TimedEntry(meta, System.currentTimeMillis()))
+                    setLastKnown(meta)
+                    persistMetadataSnapshot(slot, meta)
+                    meta
+                } else {
+                    Log.e("WeatherService", "Error fetching $label metadata: ${response.status}")
+                    throw IllegalStateException("HTTP ${response.status}")
+                }
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            Log.e("WeatherService", "Exception fetching AROME metadata: ${e.message}")
+            Log.e("WeatherService", "Exception fetching $label metadata: ${e.message}")
             telemetryManager?.logException(e)
             null
         }
     }
+
+    suspend fun getAromeMetadata(forceNetwork: Boolean = false): CDNMeteoMetadata? =
+        fetchMetadataEndpoint(
+            url = "$CDN_BASE_URL/arome_short_term_metadata.json",
+            slot = META_SLOT_AROME,
+            label = "AROME",
+            forceNetwork = forceNetwork,
+            getCached = { cachedAromeMeta },
+            setCached = { cachedAromeMeta = it },
+            setLastKnown = { lastKnownAromeMeta = it }
+        )
 
     /**
      * Vérifie si les coordonnées fournies sont situées dans le domaine de France
@@ -1152,7 +1384,7 @@ class WeatherService(
      * Vérification synchrone utilisant les métadonnées en cache ou les bornes par défaut du domaine France.
      */
     fun isPointInFranceDomainSync(lat: Double, lon: Double): Boolean {
-        val bounds = cachedAromeMeta?.value?.bounds
+        val bounds = getKnownAromeMetadata()?.bounds
         return if (bounds != null) {
             bounds.contains(lat, lon)
         } else {
@@ -1160,51 +1392,41 @@ class WeatherService(
         }
     }
 
-    suspend fun getIfsMetadata(): CDNMeteoMetadata? = metadataMutex.withLock {
-        val now = System.currentTimeMillis()
-        cachedIfsMeta?.takeIf { now - it.timestampMs < METADATA_TTL_MS }?.let { return@withLock it.value }
+    suspend fun getIfsMetadata(forceNetwork: Boolean = false): CDNMeteoMetadata? =
+        fetchMetadataEndpoint(
+            url = "$CDN_BASE_URL/ifs_short_term_0p1_metadata.json",
+            slot = META_SLOT_IFS_SHORT,
+            label = "IFS short-term 0.1°",
+            forceNetwork = forceNetwork,
+            getCached = { cachedIfsMeta },
+            setCached = { cachedIfsMeta = it },
+            setLastKnown = { lastKnownIfsShortMeta = it }
+        )
 
-        val url = "https://weatherdata.19374629.xyz/ifs_short_term_metadata.json"
-        try {
-            val response = client.get(url)
-            if (response.status.value / 100 == 2) {
-                val meta = response.body<CDNMeteoMetadata>()
-                cachedIfsMeta = TimedEntry(meta, now)
-                meta
-            } else {
-                Log.e("WeatherService", "Error fetching IFS metadata: ${response.status}")
-                throw Exception("Error fetching IFS metadata: ${response.status}")
-            }
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            Log.e("WeatherService", "Exception fetching IFS metadata: ${e.message}")
-            telemetryManager?.logException(e)
-            null
-        }
-    }
+    suspend fun getMediumTermMetadata(forceNetwork: Boolean = false): CDNMeteoMetadata? =
+        fetchMetadataEndpoint(
+            url = "$CDN_BASE_URL/ifs_medium_term_0p1_metadata.json",
+            slot = META_SLOT_IFS_MEDIUM,
+            label = "IFS medium-term 0.1°",
+            forceNetwork = forceNetwork,
+            getCached = { cachedMediumMeta },
+            setCached = { cachedMediumMeta = it },
+            setLastKnown = { lastKnownIfsMediumMeta = it }
+        )
 
-    suspend fun getExtendedMetadata(): CDNMeteoMetadata? = metadataMutex.withLock {
-        val now = System.currentTimeMillis()
-        cachedExtendedMeta?.takeIf { now - it.timestampMs < METADATA_TTL_MS }?.let { return@withLock it.value }
+    suspend fun getLongTermMetadata(forceNetwork: Boolean = false): CDNMeteoMetadata? =
+        fetchMetadataEndpoint(
+            url = "$CDN_BASE_URL/aifs_long_term_metadata.json",
+            slot = META_SLOT_AIFS_LONG,
+            label = "AIFS long-term",
+            forceNetwork = forceNetwork,
+            getCached = { cachedLongMeta },
+            setCached = { cachedLongMeta = it },
+            setLastKnown = { lastKnownAifsLongMeta = it }
+        )
 
-        val url = "https://weatherdata.19374629.xyz/global_extended_forecast_metadata.json"
-        try {
-            val response = client.get(url)
-            if (response.status.value / 100 == 2) {
-                val meta = response.body<CDNMeteoMetadata>()
-                cachedExtendedMeta = TimedEntry(meta, now)
-                meta
-            } else {
-                Log.e("WeatherService", "Error fetching Extended metadata: ${response.status}")
-                throw Exception("Error fetching Extended metadata: ${response.status}")
-            }
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            Log.e("WeatherService", "Exception fetching Extended metadata: ${e.message}")
-            telemetryManager?.logException(e)
-            null
-        }
-    }
+    suspend fun getExtendedMetadata(forceNetwork: Boolean = false): CDNMeteoMetadata? =
+        getMediumTermMetadata(forceNetwork)
 
     suspend fun downloadShortTermMeta(lon: Double, lat: Double): CDNMeteoMetadata? {
         val useAROME = shouldUseAROME(lon, lat)
@@ -1219,13 +1441,20 @@ class WeatherService(
      * Télécharge une tranche binaire stricte (HTTP 206 Partial Content uniquement) en streaming,
      * afin d'interdire tout téléchargement accidentel du fichier complet (1,7 à 6 Go) si un proxy/CDN répond 200 OK.
      */
-    private suspend fun fetchRangeBytes(url: String, range: Pair<Long, Long>): ByteArray {
+    private suspend fun fetchRangeBytes(
+        url: String,
+        range: Pair<Long, Long>,
+        bypassCache: Boolean = false
+    ): ByteArray {
         val expectedLength = (range.second - range.first + 1L)
         val maxAllowedLength = max(expectedLength * 2L, 65_536L)
 
         return client.prepareGet(url) {
             header(HttpHeaders.Range, "bytes=${range.first}-${range.second}")
             header(HttpHeaders.AcceptEncoding, "identity")
+            if (bypassCache) {
+                header(HttpHeaders.CacheControl, "no-cache")
+            }
         }.execute { response ->
             if (response.status != HttpStatusCode.PartialContent) {
                 throw IllegalStateException("Expected 206 Partial Content for $url, got ${response.status}")
@@ -1239,35 +1468,124 @@ class WeatherService(
         }
     }
 
+    suspend fun fetchShortTermForecastPayload(
+        lon: Double,
+        lat: Double,
+        context: Context,
+        metadata: CDNMeteoMetadata? = null
+    ): FetchedBinaryForecast<ShortTermPointPayload>? {
+        return try {
+            val useAROME = shouldUseAROME(lon, lat)
+            val binUrl = if (useAROME) {
+                "$CDN_BASE_URL/arome_short_term.bin"
+            } else {
+                "$CDN_BASE_URL/ifs_short_term_0p1.bin"
+            }
+            retryWithBackoff { attempt ->
+                val meta = if (attempt == 0) {
+                    metadata
+                        ?: (if (useAROME) getAromeMetadata() else getIfsMetadata())
+                        ?: throw IllegalStateException("Failed to get short-term metadata")
+                } else {
+                    (if (useAROME) getAromeMetadata(forceNetwork = true) else getIfsMetadata(forceNetwork = true))
+                        ?: metadata
+                        ?: throw IllegalStateException("Failed to refresh short-term metadata")
+                }
+                val range = getRangeForMetadata(lon, lat, meta)
+                val bytes = fetchRangeBytes(binUrl, range, bypassCache = attempt > 0)
+                val response = ShortTermPointPayload.parseFrom(bytes)
+                val runUTC = meta.latestRunDatetimeUtc.toEventLocalDateTime(context)
+                    ?: throw IllegalStateException("Unable to get LocalDateTime from the metadata")
+
+                FetchedBinaryForecast(response, runUTC, meta)
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.e("WeatherService", "Error in fetchShortTermForecastPayload: ${e.message}")
+            null
+        }
+    }
+
+    suspend fun fetchMediumTermForecastPayload(
+        lon: Double,
+        lat: Double,
+        context: Context,
+        metadata: CDNMeteoMetadata? = null
+    ): FetchedBinaryForecast<ExtendedForecastPointPayload>? {
+        return try {
+            retryWithBackoff { attempt ->
+                val meta = if (attempt == 0) {
+                    metadata
+                        ?: getMediumTermMetadata()
+                        ?: throw IllegalStateException("Failed to get medium-term metadata")
+                } else {
+                    getMediumTermMetadata(forceNetwork = true)
+                        ?: metadata
+                        ?: throw IllegalStateException("Failed to refresh medium-term metadata")
+                }
+                val range = getRangeForMetadata(lon, lat, meta)
+                val bytes = fetchRangeBytes(
+                    "$CDN_BASE_URL/ifs_medium_term_0p1.bin",
+                    range,
+                    bypassCache = attempt > 0
+                )
+                val response = ExtendedForecastPointPayload.parseFrom(bytes)
+                val runUTC = meta.latestRunDatetimeUtc.toEventLocalDateTime(context)
+                    ?: throw IllegalStateException("Unable to get LocalDateTime from the metadata")
+
+                FetchedBinaryForecast(response, runUTC, meta)
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.e("WeatherService", "Error in fetchMediumTermForecastPayload: ${e.message}")
+            null
+        }
+    }
+
+    suspend fun fetchLongTermForecastPayload(
+        lon: Double,
+        lat: Double,
+        context: Context,
+        metadata: CDNMeteoMetadata? = null
+    ): FetchedBinaryForecast<ExtendedForecastPointPayload>? {
+        return try {
+            retryWithBackoff { attempt ->
+                val meta = if (attempt == 0) {
+                    metadata
+                        ?: getLongTermMetadata()
+                        ?: throw IllegalStateException("Failed to get long-term metadata")
+                } else {
+                    getLongTermMetadata(forceNetwork = true)
+                        ?: metadata
+                        ?: throw IllegalStateException("Failed to refresh long-term metadata")
+                }
+                val range = getRangeForMetadata(lon, lat, meta)
+                val bytes = fetchRangeBytes(
+                    "$CDN_BASE_URL/aifs_long_term.bin",
+                    range,
+                    bypassCache = attempt > 0
+                )
+                val response = ExtendedForecastPointPayload.parseFrom(bytes)
+                val runUTC = meta.latestRunDatetimeUtc.toEventLocalDateTime(context)
+                    ?: throw IllegalStateException("Unable to get LocalDateTime from the metadata")
+
+                FetchedBinaryForecast(response, runUTC, meta)
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.e("WeatherService", "Error in fetchLongTermForecastPayload: ${e.message}")
+            null
+        }
+    }
+
     suspend fun getShortTermForecast(
         lon: Double,
         lat: Double,
         context: Context,
         metadata: CDNMeteoMetadata? = null
     ): Pair<ShortTermPointPayload, LocalDateTime>? {
-        return try {
-            val useAROME = shouldUseAROME(lon, lat)
-            val meta = metadata
-                ?: (if (useAROME) getAromeMetadata() else getIfsMetadata())
-                ?: throw Exception("Failed to get short-term metadata")
-            val range = getRangeForLocation(lon, lat, meta.pointByteSize)
-            val binUrl = if (useAROME) {
-                "https://weatherdata.19374629.xyz/arome_short_term.bin"
-            } else {
-                "https://weatherdata.19374629.xyz/ifs_short_term.bin"
-            }
-
-            val bytes = fetchRangeBytes(binUrl, range)
-            val response = ShortTermPointPayload.parseFrom(bytes)
-            val runUTC = meta.latestRunDatetimeUtc.toEventLocalDateTime(context)
-                ?: throw Exception("Unable to get LocalDateTime from the metadata")
-
-            Pair(response, runUTC)
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            Log.e("WeatherService", "Error in getShortTermForecast: ${e.message}")
-            null
-        }
+        return fetchShortTermForecastPayload(lon, lat, context, metadata)
+            ?.let { Pair(it.payload, it.runUtc) }
     }
 
     suspend fun getExtendedForecast(
@@ -1276,22 +1594,8 @@ class WeatherService(
         context: Context,
         metadata: CDNMeteoMetadata? = null
     ): Pair<ExtendedForecastPointPayload, LocalDateTime>? {
-        return try {
-            val meta = metadata ?: getExtendedMetadata() ?: throw Exception("Failed to get metadata from extended forecast")
-            val range = getRangeForLocation(lon, lat, meta.pointByteSize, true)
-
-            val bytes = fetchRangeBytes("https://weatherdata.19374629.xyz/global_extended_forecast.bin", range)
-            val response = ExtendedForecastPointPayload.parseFrom(bytes)
-
-            val runUTC = meta.latestRunDatetimeUtc.toEventLocalDateTime(context)
-                ?: throw Exception("Unable to get LocalDateTime from the metadata")
-
-            Pair(response, runUTC)
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            Log.e("WeatherService", "Error in getExtendedForecast: ${e.message}")
-            null
-        }
+        return fetchMediumTermForecastPayload(lon, lat, context, metadata)
+            ?.let { Pair(it.payload, it.runUtc) }
     }
 
     fun parseCurrentWeatherData(response: List<WeatherApiResponse>): List<CurrentWeatherReading>? {

@@ -20,8 +20,8 @@ import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
+import fr.matthstudio.themeteo.utilClasses.roundToInt
 import kotlinx.serialization.Serializable
-import kotlin.math.roundToInt
 
 class ProtobufVersionIncompatibleException(val targetVersion: Int) : Exception("Protobuf payload version $targetVersion is incompatible with this client app version.")
 
@@ -420,14 +420,14 @@ object BinaryDecoder {
         val floats = senario.packedFloatsF16
         val bytes = senario.packedBytesI8
         val nSteps = 4
-        val shift = Math.round(long / 90.0f).coerceIn(-2, 2)
+        val shift = (long / 90.0f).roundToInt().coerceIn(-2, 2)
         val offsets = intArrayOf(
             0 - 6 * shift,
             6 - 6 * shift,
             12 - 6 * shift,
             18 - 6 * shift
         )
-        val localOffsetHours = Math.round(long / 15.0f).toInt().coerceIn(-12, 14)
+        val localOffsetHours = (long / 15.0f).roundToInt().coerceIn(-12, 14)
 
         val steps = (0 until nSteps).map { i ->
             val utcTime = zeroZeroZulu.plusHours(dayNumber * 24L + offsets[i])
@@ -536,22 +536,15 @@ object BinaryDecoder {
 
         // Détection automatique du pas de température (AROME = 0.5°C, IFS/autres = 1.0°C)
         val isArome = payload.modelName.equals("AROME", ignoreCase = true)
-        val allSteps = payload.stepsList.map { parseShortTermStep(it, midnightUTC, isArome) }
-
-        val zoneId = ZoneId.systemDefault()
-        val midnightLocal = LocalDateTime.now(zoneId).toLocalDate().atStartOfDay()
-        val endWindowLocal = midnightLocal.plusHours(48)
-
-        val filteredSteps = allSteps.filter { step ->
-            val stepLocal = step.time.atZone(ZoneId.of("UTC")).withZoneSameInstant(zoneId).toLocalDateTime()
-            !stepLocal.isBefore(midnightLocal) && stepLocal.isBefore(endWindowLocal)
-        }
+        val allSteps = payload.stepsList
+            .map { parseShortTermStep(it, midnightUTC, isArome) }
+            .sortedBy { it.time }
 
         return ShortTermForecastUI(
             latitude = payload.latitude,
             longitude = payload.longitude,
             runHour = runUTC,
-            steps = filteredSteps
+            steps = allSteps
         )
     }
 
@@ -572,13 +565,14 @@ object BinaryDecoder {
         val filteredMedSteps = medSteps.filter { step ->
             val stepLocal = step.time.atZone(ZoneId.of("UTC")).withZoneSameInstant(zoneId).toLocalDateTime()
             !stepLocal.isBefore(midnightLocal)
-        }
+        }.sortedBy { it.time }
 
         val longTermDays = mutableListOf<DailySynopticForecastUI>()
         for (i in payload.longTermDaysList) {
             val parsedDay = parseLongTermDay(i, midnightUTC, payload.longitude, version) ?: continue
             longTermDays.add(parsedDay)
         }
+        longTermDays.sortBy { it.dayNumber }
 
         @Suppress("DEPRECATION")
         return ExtendedForecastUI(

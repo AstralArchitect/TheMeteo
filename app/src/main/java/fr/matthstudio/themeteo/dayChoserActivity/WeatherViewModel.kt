@@ -38,7 +38,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.LocalDate
-import kotlin.math.roundToInt
+import fr.matthstudio.themeteo.utilClasses.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
@@ -137,7 +137,7 @@ class WeatherViewModel(
         resolveCoords(loc, gps)
     }.distinctUntilChanged().flatMapLatest { coords ->
         if (coords != null) {
-            weatherParser.getDaily(LocalDate.now(), 14, coords.latitude, coords.longitude)
+            weatherParser.getDaily(LocalDate.now(), 14, coords.latitude, coords.longitude, keepObserving = true)
         } else {
             flowOf(WeatherDataState.Loading)
         }
