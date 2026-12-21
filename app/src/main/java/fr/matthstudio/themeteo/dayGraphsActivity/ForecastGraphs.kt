@@ -317,7 +317,6 @@ fun GenericGraphGlobal(
         if (forecast.isEmpty()) return@Box
 
         val isBarChart = graphType == GraphType.PRECIPITATION || graphType == GraphType.RAIN || graphType == GraphType.SNOWFALL
-        val isCompact = contentHeight < 100.dp
 
         val hasCondPrecip = condForecast != null && condForecast.indices.any { i ->
             condForecast[i].toFloat() > forecast[i].toFloat() + 0.02f
@@ -335,7 +334,7 @@ fun GenericGraphGlobal(
         val hasQ90Precip = isQ90DistinctList.any { it }
 
         val extraTopDp = (if (hasCondPrecip) 16.dp else 0.dp) + (if (hasQ90Precip) 18.dp else 0.dp)
-        val effectiveHeight = if (!isCompact && isBarChart) contentHeight + extraTopDp else contentHeight
+        val effectiveHeight = if (isBarChart) contentHeight + extraTopDp else contentHeight
 
         val textColor: Int = AndroidColor.rgb(
             MaterialTheme.colorScheme.onBackground.red,
@@ -349,14 +348,10 @@ fun GenericGraphGlobal(
                 .height(effectiveHeight)
         ) {
             val xPadding = 20.dp.toPx()
-            val yPaddingBottom = if (isCompact) 20.dp.toPx() else 28.dp.toPx()
-            val yPaddingTop = if (isCompact) {
-                16.dp.toPx()
-            } else {
-                (24.dp +
-                    (if (isBarChart && hasCondPrecip) 14.dp else 0.dp) +
-                    (if (isBarChart && hasQ90Precip) 16.dp else 0.dp)).toPx()
-            }
+            val yPaddingBottom = 28.dp.toPx()
+            val yPaddingTop = (24.dp +
+                (if (isBarChart && hasCondPrecip) 14.dp else 0.dp) +
+                (if (isBarChart && hasQ90Precip) 16.dp else 0.dp)).toPx()
 
             var maxValue = forecast.maxOf { if (roundToInt) it.toDouble().roundToInt().toDouble() else it.toDouble() }
             if (hasCondPrecip) {
@@ -384,12 +379,12 @@ fun GenericGraphGlobal(
             val xStep = (canvasWidth - 2 * xPadding) / (totalSteps - 1).coerceAtLeast(1)
             val yScale = (size.height - (yPaddingBottom + yPaddingTop)) / (maxValue - minValue).coerceAtLeast(1.0)
 
-            val mainBarTextPx = (if (isCompact) 10.dp else 13.dp).toPx()
-            val condTextPx = (if (isCompact) 9.dp else 11.5.dp).toPx()
-            val q90TextPx = (if (isCompact) 8.5.dp else 10.5.dp).toPx()
-            val lineValueTextPx = (if (isCompact) 10.5.dp else 13.5.dp).toPx()
-            val timeTextPx = (if (isCompact) 10.dp else 13.dp).toPx()
-            val timeBaselineY = size.height - (if (isCompact) 4.dp else 6.dp).toPx()
+            val mainBarTextPx = 17.dp.toPx()
+            val condTextPx = 15.dp.toPx()
+            val q90TextPx = 13.dp.toPx()
+            val lineValueTextPx = 17.dp.toPx()
+            val timeTextPx = 17.dp.toPx()
+            val timeBaselineY = size.height - 6.dp.toPx()
 
             if (isBarChart) {
                 val yZero = (size.height - yPaddingBottom - ((0.0 - minValue) * yScale)).toFloat()
@@ -398,8 +393,8 @@ fun GenericGraphGlobal(
                 val zeroStubHeight = 1.5.dp.toPx()
                 val minBarHeight = 2.5.dp.toPx()
                 val labelOffset = 4.dp.toPx()
-                val condGap = (if (isCompact) 10.dp else 14.dp).toPx()
-                val q90Gap = (if (isCompact) 9.5.dp else 12.5.dp).toPx()
+                val condGap = 14.dp.toPx()
+                val q90Gap = 12.5.dp.toPx()
                 val topFloorY = q90TextPx + 2.dp.toPx()
                 val cutoutPad = 3.dp.toPx()
 
@@ -823,13 +818,14 @@ fun WindVectors(
 
 @Composable
 fun WeatherIconGraphGlobal(
+    modifier: Modifier = Modifier,
     forecast: WeatherDataState,
     scrollState: ScrollState = rememberScrollState(),
     userSettings: UserSettings,
     isBatterySaverActive: Boolean,
-    contentWidth: Dp = 1250.dp,
-    showPairsOnly: Boolean = false,
-    modifier: Modifier = Modifier
+    contentWidth: Dp,
+    iconSize: Dp? = null,
+    showPairsOnly: Boolean = false
 ) {
     val animated = userSettings.enableAnimatedIcons && !isBatterySaverActive
     val rawHourlyList: List<Pair<LocalDateTime, Int>>? = when (forecast) {
@@ -853,20 +849,21 @@ fun WeatherIconGraphGlobal(
         coords?.let { (lat, lon) -> FullSunCalculator(lat, lon) }
     }
 
+    if (hourlyList.isNullOrEmpty()) return
+
     val density = LocalDensity.current
-    val iconsSize: Dp = if (!showPairsOnly) 63.6.dp else 57.82.dp
     val xPaddingPx = with(density) { 20.dp.toPx() }
+    val canvasWidthPx = with(density) { contentWidth.toPx() }
+    val xStepPx = (canvasWidthPx - 2 * xPaddingPx) / (hourlyList.size - 1).coerceAtLeast(1)
+    val xStepDp = with(density) { xStepPx.toDp() }
+    val resolvedIconSize: Dp = iconSize ?: xStepDp.coerceIn(40.dp, 68.dp)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .horizontalScroll(scrollState),
     ) {
-        Box(modifier = Modifier.width(contentWidth)) {
-            if (hourlyList.isNullOrEmpty()) return@Box
-
-            val canvasWidthPx = with(density) { contentWidth.toPx() }
-            val xStepPx = (canvasWidthPx - 2 * xPaddingPx) / (hourlyList.size - 1).coerceAtLeast(1)
+        Box(modifier = Modifier.width(contentWidth).height(resolvedIconSize)) {
             val fallbackDailySunMap = mutableMapOf<LocalDate, DailySunData>()
 
             for ((i, step) in hourlyList.withIndex()) {
@@ -886,13 +883,13 @@ fun WeatherIconGraphGlobal(
                     stepTime.isBefore(dailySun.sunrise) || stepTime.isAfter(dailySun.sunset)
                 } else {
                     val hour = stepTime.hour
-                    hour < 7 || hour >= 21
+                    hour !in 7..<21
                 }
 
                 Box(
                     modifier = Modifier
-                        .offset(x = xPosDp - (iconsSize / 2))
-                        .size(iconsSize),
+                        .offset(x = xPosDp - (resolvedIconSize / 2))
+                        .size(resolvedIconSize),
                     contentAlignment = Alignment.Center
                 ) {
                     if (weatherWord != null) {
@@ -920,7 +917,8 @@ fun WeatherIconGraph(
     modifier: Modifier = Modifier,
     viewModel: WeatherViewModel,
     scrollState: ScrollState = rememberScrollState(),
-    contentWidth: Dp = 1250.dp
+    contentWidth: Dp = 1250.dp,
+    iconSize: Dp? = null
 ) {
     val forecast by viewModel.hourlyForecast.collectAsState()
     val userSettings by viewModel.userSettings.collectAsState()
@@ -928,13 +926,14 @@ fun WeatherIconGraph(
     val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
 
     WeatherIconGraphGlobal(
-        forecast,
-        scrollState,
-        settings,
-        isBatterySaverActive,
-        contentWidth,
-        false,
-        modifier = modifier
+        modifier = modifier,
+        forecast = forecast,
+        scrollState = scrollState,
+        userSettings = settings,
+        isBatterySaverActive = isBatterySaverActive,
+        contentWidth = contentWidth,
+        iconSize = iconSize,
+        showPairsOnly = false,
     )
 }
 

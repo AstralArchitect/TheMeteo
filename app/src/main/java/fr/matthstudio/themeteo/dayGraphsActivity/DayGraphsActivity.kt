@@ -228,6 +228,7 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                         viewModel = viewModel,
                         scrollState = scrollState,
                         contentWidth = contentWidth,
+                        iconSize = 65.dp
                     )
                 }
 
@@ -581,7 +582,7 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                                         graphType = GraphType.SNOWFALL,
                                         graphColor = Color(0xFFFFFFFF),
                                         scrollState = scrollState,
-                                        contentWidth = contentWidth
+                                        contentWidth = contentWidth,
                                     )
                                     Spacer(modifier = Modifier.height(16.dp))
                                 }

@@ -391,8 +391,8 @@ fun HourlyForecastCard(hourlyForecast: WeatherDataState, context: Context, viewM
             }
 
             val userSettings by viewModel.userSettings.collectAsState()
-            val tempUnit = userSettings?.temperatureUnit ?: TemperatureUnit.CELSIUS
-            val windUnit = userSettings?.windUnit ?: WindUnit.KPH
+            val tempUnit = userSettings.temperatureUnit
+            val windUnit = userSettings.windUnit
             when (variable) {
                 ChosenVar.TEMPERATURE -> GenericGraph(
                     viewModel,
@@ -438,7 +438,7 @@ fun HourlyForecastCard(hourlyForecast: WeatherDataState, context: Context, viewM
             )
 
             if (variable != ChosenVar.WIND)
-                WeatherIconGraph(viewModel, null, scrollState = scrollState)
+                WeatherIconGraph(viewModel, null, scrollState = scrollState, iconSize = 70.dp)
 
             Row(
                 modifier = Modifier
@@ -935,7 +935,7 @@ fun DailyForecastCard(
                                             Color(0xFFFFF176),
                                             scrollState = scrollState,
                                             contentWidth = 700.dp,
-                                            contentHeight = 80.dp,
+                                            contentHeight = 100.dp,
                                             compactHourFormat = false
                                         )
                                         ChosenVar.APPARENT_TEMPERATURE -> AdvancedGraph(
@@ -947,7 +947,7 @@ fun DailyForecastCard(
                                             Color(0xFFFFB300),
                                             scrollState = scrollState,
                                             contentWidth = 700.dp,
-                                            contentHeight = 80.dp,
+                                            contentHeight = 100.dp,
                                             compactHourFormat = false
                                         )
                                         ChosenVar.PRECIPITATION -> AdvancedGraph(
@@ -959,7 +959,7 @@ fun DailyForecastCard(
                                             Color(0xFF039BE5),
                                             scrollState = scrollState,
                                             contentWidth = 700.dp,
-                                            contentHeight = 80.dp,
+                                            contentHeight = 100.dp,
                                             compactHourFormat = false
                                         )
                                         ChosenVar.WIND -> AdvancedGraph(
@@ -971,17 +971,18 @@ fun DailyForecastCard(
                                             Color(0xFF7CB342),
                                             scrollState = scrollState,
                                             contentWidth = 700.dp,
-                                            contentHeight = 80.dp,
+                                            contentHeight = 100.dp,
                                             compactHourFormat = false
                                         )
                                     }
 
                                     WeatherIconGraph(
-                                        viewModel,
-                                        state,
-                                        scrollState,
-                                        700.dp,
-                                        true
+                                        viewModel = viewModel,
+                                        forecast = state,
+                                        scrollState = scrollState,
+                                        contentWidth = 700.dp,
+                                        showPairsOnly = true,
+                                        iconSize = 70.dp
                                     )
 
                                     Row(
@@ -1070,11 +1071,12 @@ fun DailyForecastCard(
                                         )
                                     }
                                     WeatherIconGraph(
-                                        viewModel,
-                                        state,
-                                        scrollState,
-                                        520.dp,
-                                        false
+                                        viewModel = viewModel,
+                                        forecast = state,
+                                        scrollState = scrollState,
+                                        contentWidth = 520.dp,
+                                        showPairsOnly = false,
+                                        iconSize = 70.dp
                                     )
                                     Row(
                                         modifier = Modifier
@@ -1089,7 +1091,7 @@ fun DailyForecastCard(
 
                                             OutlinedButton(
                                                 modifier = Modifier
-                                                    .padding(4.dp),
+                                                    .padding(horizontal = 4.dp),
                                                 enabled = !isSelected,
                                                 onClick = { variable = buttonVariable }
                                             ) {

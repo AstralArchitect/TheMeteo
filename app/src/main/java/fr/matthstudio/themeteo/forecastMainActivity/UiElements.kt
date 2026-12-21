@@ -1134,7 +1134,7 @@ fun LocationPermissionHandler(
                     GlanceAppWidgetManager(context).getGlanceIds(TodayTomorrowWeatherWidget::class.java).isNotEmpty()
 
             // Only suggest background location if widgets exist and we haven't asked yet
-            val settings = viewModel.userSettings.value ?: return@LaunchedEffect
+            val settings = viewModel.userSettings.value
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
                 backgroundLocationPermissionState?.status?.isGranted == false &&
                 !settings.backgroundLocationAsked &&
@@ -1247,21 +1247,23 @@ fun WeatherIconGraph(
     forecast: WeatherDataState?,
     scrollState: ScrollState = rememberScrollState(),
     contentWidth: Dp = 1250.dp,
+    iconSize: Dp? = null,
     showPairsOnly: Boolean = false
 ) {
     // Get the forecast
     val defaultForecast by viewModel.next24hForecast.collectAsState()
     val userSettings by viewModel.userSettings.collectAsState()
-    val settings = userSettings ?: return
+    val settings = userSettings
     val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
 
     WeatherIconGraphGlobal(
-        forecast ?: defaultForecast,
-        scrollState,
-        settings,
-        isBatterySaverActive,
-        contentWidth,
-        showPairsOnly
+        forecast = forecast ?: defaultForecast,
+        scrollState = scrollState,
+        userSettings = settings,
+        isBatterySaverActive = isBatterySaverActive,
+        contentWidth = contentWidth,
+        iconSize = iconSize,
+        showPairsOnly = showPairsOnly
     )
 }
 
