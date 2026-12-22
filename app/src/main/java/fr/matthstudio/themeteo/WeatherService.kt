@@ -462,6 +462,8 @@ class WeatherService(
         const val CDN_BASE_URL = "https://weatherdata.19374629.xyz"
         const val AROME_BIN_FILE = "arome_short_term.bin"
         const val AROME_META_FILE = "arome_short_term_metadata.json"
+        const val ARPEGE_BIN_FILE = "arpege_short_term.bin"
+        const val ARPEGE_META_FILE = "arpege_short_term_metadata.json"
         const val IFS_SHORT_BIN_FILE = "ifs_short_term_0p1.bin"
         const val IFS_SHORT_META_FILE = "ifs_short_term_0p1_metadata.json"
         const val IFS_MEDIUM_BIN_FILE = "ifs_medium_term_0p1.bin"
@@ -474,9 +476,11 @@ class WeatherService(
         private const val ENV_FORECAST_TTL_MS = 60 * 60 * 1000L
         private const val RAIN_WITHIN_HOUR_TTL_MS = 4 * 60 * 1000L
         private const val METADATA_TTL_MS = 2 * 60 * 1000L
+        private const val ARPEGE_FALLBACK_COOLDOWN_MS = 10 * 60 * 1000L
         private const val POLICY_TTL_MS = 30 * 60 * 1000L
         private const val NO_DEPT_SENTINEL = "__NONE__"
         private const val META_SLOT_AROME = "arome_short"
+        private const val META_SLOT_ARPEGE = "arpege_short"
         private const val META_SLOT_IFS_SHORT = "ifs_short_0p1"
         private const val META_SLOT_IFS_MEDIUM = "ifs_medium_0p1"
         private const val META_SLOT_AIFS_LONG = "aifs_long"
@@ -491,6 +495,12 @@ class WeatherService(
             val rowY = ((55.4 - lat) / 0.025).roundToInt().coerceIn(0, 716)
             val colX = ((lon + 12.0) / 0.025).roundToInt().coerceIn(0, 1120)
             return rowY.toLong() * 1121L + colX.toLong()
+        }
+
+        private fun computeArpegeIndex(lon: Double, lat: Double): Long {
+            val rowY = ((72.0 - lat) / 0.1).roundToInt().coerceIn(0, 520)
+            val colX = ((lon + 32.0) / 0.1).roundToInt().coerceIn(0, 740)
+            return rowY.toLong() * 741L + colX.toLong()
         }
 
         private fun computeGlobal0p25Index(lon: Double, lat: Double): Long {
@@ -517,10 +527,10 @@ class WeatherService(
                 val colX = if (wrapsGlobe) ((rawCol % nLon) + nLon) % nLon else rawCol.coerceIn(0, nLon - 1)
                 return rowY.toLong() * nLon.toLong() + colX.toLong()
             }
-            return if (metadata.model.equals("arome", ignoreCase = true)) {
-                computeAromeIndex(lon, lat)
-            } else {
-                computeGlobal0p25Index(lon, lat)
+            return when {
+                metadata.model.equals("arome", ignoreCase = true) -> computeAromeIndex(lon, lat)
+                metadata.model.equals("arpege", ignoreCase = true) -> computeArpegeIndex(lon, lat)
+                else -> computeGlobal0p25Index(lon, lat)
             }
         }
 
@@ -647,6 +657,7 @@ class WeatherService(
 
     private val metadataMutex = Mutex()
     private var cachedAromeMeta: TimedEntry<CDNMeteoMetadata>? = null
+    private var cachedArpegeMeta: TimedEntry<CDNMeteoMetadata>? = null
     private var cachedIfsMeta: TimedEntry<CDNMeteoMetadata>? = null
     private var cachedMediumMeta: TimedEntry<CDNMeteoMetadata>? = null
     private var cachedLongMeta: TimedEntry<CDNMeteoMetadata>? = null
@@ -654,11 +665,15 @@ class WeatherService(
     @Volatile
     private var lastKnownAromeMeta: CDNMeteoMetadata? = loadMetadataSnapshot(META_SLOT_AROME)
     @Volatile
+    private var lastKnownArpegeMeta: CDNMeteoMetadata? = loadMetadataSnapshot(META_SLOT_ARPEGE)
+    @Volatile
     private var lastKnownIfsShortMeta: CDNMeteoMetadata? = loadMetadataSnapshot(META_SLOT_IFS_SHORT)
     @Volatile
     private var lastKnownIfsMediumMeta: CDNMeteoMetadata? = loadMetadataSnapshot(META_SLOT_IFS_MEDIUM)
     @Volatile
     private var lastKnownAifsLongMeta: CDNMeteoMetadata? = loadMetadataSnapshot(META_SLOT_AIFS_LONG)
+    @Volatile
+    private var arpegeFallbackUntilMs: Long = 0L
 
     private fun getMetadataSnapshotDir(): File? {
         val ctx = appContext ?: return null
@@ -700,6 +715,7 @@ class WeatherService(
     }
 
     private fun getKnownAromeMetadata(): CDNMeteoMetadata? = cachedAromeMeta?.value ?: lastKnownAromeMeta
+    private fun getKnownArpegeMetadata(): CDNMeteoMetadata? = cachedArpegeMeta?.value ?: lastKnownArpegeMeta
     private fun getKnownIfsShortMetadata(): CDNMeteoMetadata? = cachedIfsMeta?.value ?: lastKnownIfsShortMeta
     private fun getKnownMediumMetadata(): CDNMeteoMetadata? = cachedMediumMeta?.value ?: lastKnownIfsMediumMeta
     private fun getKnownLongMetadata(): CDNMeteoMetadata? = cachedLongMeta?.value ?: lastKnownAifsLongMeta
@@ -709,9 +725,11 @@ class WeatherService(
 
     fun clearVolatileCaches() {
         cachedAromeMeta = null
+        cachedArpegeMeta = null
         cachedIfsMeta = null
         cachedMediumMeta = null
         cachedLongMeta = null
+        arpegeFallbackUntilMs = 0L
         cachedVigilanceMap = null
         airQualityCache.clear()
         airQualityForecastCache.clear()
@@ -1250,13 +1268,57 @@ class WeatherService(
         }
     }
 
+    enum class ShortTermSource(val modelLabel: String) {
+        IFS("IFS"),
+        AROME("AROME"),
+        ARPEGE("ARPEGE")
+    }
+
+    private fun sourceFromMetadata(meta: CDNMeteoMetadata, lon: Double, lat: Double): ShortTermSource {
+        return when (meta.model.lowercase()) {
+            "arome" -> ShortTermSource.AROME
+            "arpege" -> ShortTermSource.ARPEGE
+            "ifs", "ifs_0p1" -> ShortTermSource.IFS
+            else -> resolveShortTermSource(lon, lat)
+        }
+    }
+
+    private fun binFileForSource(source: ShortTermSource): String {
+        return when (source) {
+            ShortTermSource.AROME -> AROME_BIN_FILE
+            ShortTermSource.ARPEGE -> ARPEGE_BIN_FILE
+            ShortTermSource.IFS -> IFS_SHORT_BIN_FILE
+        }
+    }
+
+    fun shouldUseARPEGE(lon: Double, lat: Double): Boolean {
+        if (System.currentTimeMillis() < arpegeFallbackUntilMs) {
+            return false
+        }
+        val bounds = getKnownArpegeMetadata()?.bounds
+        return if (bounds != null) {
+            bounds.contains(lat, lon)
+        } else {
+            lat in 20.0..72.0 && lon in -32.0..42.0
+        }
+    }
+
+    fun resolveShortTermSource(lon: Double, lat: Double): ShortTermSource {
+        return when {
+            shouldUseAROME(lon, lat) -> ShortTermSource.AROME
+            shouldUseARPEGE(lon, lat) -> ShortTermSource.ARPEGE
+            else -> ShortTermSource.IFS
+        }
+    }
+
     private fun buildTierLookup(
         lon: Double,
         lat: Double,
         meta: CDNMeteoMetadata?,
         binFileName: String,
         metaFileName: String,
-        isArome: Boolean
+        isArome: Boolean,
+        isArpege: Boolean = false
     ): GridPointLookup {
         val vm = meta?.variableMesh
         val index: Long
@@ -1281,6 +1343,13 @@ class WeatherService(
             isVariableMesh = false
             isHighRes = null
             resolutionDeg = meta?.bounds?.resolution ?: 0.025
+        } else if (isArpege && (meta?.bounds == null || meta.spatialShape == null || meta.spatialShape.size < 2)) {
+            rowY = ((72.0 - lat) / 0.1).roundToInt().coerceIn(0, 520)
+            colX = ((lon + 32.0) / 0.1).roundToInt().coerceIn(0, 740)
+            index = meta?.let { computePointIndex(lon, lat, it) } ?: computeArpegeIndex(lon, lat)
+            isVariableMesh = false
+            isHighRes = null
+            resolutionDeg = 0.1
         } else {
             val shape = meta?.spatialShape
             val bounds = meta?.bounds
@@ -1324,10 +1393,14 @@ class WeatherService(
         )
     }
 
-    fun resolveShortTermLookup(lon: Double, lat: Double): GridPointLookup {
-        val useArome = shouldUseAROME(lon, lat)
-        return if (useArome) {
-            buildTierLookup(
+    fun resolveShortTermLookup(
+        lon: Double,
+        lat: Double,
+        sourceOverride: ShortTermSource? = null
+    ): GridPointLookup {
+        val source = sourceOverride ?: resolveShortTermSource(lon, lat)
+        return when (source) {
+            ShortTermSource.AROME -> buildTierLookup(
                 lon = lon,
                 lat = lat,
                 meta = getKnownAromeMetadata(),
@@ -1335,8 +1408,16 @@ class WeatherService(
                 metaFileName = AROME_META_FILE,
                 isArome = true
             )
-        } else {
-            buildTierLookup(
+            ShortTermSource.ARPEGE -> buildTierLookup(
+                lon = lon,
+                lat = lat,
+                meta = getKnownArpegeMetadata(),
+                binFileName = ARPEGE_BIN_FILE,
+                metaFileName = ARPEGE_META_FILE,
+                isArome = false,
+                isArpege = true
+            )
+            ShortTermSource.IFS -> buildTierLookup(
                 lon = lon,
                 lat = lat,
                 meta = getKnownIfsShortMetadata(),
@@ -1385,11 +1466,12 @@ class WeatherService(
     }
 
     fun resolveShortCacheKeySync(lon: Double, lat: Double): String? {
-        return if (shouldUseAROME(lon, lat)) {
-            getKnownAromeMetadata()?.let { buildGridCacheKey(lon, lat, it) }
+        return when (resolveShortTermSource(lon, lat)) {
+            ShortTermSource.AROME -> getKnownAromeMetadata()?.let { buildGridCacheKey(lon, lat, it) }
                 ?: "reg_arome_717x1121_${computeAromeIndex(lon, lat)}"
-        } else {
-            getKnownIfsShortMetadata()?.let { buildGridCacheKey(lon, lat, it) }
+            ShortTermSource.ARPEGE -> getKnownArpegeMetadata()?.let { buildGridCacheKey(lon, lat, it) }
+                ?: "reg_arpege_521x741_${computeArpegeIndex(lon, lat)}"
+            ShortTermSource.IFS -> getKnownIfsShortMetadata()?.let { buildGridCacheKey(lon, lat, it) }
         }
     }
 
@@ -1402,8 +1484,8 @@ class WeatherService(
             ?: "reg_aifs_long_term_721x1440_${computeGlobal0p25Index(lon, lat)}"
     }
 
-    fun isHighResShortPointSync(lon: Double, lat: Double): Boolean? {
-        if (shouldUseAROME(lon, lat)) return true
+    fun isHighResShortPointSync(lon: Double, lat: Double, forceIfs: Boolean = false): Boolean? {
+        if (!forceIfs && resolveShortTermSource(lon, lat) != ShortTermSource.IFS) return true
         val vm = getKnownIfsShortMetadata()?.variableMesh ?: return null
         return MeshFormulaEvaluator.lookup(lat, lon, vm).isHighRes
     }
@@ -1501,6 +1583,29 @@ class WeatherService(
             setLastKnown = { lastKnownAromeMeta = it }
         )
 
+    suspend fun getArpegeMetadata(forceNetwork: Boolean = false): CDNMeteoMetadata? {
+        val now = System.currentTimeMillis()
+        if (!forceNetwork && now < arpegeFallbackUntilMs) {
+            return null
+        }
+        val meta = fetchMetadataEndpoint(
+            url = "$CDN_BASE_URL/$ARPEGE_META_FILE",
+            slot = META_SLOT_ARPEGE,
+            label = "ARPEGE 0.1°",
+            forceNetwork = forceNetwork,
+            getCached = { cachedArpegeMeta },
+            setCached = { cachedArpegeMeta = it },
+            setLastKnown = { lastKnownArpegeMeta = it }
+        )
+        if (meta != null) {
+            arpegeFallbackUntilMs = 0L
+        } else {
+            Log.w("WeatherService", "ARPEGE metadata unavailable, falling back to IFS for 10m")
+            arpegeFallbackUntilMs = System.currentTimeMillis() + ARPEGE_FALLBACK_COOLDOWN_MS
+        }
+        return meta
+    }
+
     /**
      * Vérifie si les coordonnées fournies sont situées dans le domaine de France
      * défini par les métadonnées AROME (bounds : latMin <= lat <= latMax && lonMin <= lon <= lonMax).
@@ -1564,8 +1669,11 @@ class WeatherService(
         getMediumTermMetadata(forceNetwork)
 
     suspend fun downloadShortTermMeta(lon: Double, lat: Double): CDNMeteoMetadata? {
-        val useAROME = shouldUseAROME(lon, lat)
-        return if (useAROME) getAromeMetadata() else getIfsMetadata()
+        return when (resolveShortTermSource(lon, lat)) {
+            ShortTermSource.AROME -> getAromeMetadata()
+            ShortTermSource.ARPEGE -> getArpegeMetadata() ?: getIfsMetadata()
+            ShortTermSource.IFS -> getIfsMetadata()
+        }
     }
 
     suspend fun downloadExtendedMeta(): CDNMeteoMetadata? {
@@ -1603,39 +1711,69 @@ class WeatherService(
         }
     }
 
+    private suspend fun fetchShortTermFromSource(
+        lon: Double,
+        lat: Double,
+        context: Context,
+        source: ShortTermSource,
+        initialMetadata: CDNMeteoMetadata?
+    ): FetchedBinaryForecast<ShortTermPointPayload> {
+        val binUrl = "$CDN_BASE_URL/${binFileForSource(source)}"
+        return retryWithBackoff { attempt ->
+            val meta = if (attempt == 0) {
+                initialMetadata ?: when (source) {
+                    ShortTermSource.AROME -> getAromeMetadata()
+                    ShortTermSource.ARPEGE -> getArpegeMetadata()
+                    ShortTermSource.IFS -> getIfsMetadata()
+                } ?: throw IllegalStateException("Failed to get ${source.modelLabel} short-term metadata")
+            } else {
+                when (source) {
+                    ShortTermSource.AROME -> getAromeMetadata(forceNetwork = true)
+                    ShortTermSource.ARPEGE -> getArpegeMetadata(forceNetwork = true)
+                    ShortTermSource.IFS -> getIfsMetadata(forceNetwork = true)
+                } ?: initialMetadata
+                    ?: throw IllegalStateException("Failed to refresh ${source.modelLabel} short-term metadata")
+            }
+            val range = getRangeForMetadata(lon, lat, meta)
+            val bytes = fetchRangeBytes(binUrl, range, bypassCache = attempt > 0)
+            val response = ShortTermPointPayload.parseFrom(bytes)
+            val runUTC = meta.latestRunDatetimeUtc.toEventLocalDateTime(context)
+                ?: throw IllegalStateException("Unable to get LocalDateTime from the metadata")
+
+            FetchedBinaryForecast(response, runUTC, meta)
+        }
+    }
+
     suspend fun fetchShortTermForecastPayload(
         lon: Double,
         lat: Double,
         context: Context,
         metadata: CDNMeteoMetadata? = null
     ): FetchedBinaryForecast<ShortTermPointPayload>? {
-        return try {
-            val useAROME = shouldUseAROME(lon, lat)
-            val binUrl = if (useAROME) {
-                "$CDN_BASE_URL/arome_short_term.bin"
-            } else {
-                "$CDN_BASE_URL/ifs_short_term_0p1.bin"
-            }
-            retryWithBackoff { attempt ->
-                val meta = if (attempt == 0) {
-                    metadata
-                        ?: (if (useAROME) getAromeMetadata() else getIfsMetadata())
-                        ?: throw IllegalStateException("Failed to get short-term metadata")
-                } else {
-                    (if (useAROME) getAromeMetadata(forceNetwork = true) else getIfsMetadata(forceNetwork = true))
-                        ?: metadata
-                        ?: throw IllegalStateException("Failed to refresh short-term metadata")
-                }
-                val range = getRangeForMetadata(lon, lat, meta)
-                val bytes = fetchRangeBytes(binUrl, range, bypassCache = attempt > 0)
-                val response = ShortTermPointPayload.parseFrom(bytes)
-                val runUTC = meta.latestRunDatetimeUtc.toEventLocalDateTime(context)
-                    ?: throw IllegalStateException("Unable to get LocalDateTime from the metadata")
+        val preferredSource = resolveShortTermSource(lon, lat)
+        val initialMeta = metadata ?: when (preferredSource) {
+            ShortTermSource.AROME -> getAromeMetadata()
+            ShortTermSource.ARPEGE -> getArpegeMetadata() ?: getIfsMetadata()
+            ShortTermSource.IFS -> getIfsMetadata()
+        } ?: return null
+        val activeSource = sourceFromMetadata(initialMeta, lon, lat)
 
-                FetchedBinaryForecast(response, runUTC, meta)
-            }
+        return try {
+            fetchShortTermFromSource(lon, lat, context, activeSource, initialMeta)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
+            if (activeSource == ShortTermSource.ARPEGE) {
+                Log.w("WeatherService", "ARPEGE bin fetch failed (${e.message}), falling back to IFS for 10m")
+                arpegeFallbackUntilMs = System.currentTimeMillis() + ARPEGE_FALLBACK_COOLDOWN_MS
+                return try {
+                    val ifsMeta = getIfsMetadata() ?: return null
+                    fetchShortTermFromSource(lon, lat, context, ShortTermSource.IFS, ifsMeta)
+                } catch (e2: Exception) {
+                    if (e2 is CancellationException) throw e2
+                    Log.e("WeatherService", "IFS fallback also failed: ${e2.message}")
+                    null
+                }
+            }
             Log.e("WeatherService", "Error in fetchShortTermForecastPayload: ${e.message}")
             null
         }

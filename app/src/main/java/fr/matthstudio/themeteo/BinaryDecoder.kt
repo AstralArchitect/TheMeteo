@@ -61,7 +61,8 @@ data class ShortTermForecastUI(
     val longitude: Float,
     @Serializable(with = LocalDateTimeSerializer::class)
     val runHour: LocalDateTime,
-    val steps: List<ShortTermStepUI>
+    val steps: List<ShortTermStepUI>,
+    val modelName: String = ""
 )
 
 /**
@@ -534,17 +535,19 @@ object BinaryDecoder {
             ZoneId.of("UTC")
         )
 
-        // Détection automatique du pas de température (AROME = 0.5°C, IFS/autres = 1.0°C)
-        val isArome = payload.modelName.equals("AROME", ignoreCase = true)
+        // Détection automatique du pas de température (AROME & ARPEGE = 0.5°C, IFS/autres = 1.0°C)
+        val isHalfDegreeTemp = payload.modelName.equals("AROME", ignoreCase = true) ||
+            payload.modelName.equals("ARPEGE", ignoreCase = true)
         val allSteps = payload.stepsList
-            .map { parseShortTermStep(it, midnightUTC, isArome) }
+            .map { parseShortTermStep(it, midnightUTC, isHalfDegreeTemp) }
             .sortedBy { it.time }
 
         return ShortTermForecastUI(
             latitude = payload.latitude,
             longitude = payload.longitude,
             runHour = runUTC,
-            steps = allSteps
+            steps = allSteps,
+            modelName = payload.modelName
         )
     }
 

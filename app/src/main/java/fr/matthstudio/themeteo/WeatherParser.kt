@@ -1220,20 +1220,29 @@ class WeatherParser(
         Location.distanceBetween(requestedLat, requestedLon, gridLat, gridLon, results)
         val distanceKm = results[0] / 1000.0
 
-        val useArome = weatherService.shouldUseAROME(lon, lat)
-        val shortTermModel = if (useArome) {
-            "AROME"
-        } else if (weatherService.isHighResShortPointSync(lon, lat) == false) {
-            "IFS 0.5°"
-        } else {
-            "IFS 0.1°"
+        val activeShortSource = when (shortTerm.modelName.uppercase()) {
+            "AROME" -> WeatherService.ShortTermSource.AROME
+            "ARPEGE" -> WeatherService.ShortTermSource.ARPEGE
+            "IFS", "IFS_0P1" -> WeatherService.ShortTermSource.IFS
+            else -> weatherService.resolveShortTermSource(lon, lat)
+        }
+        val shortTermModel = when (activeShortSource) {
+            WeatherService.ShortTermSource.AROME -> "AROME"
+            WeatherService.ShortTermSource.ARPEGE -> "ARPEGE"
+            WeatherService.ShortTermSource.IFS -> {
+                if (weatherService.isHighResShortPointSync(lon, lat, forceIfs = true) == false) {
+                    "IFS 0.5°"
+                } else {
+                    "IFS 0.1°"
+                }
+            }
         }
         val medIfsLabel = if (weatherService.isHighResMediumPointSync(lon, lat) == false) {
             "IFS 0.5°"
         } else {
             "IFS 0.1°"
         }
-        val extendedModel = if (useArome) "$medIfsLabel + AIFS" else "AIFS"
+        val extendedModel = if (activeShortSource == WeatherService.ShortTermSource.IFS) "AIFS" else "$medIfsLabel + AIFS"
         val extendedRunHour = mediumTerm?.runHour ?: longTerm?.runHour
 
         if (!BuildConfig.DEBUG) {
@@ -1257,7 +1266,7 @@ class WeatherParser(
             return out[0] / 1000.0
         }
 
-        val shortLookup = weatherService.resolveShortTermLookup(lon, lat)
+        val shortLookup = weatherService.resolveShortTermLookup(lon, lat, sourceOverride = activeShortSource)
         val mediumLookup = weatherService.resolveMediumTermLookup(lon, lat)
         val longLookup = weatherService.resolveLongTermLookup(lon, lat)
 
