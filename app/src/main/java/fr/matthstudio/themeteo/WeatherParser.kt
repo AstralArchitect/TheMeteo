@@ -1334,19 +1334,9 @@ class WeatherParser(
         val shortTermModel = when (activeShortSource) {
             WeatherService.ShortTermSource.AROME -> "AROME"
             WeatherService.ShortTermSource.ARPEGE -> "ARPEGE"
-            WeatherService.ShortTermSource.IFS -> {
-                if (weatherService.isHighResShortPointSync(lon, lat, forceIfs = true) == false) {
-                    "IFS 0.5°"
-                } else {
-                    "IFS 0.1°"
-                }
-            }
+            WeatherService.ShortTermSource.IFS -> "IFS"
         }
-        val medIfsLabel = if (weatherService.isHighResMediumPointSync(lon, lat) == false) {
-            "IFS 0.5°"
-        } else {
-            "IFS 0.1°"
-        }
+        val medIfsLabel = "IFS"
         val extendedModel = if (activeShortSource == WeatherService.ShortTermSource.IFS) "AIFS" else "$medIfsLabel + AIFS"
         val shortRunLocal = utcToLocalDisplay(shortTerm.runHour)
         val mediumRunLocal = mediumTerm?.runHour?.let { utcToLocalDisplay(it) }

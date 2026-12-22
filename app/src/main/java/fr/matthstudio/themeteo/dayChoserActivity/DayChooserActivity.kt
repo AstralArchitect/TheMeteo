@@ -131,7 +131,7 @@ class DayChooserActivity : ComponentActivity() {
             val currentWmo by weatherViewModel.currentWmo.collectAsState()
 
             TheMeteoTheme(
-                themeMode = userSettings?.themeMode ?: ThemeMode.FIXED,
+                themeMode = userSettings.themeMode ?: ThemeMode.FIXED,
                 currentWmoCode = currentWmo,
                 isNight = isNight
             ) {
@@ -188,29 +188,27 @@ fun DayChooser(weatherViewModel: WeatherViewModel, isLauncherActivity: Boolean) 
         val searchState by weatherViewModel.searchState.collectAsState()
         val userSettingsState by weatherViewModel.userSettings.collectAsState()
 
-        if (userSettingsState != null) {
-            LocationManagementSheet(
-                savedLocations = savedLocations,
-                selectedLocation = selectedLocation,
-                userSettings = userSettingsState!!,
-                isPermissionGranted = isPermissionGranted,
-                searchState = searchState,
-                currentCityName = currentCityName,
-                onSearch = { weatherViewModel.searchCity(it) },
-                onSelectLocation = { weatherViewModel.selectLocation(it) },
-                onRemoveLocation = { weatherViewModel.removeLocation(it) },
-                onRenameLocation = { location, newName -> weatherViewModel.renameLocation(location, newName) },
-                onReorderLocations = { weatherViewModel.reorderLocations(it) },
-                onSetDefaultLocation = { weatherViewModel.setDefaultLocation(it) },
-                onAddLocation = { weatherViewModel.addLocation(it) },
-                onMapClick = {
-                    showLocationSheet = false
-                    showMapPicker = true
-                },
-                onDismiss = { showLocationSheet = false },
-                sheetState = sheetState
-            )
-        }
+        LocationManagementSheet(
+            savedLocations = savedLocations,
+            selectedLocation = selectedLocation,
+            userSettings = userSettingsState,
+            isPermissionGranted = isPermissionGranted,
+            searchState = searchState,
+            currentCityName = currentCityName,
+            onSearch = { weatherViewModel.searchCity(it) },
+            onSelectLocation = { weatherViewModel.selectLocation(it) },
+            onRemoveLocation = { weatherViewModel.removeLocation(it) },
+            onRenameLocation = { location, newName -> weatherViewModel.renameLocation(location, newName) },
+            onReorderLocations = { weatherViewModel.reorderLocations(it) },
+            onSetDefaultLocation = { weatherViewModel.setDefaultLocation(it) },
+            onAddLocation = { weatherViewModel.addLocation(it) },
+            onMapClick = {
+                showLocationSheet = false
+                showMapPicker = true
+            },
+            onDismiss = { showLocationSheet = false },
+            sheetState = sheetState
+        )
     }
 
     if (showMapPicker) {
@@ -463,7 +461,7 @@ fun SingleDailyForecastCard(
     val context = LocalContext.current
     val userSettings by viewModel.userSettings.collectAsState()
     val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
-    val settings = userSettings ?: return
+    val settings = userSettings
     val isDark = isSystemInDarkTheme()
 
     val scenariosList = dayReading.scenarios ?: dayReading.scenario?.let { listOf(it) }

@@ -529,7 +529,7 @@ fun DailyForecastRow(
                     text = UnitConverter.formatTemperature(
                         dayReading.maxTemperature,
                         userSettings.temperatureUnit,
-                        userSettings.roundToInt,
+                        true, // Force the round on this view (it is wanted)
                         showUnitSymbol = false
                     ),
                     style = MaterialTheme.typography.titleMedium,
@@ -548,7 +548,7 @@ fun DailyForecastRow(
                     text = UnitConverter.formatTemperature(
                         dayReading.minTemperature,
                         userSettings.temperatureUnit,
-                        userSettings.roundToInt,
+                        true,
                         showUnitSymbol = false
                     ),
                     style = MaterialTheme.typography.titleMedium,

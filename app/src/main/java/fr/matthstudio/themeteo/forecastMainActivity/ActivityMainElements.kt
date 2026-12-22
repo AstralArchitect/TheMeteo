@@ -798,7 +798,7 @@ fun DailyForecastCard(
             return@BentoCard
 
         val userSettings by viewModel.userSettings.collectAsState()
-        val settings = userSettings ?: return@BentoCard
+        val settings = userSettings
         val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
 
         var expandedDayIndex by remember { mutableIntStateOf(-1) }
@@ -1626,7 +1626,7 @@ fun AdditionalInfos(viewModel: WeatherViewModel, context: Context) {
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         technicalInfo?.let { info ->
-            if (userSettings?.expertMode == true) {
+            if (userSettings.expertMode) {
                 // Modèles utilisés
                 Text(
                     text = "Modèles : ${info.shortTermModel} + ${info.extendedModel}",

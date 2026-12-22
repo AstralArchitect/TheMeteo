@@ -145,14 +145,14 @@ class WidgetCacheManager(private val context: Context) {
             }
 
             val dayStart = today.atStartOfDay()
-            val usablePrevHourly = if (sameCoords && isSameDay) current?.hourly.orEmpty() else emptyList()
+            val usablePrevHourly = if (sameCoords && isSameDay) current.hourly.orEmpty() else emptyList()
 
             var hourly: List<ShortTermStepUI>? = null
             val needHourlyFetch = forceRefresh ||
                 !hourlyFresh ||
                 !sameCoords ||
                 !isSameDay ||
-                current?.hourly.isNullOrEmpty() ||
+                current.hourly.isNullOrEmpty() ||
                 (includeMultiDay && !hasTomorrowHourly)
             if (needHourlyFetch) {
                 weatherParser.getShortTerm(
@@ -253,15 +253,15 @@ class WidgetCacheManager(private val context: Context) {
             if (finalHourly != null || daily != null) {
                 val mergedDaily = when {
                     includeMultiDay && daily != null -> daily
-                    !includeMultiDay && sameCoords && isSameDay && current?.daily != null && current.daily.size > 1 && daily != null -> {
+                    !includeMultiDay && sameCoords && isSameDay && current.daily.size > 1 && daily != null -> {
                         listOf(daily.first()) + current.daily.filter { it.date > daily.first().date }
                     }
-                    else -> daily ?: if (sameCoords && isSameDay) current?.daily else null
+                    else -> daily ?: if (sameCoords && isSameDay) current.daily else null
                 }
-                val newMultiDayUpdated = if (includeMultiDay && (daily != null || finalHourly != null)) {
+                val newMultiDayUpdated = if (includeMultiDay) {
                     nowEpoch
                 } else {
-                    if (sameCoords && isSameDay) current?.lastMultiDayUpdatedEpochSeconds ?: 0L else 0L
+                    if (sameCoords && isSameDay) current.lastMultiDayUpdatedEpochSeconds ?: 0L else 0L
                 }
                 val newData = WidgetWeatherData(
                     hourly = finalHourly,

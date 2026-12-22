@@ -441,7 +441,7 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
         val currentCityName by viewModel.currentCityName.collectAsState()
         val searchState by viewModel.searchState.collectAsState()
 
-        val settings = userSettings ?: return
+        val settings = userSettings
         LocationManagementSheet(
             savedLocations = savedLocations,
             selectedLocation = selectedLocation,
@@ -722,7 +722,7 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                                     iconPath = getLottieIconPath(
                                         finalWeatherState.word ?: SimpleWeatherWord.SUNNY, isNight
                                     ),
-                                    animate = (userSettings?.enableAnimatedIcons == true) && !isBatterySaverActive,
+                                    animate = (userSettings.enableAnimatedIcons == true) && !isBatterySaverActive,
                                     modifier = Modifier.size(120.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
@@ -738,8 +738,8 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                                     ?: steps.firstOrNull() ?: return@Row
 
                                 val temperature = currentStep.temperature
-                                val tempUnit = userSettings?.temperatureUnit ?: TemperatureUnit.CELSIUS
-                                val roundToInt = userSettings?.roundToInt ?: true
+                                val tempUnit = userSettings.temperatureUnit
+                                val roundToInt = userSettings.roundToInt
                                 val tempConverted = UnitConverter.convertTemperature(temperature, tempUnit)
                                 val (intPart, decPart) = if (roundToInt) {
                                     val iv = tempConverted.roundToInt().let { if (it == 0) 0 else it }
@@ -791,8 +791,8 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                             val max = (hourlyForecast as? WeatherDataState.SuccessShortTermHourly)?.data?.maxOfOrNull { it.temperature }
                             val min = (hourlyForecast as? WeatherDataState.SuccessShortTermHourly)?.data?.minOfOrNull { it.temperature }
                             max?.let { maxVal ->
-                                val tempUnit = userSettings?.temperatureUnit ?: TemperatureUnit.CELSIUS
-                                val roundToInt = userSettings?.roundToInt ?: true
+                                val tempUnit = userSettings.temperatureUnit
+                                val roundToInt = userSettings.roundToInt
                                 Text(
                                     text = stringResource(
                                         R.string.max_min_24h,
