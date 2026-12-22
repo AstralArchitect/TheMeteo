@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -42,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -141,10 +143,12 @@ fun RainMapScreen(viewModel: RainMapViewModel, initialLat: Double, initialLon: D
             }
             is RainMapUiState.Success -> {
                 RainMapContent(
-                    state.frames,
-                    state.bounds,
-                    initialLat,
-                    initialLon
+                    frames = state.frames,
+                    bounds = state.bounds,
+                    initialLat = initialLat,
+                    initialLon = initialLon,
+                    isComplete = state.isComplete,
+                    targetFrameCount = state.targetFrameCount
                 )
             }
         }
@@ -156,11 +160,53 @@ fun RainMapContent(
     frames: List<TimeFrame>,
     bounds: RadarBounds,
     initialLat: Double,
-    initialLon: Double
+    initialLon: Double,
+    isComplete: Boolean = true,
+    targetFrameCount: Int = 16
 ) {
-    var currentIndex by remember(frames) { mutableIntStateOf(frames.lastIndex.coerceAtLeast(0)) }
+    var selectedTimestamp by remember { mutableStateOf(frames.lastOrNull()?.time) }
     var isPlaying by remember { mutableStateOf(false) }
+    var isDraggingSlider by remember { mutableStateOf(false) }
+    var dragRawSlot by remember { mutableStateOf<Float?>(null) }
     var mapView: MapView? by remember { mutableStateOf(null) }
+
+    LaunchedEffect(frames) {
+        if (selectedTimestamp == null && frames.isNotEmpty()) {
+            selectedTimestamp = frames.last().time
+        }
+    }
+
+    val latestFrames by rememberUpdatedState(frames)
+
+    // Keep the slider range stable while older frames stream in so Material3 Slider
+    // never cancels an active drag gesture when frames are prepended.
+    var sliderSlotCount by remember { mutableIntStateOf(maxOf(2, targetFrameCount)) }
+    LaunchedEffect(isComplete, isDraggingSlider, frames.size, targetFrameCount) {
+        if (!isComplete) {
+            sliderSlotCount = maxOf(2, targetFrameCount, frames.size)
+        } else if (!isDraggingSlider) {
+            sliderSlotCount = maxOf(2, frames.size)
+        }
+    }
+    val latestSliderSlotCount by rememberUpdatedState(sliderSlotCount)
+
+    LaunchedEffect(frames, sliderSlotCount) {
+        val rawSlot = dragRawSlot
+        if (isDraggingSlider && rawSlot != null && frames.isNotEmpty()) {
+            val offset = (sliderSlotCount - frames.size).coerceAtLeast(0)
+            val idx = (rawSlot.roundToInt() - offset).coerceIn(0, frames.lastIndex)
+            selectedTimestamp = frames[idx].time
+        }
+    }
+
+    val currentIndex = remember(frames, selectedTimestamp) {
+        if (frames.isEmpty()) 0
+        else {
+            val idx = selectedTimestamp?.let { ts -> frames.indexOfFirst { it.time == ts } } ?: -1
+            if (idx >= 0) idx else frames.lastIndex
+        }
+    }
+    val currentFrame = frames.getOrNull(currentIndex)
     
     // User Location
     var userGeoPoint by remember { mutableStateOf<GeoPoint?>(GeoPoint(initialLat, initialLon)) }
@@ -251,21 +297,25 @@ fun RainMapContent(
         }
     }
 
-    // Animation Loop
-    LaunchedEffect(isPlaying, frames.size) {
-        if (isPlaying && frames.isNotEmpty()) {
+    // Animation Loop (decoupled from frames.size so progressive loads don't reset or stop playback)
+    LaunchedEffect(isPlaying) {
+        if (isPlaying) {
             while (isPlaying) {
                 delay(1000.milliseconds)
-                currentIndex = (currentIndex + 1) % frames.size
+                val list = latestFrames
+                if (list.size > 1) {
+                    val curIdx = selectedTimestamp?.let { ts -> list.indexOfFirst { it.time == ts } } ?: -1
+                    val nextIdx = if (curIdx in list.indices) (curIdx + 1) % list.size else 0
+                    selectedTimestamp = list[nextIdx].time
+                }
             }
         }
     }
 
     // Mise à jour de l'image sur la carte
-    LaunchedEffect(currentIndex, mapView, bounds) {
+    LaunchedEffect(currentFrame?.time, currentFrame?.bitmap, mapView, bounds) {
         val map = mapView ?: return@LaunchedEffect
-        val frame = frames.getOrNull(currentIndex) ?: return@LaunchedEffect
-        val bitmap = frame.bitmap ?: return@LaunchedEffect
+        val bitmap = currentFrame?.bitmap ?: return@LaunchedEffect
 
         // 1. Configurer les calques radar, masque d'écran et contour
         if (!map.overlays.contains(radarOverlay)) {
@@ -379,7 +429,7 @@ fun RainMapContent(
                     .padding(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val date = Date(frames.getOrNull(currentIndex)?.time?.let { it * 1000 }
+                val date = Date(currentFrame?.time?.let { it * 1000 }
                     ?: System.currentTimeMillis())
                 val formatter = SimpleDateFormat("HH:mm", LocalLocale.current.platformLocale)
                 val dateStr = formatter.format(date)
@@ -389,7 +439,7 @@ fun RainMapContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         val diffMin = (System.currentTimeMillis() - date.time) / 60000
                         val elapsedStr = if (diffMin >= 60) {
                             "${diffMin / 60}h${String.format(LocalLocale.current.platformLocale, "%02d", diffMin % 60)}"
@@ -409,6 +459,15 @@ fun RainMapContent(
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
+                        if (!isComplete) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            CircularProgressIndicator(
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .align(Alignment.CenterVertically),
+                                strokeWidth = 2.dp
+                            )
+                        }
                     }
 
                     FilledIconButton(onClick = { isPlaying = !isPlaying }) {
@@ -419,15 +478,30 @@ fun RainMapContent(
                     }
                 }
 
+                val slotOffset = (sliderSlotCount - frames.size).coerceAtLeast(0)
+                val currentSlot = (slotOffset + currentIndex).coerceIn(0, sliderSlotCount - 1)
+
                 Slider(
-                    value = currentIndex.coerceIn(0, frames.lastIndex.coerceAtLeast(0)).toFloat(),
-                    onValueChange = {
-                        currentIndex = it.roundToInt().coerceIn(0, frames.lastIndex.coerceAtLeast(0))
+                    value = currentSlot.toFloat(),
+                    onValueChange = { rawSlot ->
+                        isDraggingSlider = true
+                        dragRawSlot = rawSlot
                         isPlaying = false
+                        val list = latestFrames
+                        if (list.isNotEmpty()) {
+                            val totalSlots = latestSliderSlotCount
+                            val offset = (totalSlots - list.size).coerceAtLeast(0)
+                            val targetIdx = (rawSlot.roundToInt() - offset).coerceIn(0, list.lastIndex)
+                            selectedTimestamp = list[targetIdx].time
+                        }
                     },
-                    enabled = frames.size > 1,
-                    valueRange = 0f..maxOf(1, frames.lastIndex).toFloat(),
-                    steps = if (frames.size > 2) frames.size - 2 else 0,
+                    onValueChangeFinished = {
+                        isDraggingSlider = false
+                        dragRawSlot = null
+                    },
+                    enabled = frames.size > 1 || !isComplete,
+                    valueRange = 0f..(sliderSlotCount - 1).coerceAtLeast(1).toFloat(),
+                    steps = (sliderSlotCount - 2).coerceAtLeast(0),
                     colors = SliderDefaults.colors(
                         thumbColor = MaterialTheme.colorScheme.primary,
                         activeTrackColor = MaterialTheme.colorScheme.primary

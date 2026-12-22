@@ -240,7 +240,8 @@ class WeatherParser(
         latitude: Double,
         longitude: Double,
         forceRefresh: Boolean = false,
-        keepObserving: Boolean = false
+        keepObserving: Boolean = false,
+        onInitialLoadComplete: (() -> Unit)? = null
     ): Flow<WeatherDataState> = flow {
         val lat = roundTo3Decimals(latitude)
         val lon = roundTo3Decimals(longitude)
@@ -250,6 +251,7 @@ class WeatherParser(
 
         if (!startHour.isBefore(cutoffLocal)) {
             emit(WeatherDataState.Error("Short term forecast not available beyond H+48"))
+            onInitialLoadComplete?.invoke()
             return@flow
         }
 
@@ -319,6 +321,8 @@ class WeatherParser(
                 }
             }
         }
+
+        onInitialLoadComplete?.invoke()
 
         if (!keepObserving) return@flow
 
@@ -545,8 +549,9 @@ class WeatherParser(
         latitude: Double,
         longitude: Double,
         forceRefresh: Boolean = false,
-        keepObserving: Boolean = false
-    ): Flow<WeatherDataState> = getDaily(date, date.plusDays(nDays), latitude, longitude, forceRefresh, keepObserving)
+        keepObserving: Boolean = false,
+        onInitialLoadComplete: (() -> Unit)? = null
+    ): Flow<WeatherDataState> = getDaily(date, date.plusDays(nDays), latitude, longitude, forceRefresh, keepObserving, onInitialLoadComplete)
 
     private fun buildDailyForecastList(
         shortForecast: ShortTermForecastUI?,
@@ -810,7 +815,8 @@ class WeatherParser(
         latitude: Double,
         longitude: Double,
         forceRefresh: Boolean = false,
-        keepObserving: Boolean = false
+        keepObserving: Boolean = false,
+        onInitialLoadComplete: (() -> Unit)? = null
     ): Flow<WeatherDataState> = flow {
         val lat = roundTo3Decimals(latitude)
         val lon = roundTo3Decimals(longitude)
@@ -902,6 +908,8 @@ class WeatherParser(
         } else if (!hasEmittedData) {
             emit(WeatherDataState.Error("No forecast data available"))
         }
+
+        onInitialLoadComplete?.invoke()
 
         if (!keepObserving) return@flow
 

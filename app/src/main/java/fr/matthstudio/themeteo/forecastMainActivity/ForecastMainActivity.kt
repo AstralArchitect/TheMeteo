@@ -70,6 +70,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -944,6 +946,24 @@ fun RainMapPreviewCard(
                 val maxTy = floor(centerTileY + halfTilesY).toInt().coerceIn(0, maxTileIndex)
 
                 // Background tiles centered on user's location
+                val tileColorFilter = remember(isDark) {
+                    if (isDark) {
+                        val scale = 1.45f
+                        val offset = 28f
+                        ColorFilter.colorMatrix(
+                            ColorMatrix(
+                                floatArrayOf(
+                                    scale, 0f, 0f, 0f, offset,
+                                    0f, scale, 0f, 0f, offset,
+                                    0f, 0f, scale, 0f, offset,
+                                    0f, 0f, 0f, 1f, 0f
+                                )
+                            )
+                        )
+                    } else {
+                        null
+                    }
+                }
                 for (ty in minTy..maxTy) {
                     for (tx in minTx..maxTx) {
                         val wrappedTx = ((tx % n.toInt()) + n.toInt()) % n.toInt()
@@ -962,6 +982,7 @@ fun RainMapPreviewCard(
                                 model = tileUrl,
                                 contentDescription = null,
                                 contentScale = ContentScale.FillBounds,
+                                colorFilter = tileColorFilter,
                                 modifier = Modifier.layout { measurable, _ ->
                                     val placeable = measurable.measure(Constraints.fixed(tileW, tileH))
                                     layout(0, 0) {
@@ -978,7 +999,7 @@ fun RainMapPreviewCard(
                     radarPreview?.bitmap?.asImageBitmap()
                 }
                 val radarAlpha by animateFloatAsState(
-                    targetValue = if (radarImageBitmap != null) 0.8f else 0f,
+                    targetValue = if (radarImageBitmap != null) 0.62f else 0f,
                     animationSpec = tween(durationMillis = 300),
                     label = "radarOverlayAlpha"
                 )

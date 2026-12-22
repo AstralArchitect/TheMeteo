@@ -57,6 +57,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Duration
@@ -241,6 +242,75 @@ class WeatherViewModel(
         return GpsCoordinates(roundedLat, roundedLon)
     }
 
+    private data class LoadKey(val coords: GpsCoordinates, val refreshCounter: Int)
+
+    private val _activeLoadsCount = MutableStateFlow(0)
+    private val _completedShortTermKey = MutableStateFlow<LoadKey?>(null)
+    private val _completedDailyKey = MutableStateFlow<LoadKey?>(null)
+    private val _completedRainWithinHourKey = MutableStateFlow<LoadKey?>(null)
+    private var lastDecodedRadarPreview: RadarPreviewData? = null
+
+    private fun <T> Flow<T>.trackCoreLoad(
+        key: LoadKey,
+        completedKeyFlow: MutableStateFlow<LoadKey?>
+    ): Flow<T> = flow {
+        _activeLoadsCount.update { it + 1 }
+        if (completedKeyFlow.value == key) {
+            completedKeyFlow.value = null
+        }
+        try {
+            collect { emit(it) }
+            completedKeyFlow.value = key
+        } finally {
+            _activeLoadsCount.update { (it - 1).coerceAtLeast(0) }
+        }
+    }
+
+    private fun <T> trackCoreLoadWithObservation(
+        key: LoadKey,
+        completedKeyFlow: MutableStateFlow<LoadKey?>,
+        upstream: (onInitialLoadComplete: () -> Unit) -> Flow<T>
+    ): Flow<T> = flow {
+        var initialDone = false
+        _activeLoadsCount.update { it + 1 }
+        if (completedKeyFlow.value == key) {
+            completedKeyFlow.value = null
+        }
+        val markInitialDone = {
+            if (!initialDone) {
+                initialDone = true
+                completedKeyFlow.value = key
+                _activeLoadsCount.update { (it - 1).coerceAtLeast(0) }
+            }
+        }
+        try {
+            upstream(markInitialDone).collect { emit(it) }
+            markInitialDone()
+        } finally {
+            if (!initialDone) {
+                _activeLoadsCount.update { (it - 1).coerceAtLeast(0) }
+            }
+        }
+    }
+
+    private fun <T> Flow<T>.trackAuxiliaryLoad(): Flow<T> = flow {
+        _activeLoadsCount.update { it + 1 }
+        try {
+            collect { emit(it) }
+        } finally {
+            _activeLoadsCount.update { (it - 1).coerceAtLeast(0) }
+        }
+    }
+
+    private suspend fun <T> withAuxiliaryLoad(block: suspend () -> T): T {
+        _activeLoadsCount.update { it + 1 }
+        return try {
+            block()
+        } finally {
+            _activeLoadsCount.update { (it - 1).coerceAtLeast(0) }
+        }
+    }
+
     /**
      * Indique si la localisation actuelle ou sélectionnée est située dans le domaine de France
      * (défini par les métadonnées AROME). Conditionne l'affichage de la carte rain radar dans le forecast.
@@ -253,12 +323,12 @@ class WeatherViewModel(
     ) { loc, gps, _ ->
         resolveCoords(loc, gps)
     }.distinctUntilChanged().flatMapLatest { coords ->
-        flow {
-            if (coords != null) {
+        if (coords != null) {
+            flow {
                 emit(weatherService.isPointInFranceDomain(coords.latitude, coords.longitude))
-            } else {
-                emit(false)
-            }
+            }.trackAuxiliaryLoad()
+        } else {
+            flowOf(false)
         }
     }.stateIn(
         viewModelScope,
@@ -280,16 +350,19 @@ class WeatherViewModel(
         _refreshEvent
     ) { loc, gps, refresh ->
         Triple(resolveCoords(loc, gps), refresh.counter, refresh.forceRefresh)
-    }.distinctUntilChanged().flatMapLatest { (coords, _, force) ->
+    }.distinctUntilChanged().flatMapLatest { (coords, counter, force) ->
         if (coords != null) {
-            weatherParser.getShortTerm(
-                LocalDateTime.now().withMinute(0).withSecond(0).withNano(0),
-                24,
-                coords.latitude,
-                coords.longitude,
-                forceRefresh = force,
-                keepObserving = true
-            )
+            trackCoreLoadWithObservation(LoadKey(coords, counter), _completedShortTermKey) { onInitialLoadComplete ->
+                weatherParser.getShortTerm(
+                    LocalDateTime.now().withMinute(0).withSecond(0).withNano(0),
+                    24,
+                    coords.latitude,
+                    coords.longitude,
+                    forceRefresh = force,
+                    keepObserving = true,
+                    onInitialLoadComplete = onInitialLoadComplete
+                )
+            }
         } else {
             flowOf(WeatherDataState.Loading)
         }
@@ -311,16 +384,19 @@ class WeatherViewModel(
         _refreshEvent
     ) { loc, gps, refresh ->
         Triple(resolveCoords(loc, gps), refresh.counter, refresh.forceRefresh)
-    }.distinctUntilChanged().flatMapLatest { (coords, _, force) ->
+    }.distinctUntilChanged().flatMapLatest { (coords, counter, force) ->
         if (coords != null) {
-            weatherParser.getDaily(
-                LocalDate.now(),
-                8,
-                coords.latitude,
-                coords.longitude,
-                forceRefresh = force,
-                keepObserving = true
-            )
+            trackCoreLoadWithObservation(LoadKey(coords, counter), _completedDailyKey) { onInitialLoadComplete ->
+                weatherParser.getDaily(
+                    LocalDate.now(),
+                    8,
+                    coords.latitude,
+                    coords.longitude,
+                    forceRefresh = force,
+                    keepObserving = true,
+                    onInitialLoadComplete = onInitialLoadComplete
+                )
+            }
         } else {
             flowOf(WeatherDataState.Loading)
         }
@@ -346,13 +422,13 @@ class WeatherViewModel(
             old.third.counter == new.third.counter &&
             old.third.forceRefresh == new.third.forceRefresh
     }.flatMapLatest { (rounded, raw, refresh) ->
-        flow {
-            val target = raw ?: rounded
-            if (target != null) {
+        val target = raw ?: rounded
+        if (target != null) {
+            flow {
                 emit(weatherParser.getTechnicalInfo(target.latitude, target.longitude, forceRefresh = refresh.forceRefresh))
-            } else {
-                emit(null)
-            }
+            }.trackAuxiliaryLoad()
+        } else {
+            flowOf(null)
         }
     }.stateIn(
         viewModelScope,
@@ -371,8 +447,8 @@ class WeatherViewModel(
     ) { loc, gps, counter ->
         Pair(resolveCoords(loc, gps), counter)
     }.distinctUntilChanged().flatMapLatest { (coords, _) ->
-        flow {
-            if (coords != null) {
+        if (coords != null) {
+            flow {
                 val airQuality = weatherService.getAirQuality(coords.latitude, coords.longitude, appContext)
                 val airQualityForecast = weatherService.getAirQualityForecast(coords.latitude, coords.longitude, appContext)
                 val pollen = weatherService.getPollenForecast(coords.latitude, coords.longitude, appContext)
@@ -381,9 +457,9 @@ class WeatherViewModel(
                 } else {
                     emit(WeatherDataState.Error("Air quality unavailable"))
                 }
-            } else {
-                emit(WeatherDataState.Error("GPS position unavailable"))
-            }
+            }.trackAuxiliaryLoad()
+        } else {
+            flowOf(WeatherDataState.Error("GPS position unavailable"))
         }
     }.stateIn(
         viewModelScope,
@@ -420,17 +496,17 @@ class WeatherViewModel(
     ) { loc, gps, counter ->
         Pair(resolveCoords(loc, gps), counter)
     }.distinctUntilChanged().flatMapLatest { (coords, _) ->
-        flow {
-            if (coords != null) {
+        if (coords != null) {
+            flow {
                 val vigilance = weatherService.getVigilanceForLocation(coords.latitude, coords.longitude)
                 if (vigilance != null) {
                     emit(WeatherDataState.SuccessVigilance(vigilance))
                 } else {
                     emit(WeatherDataState.Error("Vigilance unavailable"))
                 }
-            } else {
-                emit(WeatherDataState.Error("GPS position unavailable"))
-            }
+            }.trackAuxiliaryLoad()
+        } else {
+            flowOf(WeatherDataState.Error("GPS position unavailable"))
         }
     }.stateIn(
         viewModelScope,
@@ -468,38 +544,123 @@ class WeatherViewModel(
         initialValue = System.currentTimeMillis()
     )
 
+    private suspend fun awaitAllWeatherDownloadsComplete(expectedKey: LoadKey) {
+        val allIdleFlow = combine(
+            _completedShortTermKey,
+            _completedDailyKey,
+            _completedRainWithinHourKey,
+            _activeLoadsCount,
+            _isRefreshing
+        ) { shortKey, dailyKey, rainKey, activeCount, refreshing ->
+            shortKey == expectedKey &&
+                dailyKey == expectedKey &&
+                rainKey == expectedKey &&
+                activeCount == 0 &&
+                !refreshing
+        }.distinctUntilChanged()
+
+        while (true) {
+            allIdleFlow.first { it }
+            // Short settle delay so any BentoCard (Vigilance, AirQuality, Pollen) that just
+            // entered composition after layout also starts and completes before radar downloads.
+            delay(250.milliseconds)
+            if (
+                _completedShortTermKey.value == expectedKey &&
+                _completedDailyKey.value == expectedKey &&
+                _completedRainWithinHourKey.value == expectedKey &&
+                _activeLoadsCount.value == 0 &&
+                !_isRefreshing.value
+            ) {
+                return
+            }
+        }
+    }
+
+    private val currentLoadKey: Flow<LoadKey?> = combine(
+        selectedLocation,
+        AppStateManager.currentGpsPosition,
+        refreshCounter
+    ) { loc, gps, counter ->
+        resolveCoords(loc, gps)?.let { LoadKey(it, counter) }
+    }.distinctUntilChanged()
+
     /**
-     * Télécharge en parallèle la dernière carte de précipitations radar pour l'aperçu de ForecastMainActivity.
+     * Affiche immédiatement la dernière carte radar depuis le cache si disponible.
+     * En mode économie d'énergie, aucun téléchargement réseau n'est jamais lancé (lecture cache uniquement).
+     * Sinon, attend que toutes les autres données météo soient téléchargées avant de télécharger la dernière image.
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     val latestRadarPreview: StateFlow<RadarPreviewData?> = combine(
+        currentLoadKey,
         isRainRadarAvailable,
-        refreshCounter,
-        fiveMinuteTicker
-    ) { radarAvailable, counter, ticker ->
-        Triple(radarAvailable, counter, ticker)
-    }.distinctUntilChanged().flatMapLatest { (radarAvailable, counter, _) ->
-        if (radarAvailable && BuildConfig.BUILD_TYPE != "foss") {
+        fiveMinuteTicker,
+        AppStateManager.isBatterySaverActive,
+        radarRepository.cacheVersion
+    ) { loadKey, radarAvailable, ticker, isBatterySaver, cacheVersion ->
+        RadarPreviewRequest(loadKey, radarAvailable, ticker, isBatterySaver, cacheVersion)
+    }.distinctUntilChanged().flatMapLatest { request ->
+        val loadKey = request.loadKey
+        if (!request.radarAvailable || loadKey == null || BuildConfig.BUILD_TYPE == "foss") {
+            flowOf(null)
+        } else {
             flow<RadarPreviewData?> {
                 try {
-                    val result = radarRepository.fetchLatestRadarFrame(
-                        forceRefreshMetadata = counter > 0
+                    val cached = radarRepository.fetchLatestRadarFrame(
+                        maxCandidates = 3,
+                        cacheOnly = true,
+                        existingPreview = lastDecodedRadarPreview
                     )
-                    if (result != null) {
-                        emit(result)
+                    if (cached != null) {
+                        lastDecodedRadarPreview = cached
+                    }
+
+                    if (request.isBatterySaver) {
+                        emit(cached ?: lastDecodedRadarPreview?.takeIf { radarRepository.isLatestSlotTimestamp(it.timestamp) })
+                        return@flow
+                    }
+
+                    if (cached != null) {
+                        emit(cached)
+                    }
+
+                    if (loadKey.refreshCounter == 0 && cached != null && radarRepository.isLatestSlotTimestamp(cached.timestamp)) {
+                        return@flow
+                    }
+
+                    awaitAllWeatherDownloadsComplete(loadKey)
+
+                    if (AppStateManager.isBatterySaverActive.value) {
+                        return@flow
+                    }
+
+                    val fresh = radarRepository.fetchLatestRadarFrame(
+                        maxCandidates = 4,
+                        forceRefreshMetadata = loadKey.refreshCounter > 0,
+                        cacheOnly = false,
+                        existingPreview = lastDecodedRadarPreview
+                    )
+                    if (fresh != null) {
+                        lastDecodedRadarPreview = fresh
+                        emit(fresh)
                     }
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     Log.w("WeatherViewModel", "Failed to load latest radar preview: ${e.message}")
                 }
             }
-        } else {
-            flowOf(null)
         }
     }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
         null
+    )
+
+    private data class RadarPreviewRequest(
+        val loadKey: LoadKey?,
+        val radarAvailable: Boolean,
+        val ticker: Long,
+        val isBatterySaver: Boolean,
+        val cacheVersion: Long
     )
 
     /**
@@ -513,18 +674,18 @@ class WeatherViewModel(
         fiveMinuteTicker
     ) { loc, gps, counter, ticker ->
         Triple(resolveCoords(loc, gps), counter, ticker)
-    }.distinctUntilChanged().flatMapLatest { (coords, _, _) ->
-        flow {
-            if (coords != null) {
+    }.distinctUntilChanged().flatMapLatest { (coords, counter, _) ->
+        if (coords != null) {
+            flow {
                 val rain = weatherService.getRainWithinHour(coords.latitude, coords.longitude)
                 if (rain != null) {
                     emit(WeatherDataState.SuccessRainWithinHour(rain))
                 } else {
                     emit(WeatherDataState.Error("Rain info unavailable"))
                 }
-            } else {
-                emit(WeatherDataState.Error("GPS position unavailable"))
-            }
+            }.trackCoreLoad(LoadKey(coords, counter), _completedRainWithinHourKey)
+        } else {
+            flowOf(WeatherDataState.Error("GPS position unavailable"))
         }
     }.stateIn(
         viewModelScope,
@@ -576,8 +737,8 @@ class WeatherViewModel(
         refreshLocation()
     }
 
-    private suspend fun checkPolicyUpdates() {
-        val remoteInfo = weatherService.getPolicyUpdateInfo() ?: return
+    private suspend fun checkPolicyUpdates() = withAuxiliaryLoad {
+        val remoteInfo = weatherService.getPolicyUpdateInfo() ?: return@withAuxiliaryLoad
 
         if (remoteInfo.isUpdateRequired(BuildConfig.VERSION_CODE)) {
             val isAvailable = fr.matthstudio.themeteo.utilClasses.AppUpdateHelper.isPlayStoreUpdateAvailable(appContext)
@@ -591,7 +752,7 @@ class WeatherViewModel(
             AppStateManager.updateIsForcedUpdateRequired(false)
         }
 
-        val resolved = remoteInfo.getPolicyForVersion(BuildConfig.VERSION_CODE) ?: return
+        val resolved = remoteInfo.getPolicyForVersion(BuildConfig.VERSION_CODE) ?: return@withAuxiliaryLoad
 
         AppStateManager.updateResolvedPolicyInfo(resolved)
         remotePolicyUpdateInfo = remoteInfo
@@ -705,7 +866,9 @@ class WeatherViewModel(
 
         fullSunMoonJob?.cancel()
         fullSunMoonJob = viewModelScope.launch {
-            val resolvedTzStr = immediateZoneStr ?: weatherService.getTimezoneFromCoords(lat, lon, appContext)
+            val resolvedTzStr = immediateZoneStr ?: withAuxiliaryLoad {
+                weatherService.getTimezoneFromCoords(lat, lon, appContext)
+            }
             val targetZone = resolvedTzStr?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: immediateZone
 
             if (resolvedTzStr != null && location is LocationIdentifier.Saved && location.location.timezone != resolvedTzStr) {
@@ -917,25 +1080,27 @@ class WeatherViewModel(
                 _isRefreshing.value = true
             }
             try {
-                weatherParser.clearCacheTimes()
-                val gps = refreshLocationInternal()
-                val coords = resolveCoords(AppStateManager.selectedLocation.value, gps)
-                recalculateSunMoonNow()
+                withAuxiliaryLoad {
+                    weatherParser.clearCacheTimes()
+                    val gps = refreshLocationInternal()
+                    val coords = resolveCoords(AppStateManager.selectedLocation.value, gps)
+                    recalculateSunMoonNow()
 
-                if (force && coords != null) {
-                    try {
-                        weatherParser.forceRefreshAll(coords.latitude, coords.longitude)
-                    } catch (e: Exception) {
-                        Log.e("WeatherViewModel", "forceRefreshAll failed", e)
+                    if (force && coords != null) {
+                        try {
+                            weatherParser.forceRefreshAll(coords.latitude, coords.longitude)
+                        } catch (e: Exception) {
+                            Log.e("WeatherViewModel", "forceRefreshAll failed", e)
+                        }
                     }
-                }
 
-                _refreshEvent.value = RefreshEvent(
-                    counter = _refreshEvent.value.counter + 1,
-                    forceRefresh = false
-                )
-                lastRefreshTimestamp = System.currentTimeMillis()
-                lastLoadedDate = LocalDate.now()
+                    _refreshEvent.value = RefreshEvent(
+                        counter = _refreshEvent.value.counter + 1,
+                        forceRefresh = false
+                    )
+                    lastRefreshTimestamp = System.currentTimeMillis()
+                    lastLoadedDate = LocalDate.now()
+                }
             } finally {
                 if (force) {
                     _isRefreshing.value = false

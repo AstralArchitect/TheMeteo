@@ -25,8 +25,13 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -39,14 +44,21 @@ data class RadarPreviewData(
     val timestamp: Long
 )
 
+data class RadarFramesProgress(
+    val bounds: RadarBounds,
+    val frames: List<TimeFrame>,
+    val isComplete: Boolean
+)
+
 class RadarRepository(private val appContext: Context) {
 
     companion object {
         private const val TAG = "RadarRepository"
         private const val BASE_URL = "https://radar-images.19374629.xyz/"
         private const val METADATA_URL = "${BASE_URL}metadata.bin"
-        private const val CACHE_TTL_MS = 3 * 3600 * 1000L
+        private const val CACHE_TTL_MS = 4 * 3600 * 1000L
         private const val METADATA_MEMORY_TTL_MS = 2 * 60 * 1000L
+        private const val METADATA_CACHE_FILE = "metadata.bin"
     }
 
     data class MetadataResult(
@@ -69,10 +81,17 @@ class RadarRepository(private val appContext: Context) {
         }
     }
 
+    private val metadataCacheFile by lazy {
+        File(radarCacheDir, METADATA_CACHE_FILE)
+    }
+
     private val metadataMutex = Mutex()
 
     @Volatile
     private var cachedMetadata: MetadataResult? = null
+
+    private val _cacheVersion = MutableStateFlow(0L)
+    val cacheVersion: StateFlow<Long> = _cacheVersion.asStateFlow()
 
     fun getRadarFiles(
         currentTime: LocalDateTime = LocalDateTime.now(ZoneOffset.UTC),
@@ -90,6 +109,60 @@ class RadarRepository(private val appContext: Context) {
             val timestamp = time.toEpochSecond(ZoneOffset.UTC)
             RadarFile(BASE_URL + filename, timestamp)
         }.reversed() // Du plus ancien au plus récent
+    }
+
+    fun getCurrentReferenceTimeUtc(): LocalDateTime {
+        return cachedMetadata?.let { meta ->
+            val elapsedSeconds = ((System.currentTimeMillis() - meta.fetchedAtMs) / 1000L).coerceAtLeast(0L)
+            meta.serverTimeUtc?.plusSeconds(elapsedSeconds)
+        } ?: LocalDateTime.now(ZoneOffset.UTC)
+    }
+
+    fun isLatestSlotTimestamp(timestamp: Long): Boolean {
+        val latestCandidate = getRadarFiles(
+            currentTime = getCurrentReferenceTimeUtc(),
+            count = 1
+        ).lastOrNull()
+        return latestCandidate?.timestamp == timestamp
+    }
+
+    private fun parseMetadataBounds(bytes: ByteArray): RadarBounds? {
+        if (bytes.size < 32) return null
+        val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val north = buffer.double
+        val south = buffer.double
+        val west = buffer.double
+        val east = buffer.double
+        return if (north.isFinite() && south.isFinite() && west.isFinite() && east.isFinite() && north > south && east > west) {
+            RadarBounds(north = north, south = south, west = west, east = east)
+        } else {
+            null
+        }
+    }
+
+    private fun getCachedBounds(): RadarBounds {
+        cachedMetadata?.let { return it.bounds }
+        return runCatching {
+            if (metadataCacheFile.exists() && metadataCacheFile.length() >= 32L) {
+                parseMetadataBounds(metadataCacheFile.readBytes())
+            } else {
+                null
+            }
+        }.getOrNull() ?: RadarBounds()
+    }
+
+    private fun writeFileAtomically(targetFile: File, bytes: ByteArray): Boolean {
+        val tempFile = File(radarCacheDir, "${targetFile.name}.${System.nanoTime()}.tmp")
+        return runCatching {
+            tempFile.writeBytes(bytes)
+            if (!tempFile.renameTo(targetFile)) {
+                tempFile.copyTo(targetFile, overwrite = true)
+                tempFile.delete()
+            }
+            true
+        }.onFailure {
+            tempFile.delete()
+        }.getOrDefault(false)
     }
 
     suspend fun fetchMetadataBounds(forceRefresh: Boolean = false): MetadataResult = metadataMutex.withLock {
@@ -117,24 +190,15 @@ class RadarRepository(private val appContext: Context) {
 
             if (!response.status.isSuccess()) {
                 Log.w(TAG, "metadata.bin returned HTTP ${response.status.value}")
-                return@withLock MetadataResult(RadarBounds(), serverTime, nowMs)
+                return@withLock MetadataResult(getCachedBounds(), serverTime, nowMs)
             }
 
             val bytes = response.readRawBytes()
-            val bounds = if (bytes.size >= 32) {
-                val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-                val north = buffer.double
-                val south = buffer.double
-                val west = buffer.double
-                val east = buffer.double
-                if (north.isFinite() && south.isFinite() && west.isFinite() && east.isFinite() && north > south && east > west) {
-                    RadarBounds(north = north, south = south, west = west, east = east)
-                } else {
-                    RadarBounds()
-                }
-            } else {
-                RadarBounds()
+            val parsedBounds = parseMetadataBounds(bytes)
+            if (parsedBounds != null) {
+                writeFileAtomically(metadataCacheFile, bytes)
             }
+            val bounds = parsedBounds ?: getCachedBounds()
 
             val result = MetadataResult(bounds = bounds, serverTimeUtc = serverTime, fetchedAtMs = nowMs)
             cachedMetadata = result
@@ -142,15 +206,49 @@ class RadarRepository(private val appContext: Context) {
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             Log.w(TAG, "Error fetching radar metadata.bin: ${e.message}")
-            MetadataResult(RadarBounds(), null, nowMs)
+            MetadataResult(getCachedBounds(), null, nowMs)
         }
     }
 
     suspend fun fetchLatestRadarFrame(
         maxCandidates: Int = 4,
-        forceRefreshMetadata: Boolean = false
+        forceRefreshMetadata: Boolean = false,
+        cacheOnly: Boolean = false,
+        existingPreview: RadarPreviewData? = null
     ): RadarPreviewData? = withContext(Dispatchers.IO) {
         cleanOldRadarCache()
+        val cutoff = System.currentTimeMillis() - CACHE_TTL_MS
+
+        if (cacheOnly) {
+            val referenceTime = getCurrentReferenceTimeUtc()
+            val bounds = getCachedBounds()
+            val newestFirstCandidates = getRadarFiles(
+                currentTime = referenceTime,
+                count = maxCandidates
+            ).asReversed()
+
+            for (file in newestFirstCandidates) {
+                if (existingPreview != null &&
+                    existingPreview.timestamp == file.timestamp &&
+                    existingPreview.bounds == bounds &&
+                    !existingPreview.bitmap.isRecycled
+                ) {
+                    val cachedFile = File(radarCacheDir, file.url.substringAfterLast("/"))
+                    if (cachedFile.exists() && cachedFile.length() > 0L && cachedFile.lastModified() >= cutoff) {
+                        return@withContext existingPreview
+                    }
+                }
+                val frame = readCachedRadar(file.url, file.timestamp)
+                if (frame?.bitmap != null) {
+                    return@withContext RadarPreviewData(
+                        bitmap = frame.bitmap,
+                        bounds = bounds,
+                        timestamp = frame.time
+                    )
+                }
+            }
+            return@withContext null
+        }
 
         val metadata = fetchMetadataBounds(forceRefresh = forceRefreshMetadata)
         val referenceTime = metadata.serverTimeUtc ?: LocalDateTime.now(ZoneOffset.UTC)
@@ -161,6 +259,13 @@ class RadarRepository(private val appContext: Context) {
         ).asReversed()
 
         for (file in newestFirstCandidates) {
+            if (existingPreview != null &&
+                existingPreview.timestamp == file.timestamp &&
+                existingPreview.bounds == metadata.bounds &&
+                !existingPreview.bitmap.isRecycled
+            ) {
+                return@withContext existingPreview
+            }
             val frame = fetchRadar(file.url, file.timestamp)
             if (frame?.bitmap != null) {
                 return@withContext RadarPreviewData(
@@ -173,47 +278,68 @@ class RadarRepository(private val appContext: Context) {
         null
     }
 
-    suspend fun fetchRadarFrames(
+    /**
+     * Charge strictement en séquentiel (une image à la fois) en commençant par la dernière échéance
+     * afin de l'afficher le plus vite possible, puis émet chaque échéance précédente au fur et à mesure.
+     */
+    fun streamRadarFramesSequential(
         targetImageCount: Int = 16,
-        candidateImageCount: Int = 16,
-        fetchBatchSize: Int = 4
-    ): Pair<RadarBounds, List<TimeFrame>> = withContext(Dispatchers.IO) {
+        candidateImageCount: Int = 18
+    ): Flow<RadarFramesProgress> = flow {
         cleanOldRadarCache()
 
         val metadata = fetchMetadataBounds(forceRefresh = true)
         val referenceTime = metadata.serverTimeUtc ?: LocalDateTime.now(ZoneOffset.UTC)
 
-        // Génère les candidats du plus récent au plus ancien et s'arrête dès que targetImageCount images valides sont obtenues
         val newestFirstCandidates = getRadarFiles(
             currentTime = referenceTime,
-            count = candidateImageCount
+            count = maxOf(candidateImageCount, targetImageCount)
         ).asReversed()
 
         val collected = mutableListOf<TimeFrame>()
-        for (batch in newestFirstCandidates.chunked(fetchBatchSize)) {
+        for (file in newestFirstCandidates) {
             if (collected.size >= targetImageCount) break
-            val batchResults = batch.map { file ->
-                async { fetchRadar(file.url, file.timestamp) }
-            }.awaitAll().filterNotNull()
-            collected.addAll(batchResults)
-        }
-
-        // Trie du plus ancien au plus récent et recycle tout surplus éventuel du dernier lot
-        val sorted = collected.sortedBy { it.time }
-        if (sorted.size > targetImageCount) {
-            val droppedCount = sorted.size - targetImageCount
-            sorted.take(droppedCount).forEach { frame ->
-                frame.bitmap?.takeIf { !it.isRecycled }?.recycle()
+            val frame = fetchRadar(file.url, file.timestamp)
+            if (frame != null) {
+                collected.add(frame)
+                val sortedSnapshot = collected.sortedBy { it.time }
+                val done = collected.size >= targetImageCount
+                emit(
+                    RadarFramesProgress(
+                        bounds = metadata.bounds,
+                        frames = sortedSnapshot,
+                        isComplete = done
+                    )
+                )
             }
         }
-        metadata.bounds to sorted.takeLast(targetImageCount)
-    }
+
+        if (collected.isEmpty()) {
+            emit(
+                RadarFramesProgress(
+                    bounds = metadata.bounds,
+                    frames = emptyList(),
+                    isComplete = true
+                )
+            )
+        } else if (collected.size < targetImageCount) {
+            emit(
+                RadarFramesProgress(
+                    bounds = metadata.bounds,
+                    frames = collected.sortedBy { it.time },
+                    isComplete = true
+                )
+            )
+        }
+    }.flowOn(Dispatchers.IO)
 
     private fun cleanOldRadarCache() {
         try {
             val cutoff = System.currentTimeMillis() - CACHE_TTL_MS
             radarCacheDir.listFiles()?.forEach { file ->
-                if (file.lastModified() < cutoff || file.length() == 0L || file.name.endsWith(".tmp")) {
+                if (file.name == METADATA_CACHE_FILE) {
+                    if (file.length() == 0L) file.delete()
+                } else if (file.lastModified() < cutoff || file.length() == 0L || file.name.endsWith(".tmp")) {
                     file.delete()
                 }
             }
@@ -222,20 +348,40 @@ class RadarRepository(private val appContext: Context) {
         }
     }
 
-    private suspend fun fetchRadar(url: String, timestamp: Long): TimeFrame? {
+    private fun readCachedRadar(url: String, timestamp: Long): TimeFrame? {
         return try {
             val fileName = url.substringAfterLast("/")
             val cachedFile = File(radarCacheDir, fileName)
             val cutoff = System.currentTimeMillis() - CACHE_TTL_MS
 
-            val bitmap: Bitmap = if (cachedFile.exists() && cachedFile.length() > 0 && cachedFile.lastModified() >= cutoff) {
-                BitmapFactory.decodeFile(cachedFile.absolutePath) ?: run {
-                    cachedFile.delete()
-                    downloadAndCacheRadar(url, cachedFile)
-                }
-            } else {
-                downloadAndCacheRadar(url, cachedFile)
-            } ?: return null
+            if (!cachedFile.exists() || cachedFile.length() <= 0L || cachedFile.lastModified() < cutoff) {
+                return null
+            }
+
+            val bitmap = BitmapFactory.decodeFile(cachedFile.absolutePath) ?: run {
+                cachedFile.delete()
+                return null
+            }
+
+            TimeFrame(
+                time = timestamp,
+                bitmap = bitmap,
+                width = bitmap.width,
+                height = bitmap.height
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Error reading cached radar frame $url: ${e.message}")
+            null
+        }
+    }
+
+    private suspend fun fetchRadar(url: String, timestamp: Long): TimeFrame? {
+        return try {
+            readCachedRadar(url, timestamp)?.let { return it }
+
+            val fileName = url.substringAfterLast("/")
+            val cachedFile = File(radarCacheDir, fileName)
+            val bitmap = downloadAndCacheRadar(url, cachedFile) ?: return null
 
             TimeFrame(
                 time = timestamp,
@@ -267,15 +413,8 @@ class RadarRepository(private val appContext: Context) {
             val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
 
             // Écriture atomique uniquement après validation du décodage WebP
-            val tempFile = File(radarCacheDir, "${targetFile.name}.${System.nanoTime()}.tmp")
-            runCatching {
-                tempFile.writeBytes(bytes)
-                if (!tempFile.renameTo(targetFile)) {
-                    tempFile.copyTo(targetFile, overwrite = true)
-                    tempFile.delete()
-                }
-            }.onFailure {
-                tempFile.delete()
+            if (writeFileAtomically(targetFile, bytes)) {
+                _cacheVersion.update { it + 1L }
             }
             bitmap
         } catch (e: Exception) {

@@ -15,6 +15,7 @@ import fr.matthstudio.themeteo.UserSettings
 import java.time.LocalDateTime
 import java.time.ZoneOffset
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,6 +33,8 @@ class RainMapViewModel(private val applicationContext: Application) : ViewModel(
     private val radarRepository: RadarRepository =
         (applicationContext as TheMeteo).container.radarRepository
 
+    private var fetchJob: Job? = null
+
     init {
         fetchAvailableTimestamps()
     }
@@ -39,8 +42,7 @@ class RainMapViewModel(private val applicationContext: Application) : ViewModel(
     companion object {
         private const val TAG = "RainMapViewModel"
         private const val TARGET_IMAGE_COUNT = 16
-        private const val CANDIDATE_IMAGE_COUNT = 16
-        private const val FETCH_BATCH_SIZE = 4
+        private const val CANDIDATE_IMAGE_COUNT = 18
 
         fun Factory(application: Application): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
@@ -56,31 +58,44 @@ class RainMapViewModel(private val applicationContext: Application) : ViewModel(
     }
 
     private fun fetchAvailableTimestamps() {
-        viewModelScope.launch {
+        fetchJob?.cancel()
+        fetchJob = viewModelScope.launch {
             try {
                 val previousFrames = (_uiState.value as? RainMapUiState.Success)?.frames
+                var previousRecycled = false
                 _uiState.value = RainMapUiState.Loading
 
-                val (bounds, fetchedFrames) = radarRepository.fetchRadarFrames(
+                radarRepository.streamRadarFramesSequential(
                     targetImageCount = TARGET_IMAGE_COUNT,
-                    candidateImageCount = CANDIDATE_IMAGE_COUNT,
-                    fetchBatchSize = FETCH_BATCH_SIZE
-                )
-
-                if (fetchedFrames.isNotEmpty()) {
-                    previousFrames?.forEach { it.bitmap?.takeIf { !it.isRecycled }?.recycle() }
-                    _uiState.value = RainMapUiState.Success(
-                        frames = fetchedFrames,
-                        bounds = bounds
-                    )
-                } else {
-                    _uiState.value = RainMapUiState.Error("No data available")
+                    candidateImageCount = CANDIDATE_IMAGE_COUNT
+                ).collect { progress ->
+                    if (progress.frames.isNotEmpty()) {
+                        // Recycle only the previous refresh batch once, never frames reused in this stream
+                        if (!previousRecycled) {
+                            previousFrames?.forEach { it.bitmap?.takeIf { bmp -> !bmp.isRecycled }?.recycle() }
+                            previousRecycled = true
+                        }
+                        _uiState.value = RainMapUiState.Success(
+                            frames = progress.frames,
+                            bounds = progress.bounds,
+                            isComplete = progress.isComplete,
+                            targetFrameCount = TARGET_IMAGE_COUNT
+                        )
+                    } else if (progress.isComplete) {
+                        if (!previousRecycled) {
+                            previousFrames?.forEach { it.bitmap?.takeIf { bmp -> !bmp.isRecycled }?.recycle() }
+                            previousRecycled = true
+                        }
+                        _uiState.value = RainMapUiState.Error("No data available")
+                    }
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 Log.e(TAG, "Failed to load radar timestamps", e)
                 (applicationContext as TheMeteo).container.telemetryManager.logException(e)
-                _uiState.value = RainMapUiState.Error(e.message ?: "Unknown error")
+                if (_uiState.value !is RainMapUiState.Success) {
+                    _uiState.value = RainMapUiState.Error(e.message ?: "Unknown error")
+                }
             }
         }
     }
@@ -121,6 +136,11 @@ data class RadarBounds(
 
 sealed class RainMapUiState {
     object Loading : RainMapUiState()
-    data class Success(val frames: List<TimeFrame>, val bounds: RadarBounds = RadarBounds()) : RainMapUiState()
+    data class Success(
+        val frames: List<TimeFrame>,
+        val bounds: RadarBounds = RadarBounds(),
+        val isComplete: Boolean = true,
+        val targetFrameCount: Int = 16
+    ) : RainMapUiState()
     data class Error(val message: String) : RainMapUiState()
 }
