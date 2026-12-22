@@ -706,15 +706,16 @@ class WeatherParser(
 
             val dailyUI: DailyForecastUI? = when {
                 canUseShortTerm && !shortSteps.isNullOrEmpty() -> {
-                    val minTemp = shortSteps.minOf { it.temperature }
-                    val maxTemp = shortSteps.maxOf { it.temperature }
-                    val precipSum = shortSteps.sumOf { it.precipitation.toDouble() }.toFloat()
-                    val precipProb = shortSteps.mapNotNull { it.precipitationProbability }.maxOrNull()?.coerceAtLeast(0) ?: 0
-                    val maxWind = shortSteps.maxOf { it.windSpeed }
-                    val maxGust = shortSteps.maxOfOrNull { it.windGust } ?: maxWind
-                    val windDir = shortSteps.maxByOrNull { it.windSpeed }?.windDirection ?: 0f
+                    val effectiveSteps = shortSteps.filterNot { it.isMissingData }.ifEmpty { shortSteps }
+                    val minTemp = effectiveSteps.minOf { it.temperature }
+                    val maxTemp = effectiveSteps.maxOf { it.temperature }
+                    val precipSum = effectiveSteps.sumOf { it.precipitation.toDouble() }.toFloat()
+                    val precipProb = effectiveSteps.mapNotNull { it.precipitationProbability }.maxOrNull()?.coerceAtLeast(0) ?: 0
+                    val maxWind = effectiveSteps.maxOf { it.windSpeed }
+                    val maxGust = effectiveSteps.maxOfOrNull { it.windGust } ?: maxWind
+                    val windDir = effectiveSteps.maxByOrNull { it.windSpeed }?.windDirection ?: 0f
                     val wmo = computeDailyWmoCode(
-                        shortSteps.map { DailyWmoSample(it.time, it.wmoCode, it.precipitation, stepHours = 1) },
+                        effectiveSteps.map { DailyWmoSample(it.time, it.wmoCode, it.precipitation, stepHours = 1) },
                         zoneId,
                         sunData
                     )
@@ -846,15 +847,16 @@ class WeatherParser(
                 }
 
                 daysDiff == 0L && !shortSteps.isNullOrEmpty() -> {
-                    val minTemp = shortSteps.minOf { it.temperature }
-                    val maxTemp = shortSteps.maxOf { it.temperature }
-                    val precipSum = shortSteps.sumOf { it.precipitation.toDouble() }.toFloat()
-                    val precipProb = shortSteps.mapNotNull { it.precipitationProbability }.maxOrNull()?.coerceAtLeast(0) ?: 0
-                    val maxWind = shortSteps.maxOf { it.windSpeed }
-                    val maxGust = shortSteps.maxOfOrNull { it.windGust } ?: maxWind
-                    val windDir = shortSteps.maxByOrNull { it.windSpeed }?.windDirection ?: 0f
+                    val effectiveSteps = shortSteps.filterNot { it.isMissingData }.ifEmpty { shortSteps }
+                    val minTemp = effectiveSteps.minOf { it.temperature }
+                    val maxTemp = effectiveSteps.maxOf { it.temperature }
+                    val precipSum = effectiveSteps.sumOf { it.precipitation.toDouble() }.toFloat()
+                    val precipProb = effectiveSteps.mapNotNull { it.precipitationProbability }.maxOrNull()?.coerceAtLeast(0) ?: 0
+                    val maxWind = effectiveSteps.maxOf { it.windSpeed }
+                    val maxGust = effectiveSteps.maxOfOrNull { it.windGust } ?: maxWind
+                    val windDir = effectiveSteps.maxByOrNull { it.windSpeed }?.windDirection ?: 0f
                     val wmo = computeDailyWmoCode(
-                        shortSteps.map { DailyWmoSample(it.time, it.wmoCode, it.precipitation, stepHours = 1) },
+                        effectiveSteps.map { DailyWmoSample(it.time, it.wmoCode, it.precipitation, stepHours = 1) },
                         zoneId,
                         sunData
                     )

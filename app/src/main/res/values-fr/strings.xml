@@ -378,4 +378,8 @@
     <string name="freezing_rain_expected">Pluie verglaçante prévue</string>
     <string name="freezing_rain_at_format">Pluie verglaçante à %s</string>
     <string name="max_min_24h">Prochaines 24h • Max : %1$s - Min : %2$s</string>
+
+    <!-- Données d'historique manquantes / non initialisées -->
+    <string name="data_unavailable">Données indisponibles</string>
+    <string name="missing_history_banner">Certaines heures passées n\'ont pas d\'historique disponible (affichées « -- » sur les graphiques).</string>
 </resources>

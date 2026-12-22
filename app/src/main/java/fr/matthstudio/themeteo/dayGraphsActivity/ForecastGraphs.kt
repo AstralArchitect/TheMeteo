@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
@@ -52,11 +53,13 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import fr.matthstudio.themeteo.AppStateManager
 import fr.matthstudio.themeteo.EnsembleStat
 import fr.matthstudio.themeteo.LocationIdentifier
+import fr.matthstudio.themeteo.R
 import fr.matthstudio.themeteo.ShortTermStepUI
 import fr.matthstudio.themeteo.UserSettings
 import fr.matthstudio.themeteo.WeatherDataState
@@ -202,25 +205,29 @@ private fun computeWeightedWindDirection(steps: List<ShortTermStepUI>): Float {
 
 private fun aggregateTwoHourSteps(rawSteps: List<ShortTermStepUI>): List<ShortTermStepUI> {
     if (rawSteps.isEmpty()) return emptyList()
-    val tempMean = rawSteps.map { it.temperature.toDouble() }.average()
-    val appTempMean = rawSteps.map { it.apparentTemperature.toDouble() }.average()
+    val validSteps = rawSteps.filterNot { it.isMissingData }.ifEmpty { rawSteps }
+    val tempMean = validSteps.map { it.temperature.toDouble() }.average()
+    val appTempMean = validSteps.map { it.apparentTemperature.toDouble() }.average()
     return rawSteps.chunked(2).map { chunk ->
-        val first = chunk.first()
-        if (chunk.size == 1) {
-            first
+        val validChunk = chunk.filterNot { it.isMissingData }
+        if (validChunk.isEmpty()) {
+            chunk.first()
+        } else if (validChunk.size == 1) {
+            validChunk.first()
         } else {
-            val extremeTemp = chunk.maxByOrNull { abs(it.temperature.toDouble() - tempMean) }?.temperature ?: first.temperature
-            val extremeAppTemp = chunk.maxByOrNull { abs(it.apparentTemperature.toDouble() - appTempMean) }?.apparentTemperature ?: first.apparentTemperature
+            val first = validChunk.first()
+            val extremeTemp = validChunk.maxByOrNull { abs(it.temperature.toDouble() - tempMean) }?.temperature ?: first.temperature
+            val extremeAppTemp = validChunk.maxByOrNull { abs(it.apparentTemperature.toDouble() - appTempMean) }?.apparentTemperature ?: first.apparentTemperature
             first.copy(
                 temperature = extremeTemp,
                 apparentTemperature = extremeAppTemp,
-                windSpeed = chunk.maxOf { it.windSpeed },
-                windGust = chunk.maxOf { it.windGust },
-                windDirection = computeWeightedWindDirection(chunk),
-                precipitation = chunk.sumOf { it.precipitation.toDouble() }.toFloat(),
-                snowfall = chunk.sumOf { it.snowfall.toDouble() }.toFloat(),
-                precipitationProbability = chunk.mapNotNull { it.precipitationProbability }.maxOrNull(),
-                humidity = chunk.mapNotNull { it.humidity }.takeIf { it.isNotEmpty() }?.average()?.roundToInt()
+                windSpeed = validChunk.maxOf { it.windSpeed },
+                windGust = validChunk.maxOf { it.windGust },
+                windDirection = computeWeightedWindDirection(validChunk),
+                precipitation = validChunk.sumOf { it.precipitation.toDouble() }.toFloat(),
+                snowfall = validChunk.sumOf { it.snowfall.toDouble() }.toFloat(),
+                precipitationProbability = validChunk.mapNotNull { it.precipitationProbability }.maxOrNull(),
+                humidity = validChunk.mapNotNull { it.humidity }.takeIf { it.isNotEmpty() }?.average()?.roundToInt()
             )
         }
     }
@@ -266,11 +273,13 @@ fun GenericGraphGlobal(
         var condForecast: List<Number>? = null
         var q90Forecast: List<Number>? = null
         val times: List<String>
+        val missingMask: List<Boolean>
 
         val isTemperatureGraph = graphType == GraphType.TEMP || graphType == GraphType.A_TEMP || graphType == GraphType.DEW_POINT
 
         if (shortTermData != null) {
             times = shortTermData.map { it.time.format(DateTimeFormatter.ofPattern("HH")) + if (!compactHourFormat) "h" else "" }
+            missingMask = shortTermData.map { it.isMissingData }
             forecast = when (graphType) {
                 GraphType.TEMP -> shortTermData.map { UnitConverter.convertTemperature(it.temperature, temperatureUnit) }
                 GraphType.A_TEMP -> shortTermData.map { UnitConverter.convertTemperature(it.apparentTemperature, temperatureUnit) }
@@ -303,6 +312,7 @@ fun GenericGraphGlobal(
         } else {
             val mediumData = mediumTermData!!
             times = mediumData.map { it.time.format(DateTimeFormatter.ofPattern("HH")) + if (!compactHourFormat) "h" else "" }
+            missingMask = List(mediumData.size) { false }
             forecast = when (graphType) {
                 GraphType.TEMP -> mediumData.map { UnitConverter.convertTemperature(it.tempP50, temperatureUnit) }
                 GraphType.A_TEMP -> mediumData.map { UnitConverter.convertTemperature(it.apparentTempP50, temperatureUnit) }
@@ -331,12 +341,14 @@ fun GenericGraphGlobal(
         val isBarChart = graphType == GraphType.PRECIPITATION || graphType == GraphType.RAIN || graphType == GraphType.SNOWFALL
 
         val hasCondPrecip = condForecast != null && condForecast.indices.any { i ->
+            if (missingMask[i]) return@any false
             val cv = condForecast[i].toFloat()
             val mv = forecast[i].toFloat()
             cv.isFinite() && mv.isFinite() && cv > mv + 0.02f
         }
         val isQ90DistinctList: List<Boolean> = if (isExpertMode && q90Forecast != null) {
             q90Forecast.indices.map { i ->
+                if (missingMask[i]) return@map false
                 val mainVal = forecast[i].toFloat()
                 val condVal = if (hasCondPrecip) condForecast.getOrNull(i)?.toFloat() ?: mainVal else mainVal
                 val q90Val = q90Forecast[i].toFloat()
@@ -377,16 +389,22 @@ fun GenericGraphGlobal(
                 }
             }
 
-            val finitePlots = forecast.map { plotValue(it) }.filter { it.isFinite() }
+            val finitePlots = forecast.indices
+                .filter { !missingMask[it] }
+                .map { plotValue(forecast[it]) }
+                .filter { it.isFinite() }
             var maxValue = finitePlots.maxOrNull() ?: 1.0
             if (hasCondPrecip) {
-                condForecast.map { plotValue(it) }.filter { it.isFinite() }.maxOrNull()?.let {
-                    maxValue = maxOf(maxValue, it)
-                }
+                condForecast.indices
+                    .filter { !missingMask[it] }
+                    .map { plotValue(condForecast[it]) }
+                    .filter { it.isFinite() }
+                    .maxOrNull()
+                    ?.let { maxValue = maxOf(maxValue, it) }
             }
             if (hasQ90Precip && q90Forecast != null) {
                 val maxDistinctQ90 = q90Forecast.indices
-                    .filter { isQ90DistinctList.getOrElse(it) { false } }
+                    .filter { !missingMask[it] && isQ90DistinctList.getOrElse(it) { false } }
                     .mapNotNull { idx ->
                         val v = plotValue(q90Forecast[idx])
                         if (v.isFinite()) v else null
@@ -503,6 +521,27 @@ fun GenericGraphGlobal(
 
                 forecast.forEachIndexed { i, mainPoint ->
                     val x = xPadding + (i * xStep)
+                    if (missingMask[i]) {
+                        inQ90Segment = false
+                        drawRect(
+                            color = Color.Gray.copy(alpha = 0.12f),
+                            topLeft = Offset(x - xStep / 2f, 0f),
+                            size = Size(xStep, size.height - yPaddingBottom + 10f)
+                        )
+                        drawContext.canvas.nativeCanvas.drawText(
+                            "--",
+                            x,
+                            yZero - 12f,
+                            Paint().apply {
+                                textAlign = Paint.Align.CENTER
+                                textSize = lineValueTextPx
+                                color = textColor
+                                alpha = (255 * 0.50f).toInt()
+                                isAntiAlias = true
+                            }
+                        )
+                        return@forEachIndexed
+                    }
                     val mainVal = mainPoint.toFloat()
                     val mainValDouble = if (roundToInt) mainPoint.toDouble().roundToInt().toDouble() else mainPoint.toDouble()
                     val yMain = (size.height - yPaddingBottom - ((mainValDouble - minValue) * yScale)).toFloat()
@@ -642,7 +681,7 @@ fun GenericGraphGlobal(
                 var lastValidX = xPadding
                 forecast.forEachIndexed { i, point ->
                     val valDouble = plotValue(point)
-                    if (!valDouble.isFinite()) {
+                    if (missingMask[i] || !valDouble.isFinite()) {
                         inSegment = false
                         return@forEachIndexed
                     }
@@ -696,11 +735,30 @@ fun GenericGraphGlobal(
                 val dotRadius = 2.5.dp.toPx()
                 val valueOffset = 6.dp.toPx()
                 val valueTopFloor = lineValueTextPx + 2.dp.toPx()
+                val midMissingY = (yPaddingTop + (size.height - yPaddingBottom)) / 2f
 
                 forecast.forEachIndexed { i, mainPoint ->
                     val x = xPadding + (i * xStep)
                     val mainValDouble = plotValue(mainPoint)
-                    if (mainValDouble.isFinite()) {
+                    if (missingMask[i]) {
+                        drawRect(
+                            color = Color.Gray.copy(alpha = 0.12f),
+                            topLeft = Offset(x - xStep / 2f, 0f),
+                            size = Size(xStep, size.height - yPaddingBottom + 10f)
+                        )
+                        drawContext.canvas.nativeCanvas.drawText(
+                            "--",
+                            x,
+                            midMissingY,
+                            Paint().apply {
+                                textAlign = Paint.Align.CENTER
+                                textSize = lineValueTextPx
+                                color = textColor
+                                alpha = (255 * 0.50f).toInt()
+                                isAntiAlias = true
+                            }
+                        )
+                    } else if (mainValDouble.isFinite()) {
                         val yMain = (size.height - yPaddingBottom - ((mainValDouble - minValue) * yScale)).toFloat()
 
                         drawCircle(Color.White, radius = dotRadius, center = Offset(x, yMain))
@@ -839,28 +897,38 @@ fun WindVectors(
                             .width(40.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        val windGusts = allVarsReading.windGust
-                        val convertedGust = UnitConverter.convertWind(windGusts, windUnit)
-                        Text(
-                            text = if (roundToInt) {
-                                if (convertedGust.isFinite()) convertedGust.roundToInt().let { if (it == 0) 0 else it }.toString() else "--"
-                            } else {
-                                UnitConverter.formatValue(convertedGust)
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            modifier = Modifier.padding(bottom = 1.dp)
-                        )
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier
-                                .size(24.dp)
-                                .rotate(
-                                    allVarsReading.windDirection + 90f
-                                )
-                        )
+                        if (allVarsReading.isMissingData) {
+                            Text(
+                                text = "--",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.5f),
+                                modifier = Modifier.padding(bottom = 1.dp)
+                            )
+                            Spacer(modifier = Modifier.size(24.dp))
+                        } else {
+                            val windGusts = allVarsReading.windGust
+                            val convertedGust = UnitConverter.convertWind(windGusts, windUnit)
+                            Text(
+                                text = if (roundToInt) {
+                                    if (convertedGust.isFinite()) convertedGust.roundToInt().let { if (it == 0) 0 else it }.toString() else "--"
+                                } else {
+                                    UnitConverter.formatValue(convertedGust)
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.padding(bottom = 1.dp)
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .rotate(
+                                        allVarsReading.windDirection + 90f
+                                    )
+                            )
+                        }
                     }
                 }
             }
@@ -880,9 +948,9 @@ fun WeatherIconGraphGlobal(
     showPairsOnly: Boolean = false
 ) {
     val animated = userSettings.enableAnimatedIcons && !isBatterySaverActive
-    val rawHourlyList: List<Pair<LocalDateTime, Int>>? = when (forecast) {
-        is WeatherDataState.SuccessShortTermHourly -> forecast.data.map { Pair(it.time, it.wmoCode) }
-        is WeatherDataState.SuccessMediumTermHourly -> forecast.data.map { Pair(it.time, it.wmoCode) }
+    val rawHourlyList: List<Triple<LocalDateTime, Int, Boolean>>? = when (forecast) {
+        is WeatherDataState.SuccessShortTermHourly -> forecast.data.map { Triple(it.time, it.wmoCode, it.isMissingData) }
+        is WeatherDataState.SuccessMediumTermHourly -> forecast.data.map { Triple(it.time, it.wmoCode, it.wmoCode < 0) }
         else -> null
     }
     val hourlyList = if (showPairsOnly && rawHourlyList != null) {
@@ -927,10 +995,11 @@ fun WeatherIconGraphGlobal(
             for ((i, step) in hourlyList.withIndex()) {
                 val stepTime = step.first
                 val wmoCode = step.second
+                val isMissing = step.third
                 val xPosPx = xPaddingPx + (i * xStepPx)
                 val xPosDp = with(density) { xPosPx.toDp() }
 
-                val weatherWord = weatherCodeToSimpleWord(wmoCode)
+                val weatherWord = if (isMissing) null else weatherCodeToSimpleWord(wmoCode)
 
                 val stepDate = stepTime.toLocalDate()
                 val dailySun = fallbackSunCalculator?.let { calc ->
@@ -956,11 +1025,11 @@ fun WeatherIconGraphGlobal(
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
-                        Image(
+                        Icon(
                             imageVector = Icons.Default.NotInterested,
-                            contentDescription = "Icône météo actuelle",
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Fit,
+                            contentDescription = stringResource(R.string.data_unavailable),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier.size(iconsSize * 0.45f)
                         )
                     }
                 }
