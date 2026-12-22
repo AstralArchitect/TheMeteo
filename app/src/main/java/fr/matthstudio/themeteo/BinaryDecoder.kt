@@ -50,7 +50,15 @@ data class ShortTermStepUI(
     val cloudCoverMid: Int?,
     val cloudCoverHigh: Int?,
     val cloudCoverTotal: Int?
-)
+) {
+    /**
+     * Indique si ce pas horaire correspond à des données manquantes ou initialisées
+     * par défaut en l'absence d'historique (code WMO -1, ou température sentinelle
+     * -64°C sous AROME / -128°C sous IFS).
+     */
+    val isMissingData: Boolean
+        get() = wmoCode == -1 || temperature <= -64f || apparentTemperature <= -64f
+}
 
 /**
  * Conteneur pour les prévisions court terme (48h).

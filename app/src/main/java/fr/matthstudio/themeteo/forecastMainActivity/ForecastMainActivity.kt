@@ -737,11 +737,14 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                                     }
                                     ?: steps.firstOrNull() ?: return@Row
 
+                                val isCurrentMissing = currentStep.isMissingData
                                 val temperature = currentStep.temperature
                                 val tempUnit = userSettings.temperatureUnit
                                 val roundToInt = userSettings.roundToInt
                                 val tempConverted = UnitConverter.convertTemperature(temperature, tempUnit)
-                                val (intPart, decPart) = if (roundToInt) {
+                                val (intPart, decPart) = if (isCurrentMissing) {
+                                    "--" to ""
+                                } else if (roundToInt) {
                                     val iv = tempConverted.roundToInt().let { if (it == 0) 0 else it }
                                     iv.toString() to ""
                                 } else {
@@ -772,15 +775,17 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                                         ),
                                         color = Color.White
                                     )
-                                    Text(
-                                        text = unitSlotText,
-                                        style = MaterialTheme.typography.displayLarge.copy(
-                                            fontSize = if (decPart.isNotEmpty()) 48.sp else if (tempUnit == TemperatureUnit.KELVIN) 52.sp else 64.sp,
-                                            fontWeight = FontWeight.Medium
-                                        ),
-                                        color = Color.White,
-                                        modifier = Modifier.padding(top = 12.dp)
-                                    )
+                                    if (!isCurrentMissing) {
+                                        Text(
+                                            text = unitSlotText,
+                                            style = MaterialTheme.typography.displayLarge.copy(
+                                                fontSize = if (decPart.isNotEmpty()) 48.sp else if (tempUnit == TemperatureUnit.KELVIN) 52.sp else 64.sp,
+                                                fontWeight = FontWeight.Medium
+                                            ),
+                                            color = Color.White,
+                                            modifier = Modifier.padding(top = 12.dp)
+                                        )
+                                    }
                                 }
                             }
                             Text(
@@ -788,8 +793,9 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                                 style = MaterialTheme.typography.titleLarge,
                                 color = Color.White.copy(alpha = 0.9f)
                             )
-                            val max = (hourlyForecast as? WeatherDataState.SuccessShortTermHourly)?.data?.maxOfOrNull { it.temperature }
-                            val min = (hourlyForecast as? WeatherDataState.SuccessShortTermHourly)?.data?.minOfOrNull { it.temperature }
+                            val validShortSteps = (hourlyForecast as? WeatherDataState.SuccessShortTermHourly)?.data?.filterNot { it.isMissingData }
+                            val max = validShortSteps?.maxOfOrNull { it.temperature }
+                            val min = validShortSteps?.minOfOrNull { it.temperature }
                             max?.let { maxVal ->
                                 val tempUnit = userSettings.temperatureUnit
                                 val roundToInt = userSettings.roundToInt

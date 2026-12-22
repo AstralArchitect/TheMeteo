@@ -315,14 +315,18 @@ fun getSimpleWeather(value: ShortTermStepUI): SimpleWeather {
     val modWithPrecipitation = stringResource(R.string.mod_with_precipitation)
 
     val sentenceFormat = stringResource(R.string.weather_sentence_format)
+    val dataUnavailable = stringResource(R.string.data_unavailable)
 
     return remember(
         value,
         skySunny, skyClear, skyVeiled, skyScattered, skyPartlyCloudy, skyOvercast,
         modWithVeil, modWithVeiledSky, modWithLightSnow, modWithModerateSnow,
         modWithHeavySnow, modWithLightRain, modWithModerateRain, modWithHeavyRain,
-        modWithTorrentialRain, modWithPrecipitation, sentenceFormat
+        modWithTorrentialRain, modWithPrecipitation, sentenceFormat, dataUnavailable
     ) {
+        if (value.isMissingData) {
+            return@remember SimpleWeather(dataUnavailable, null)
+        }
         val precipitation = value.precipitation.toDouble()
         val snow = value.snowfall.toDouble()
         val rain = (value.precipitation - value.snowfall).coerceAtLeast(0f).toDouble()
