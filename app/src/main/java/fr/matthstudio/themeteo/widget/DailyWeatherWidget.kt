@@ -517,8 +517,8 @@ class DailyWeatherWidget : GlanceAppWidget() {
         }
         val dateText = day.date.format(dateFormatter)
 
-        val maxTemp = UnitConverter.formatCompactTemperature(day.maxTemperature, tempUnit, roundToInt = roundToInt)
-        val minTemp = UnitConverter.formatCompactTemperature(day.minTemperature, tempUnit, roundToInt = roundToInt)
+        val maxTemp = UnitConverter.formatCompactTemperature(day.maxTemperature, tempUnit, roundToInt = true) // Toujours arrondi ici
+        val minTemp = UnitConverter.formatCompactTemperature(day.minTemperature, tempUnit, roundToInt = true)
 
         val hasRain = day.precipitationSum >= 0.1f || day.precipitationProbability >= 20
         val rainText = if (day.precipitationSum >= 0.1f) {

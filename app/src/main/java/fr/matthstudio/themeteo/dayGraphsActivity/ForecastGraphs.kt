@@ -1029,7 +1029,7 @@ fun WeatherIconGraphGlobal(
                             imageVector = Icons.Default.NotInterested,
                             contentDescription = stringResource(R.string.data_unavailable),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                            modifier = Modifier.size(iconsSize * 0.45f)
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                 }

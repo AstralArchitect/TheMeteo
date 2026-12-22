@@ -297,8 +297,8 @@ class WeatherWidget : GlanceAppWidget() {
             else -> if (transparency < 75) GlanceTheme.colors.onSurfaceVariant else GlanceTheme.colors.surfaceVariant
         }
 
-        val maxTempStr = todayMax?.let { UnitConverter.formatTemperature(it, tempUnit, roundToInt = roundToInt) }
-        val minTempStr = todayMin?.let { UnitConverter.formatTemperature(it, tempUnit, roundToInt = roundToInt) }
+        val maxTempStr = todayMax?.let { UnitConverter.formatTemperature(it, tempUnit, roundToInt = true) }
+        val minTempStr = todayMin?.let { UnitConverter.formatTemperature(it, tempUnit, roundToInt = true) }
 
         Box(
             modifier = GlanceModifier

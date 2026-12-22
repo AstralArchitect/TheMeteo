@@ -735,8 +735,8 @@ class TodayTomorrowWeatherWidget : GlanceAppWidget() {
         val context = LocalContext.current
         val daily = day.daily
 
-        val maxTemp = UnitConverter.formatCompactTemperature(daily?.maxTemperature, tempUnit, roundToInt = roundToInt)
-        val minTemp = UnitConverter.formatCompactTemperature(daily?.minTemperature, tempUnit, roundToInt = roundToInt)
+        val maxTemp = UnitConverter.formatCompactTemperature(daily?.maxTemperature, tempUnit, roundToInt = true)
+        val minTemp = UnitConverter.formatCompactTemperature(daily?.minTemperature, tempUnit, roundToInt = true)
         val skyLabel = WidgetUtils.simpleWeatherWordToLabel(context, weatherCodeToSimpleWord(daily?.wmoCode))
         val rainMmVal = daily?.precipitationSum ?: 0f
         val rainProb = daily?.precipitationProbability ?: 0

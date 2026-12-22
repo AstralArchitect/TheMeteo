@@ -599,7 +599,7 @@ fun SingleDailyForecastCard(
                             color = if (dayReading.maxTemperature == maxOfAll) Color.Red else Color.Unspecified
                         )
                     ) {
-                        append(UnitConverter.formatCompactTemperature(dayReading.maxTemperature, settings.temperatureUnit, settings.roundToInt))
+                        append(UnitConverter.formatCompactTemperature(dayReading.maxTemperature, settings.temperatureUnit, true)) // Les températures sont toujours arrondis ici, question d'esthetique
                     }
                     append(" / ")
                     withStyle(
@@ -608,7 +608,7 @@ fun SingleDailyForecastCard(
                             color = if (dayReading.minTemperature == minOfAll) Color(0xFF2196F3) else Color.Unspecified
                         )
                     ) {
-                        append(UnitConverter.formatCompactTemperature(dayReading.minTemperature, settings.temperatureUnit, settings.roundToInt))
+                        append(UnitConverter.formatCompactTemperature(dayReading.minTemperature, settings.temperatureUnit, true))
                     }
                 }
                 val precipitationText = buildAnnotatedString {
