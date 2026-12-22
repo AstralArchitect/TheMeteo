@@ -10,7 +10,7 @@ import fr.matthstudio.themeteo.data.SavedLocation
 import fr.matthstudio.themeteo.data.TemperatureUnit
 import fr.matthstudio.themeteo.data.ThemeMode
 import fr.matthstudio.themeteo.data.WindUnit
-import fr.matthstudio.themeteo.forecastMainActivity.toEventLocalDateTime
+import fr.matthstudio.themeteo.forecastMainActivity.toUtcLocalDateTime
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -22,6 +22,7 @@ import java.io.File
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneOffset
+import kotlin.math.abs
 
 @Parcelize
 @Serializable
@@ -33,6 +34,16 @@ sealed class LocationIdentifier : Parcelable {
     @Serializable
     @Parcelize
     data class Saved(val location: SavedLocation) : LocationIdentifier()
+}
+
+fun LocationIdentifier.matchesLocation(other: LocationIdentifier): Boolean {
+    return when {
+        this is LocationIdentifier.CurrentUserLocation && other is LocationIdentifier.CurrentUserLocation -> true
+        this is LocationIdentifier.Saved && other is LocationIdentifier.Saved ->
+            abs(location.latitude - other.location.latitude) < 1e-4 &&
+                abs(location.longitude - other.location.longitude) < 1e-4
+        else -> false
+    }
 }
 
 enum class DefaultScreen {
@@ -135,11 +146,11 @@ class NewWeatherCache(
     private val lastLongKeyFetchTimes = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     @Volatile
-    private var forceRecheckShortMetadata = false
+    private var minValidShortFetchTimestampMs = 0L
     @Volatile
-    private var forceRecheckMediumMetadata = false
+    private var minValidMediumFetchTimestampMs = 0L
     @Volatile
-    private var forceRecheckLongMetadata = false
+    private var minValidLongFetchTimestampMs = 0L
 
     private val _shortKeyUpdates = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val shortKeyUpdates: SharedFlow<String> = _shortKeyUpdates.asSharedFlow()
@@ -268,9 +279,9 @@ class NewWeatherCache(
         lastShortKeyFetchTimes.clear()
         lastMediumKeyFetchTimes.clear()
         lastLongKeyFetchTimes.clear()
-        forceRecheckShortMetadata = false
-        forceRecheckMediumMetadata = false
-        forceRecheckLongMetadata = false
+        minValidShortFetchTimestampMs = 0L
+        minValidMediumFetchTimestampMs = 0L
+        minValidLongFetchTimestampMs = 0L
         try {
             cacheDir.listFiles()?.forEach { it.delete() }
             if (oldCacheFile.exists()) oldCacheFile.delete()
@@ -280,12 +291,13 @@ class NewWeatherCache(
     }
 
     fun clearFetchTimes() {
+        val watermark = System.currentTimeMillis()
         lastShortKeyFetchTimes.clear()
         lastMediumKeyFetchTimes.clear()
         lastLongKeyFetchTimes.clear()
-        forceRecheckShortMetadata = true
-        forceRecheckMediumMetadata = true
-        forceRecheckLongMetadata = true
+        minValidShortFetchTimestampMs = watermark
+        minValidMediumFetchTimestampMs = watermark
+        minValidLongFetchTimestampMs = watermark
     }
 
     private fun isShortTermUsable(cached: CachedShortTermForecast): Boolean {
@@ -323,17 +335,17 @@ class NewWeatherCache(
         copyWithTimestamp: (E, Long) -> E,
         isUsable: (E) -> Boolean,
         fetchTimes: java.util.concurrent.ConcurrentHashMap<String, Long>,
-        getForceRecheck: () -> Boolean,
-        setForceRecheck: (Boolean) -> Unit
+        getMinValidFetchTimestampMs: () -> Long
     ): CacheLookupResult<T> {
         var currentKey = hintKey
         var cachedPoint = currentKey?.let { loadEntry(it) }
         var usable = cachedPoint != null && isUsable(cachedPoint)
 
         val now = System.currentTimeMillis()
-        val lastFetchTime = currentKey?.let { fetchTimes[it] } ?: cachedPoint?.let { extractFetchTimestamp(it) } ?: 0L
+        val rawLastFetch = currentKey?.let { fetchTimes[it] } ?: cachedPoint?.let { extractFetchTimestamp(it) } ?: 0L
+        val lastFetchTime = if (rawLastFetch >= getMinValidFetchTimestampMs()) rawLastFetch else 0L
 
-        if (currentKey != null && cachedPoint != null && usable && !forceRefresh && !getForceRecheck() && (now - lastFetchTime < METADATA_RECHECK_INTERVAL_MS)) {
+        if (currentKey != null && cachedPoint != null && usable && !forceRefresh && lastFetchTime > 0L && (now - lastFetchTime < METADATA_RECHECK_INTERVAL_MS)) {
             return CacheLookupResult(extractData(cachedPoint), null, currentKey)
         }
 
@@ -349,13 +361,12 @@ class NewWeatherCache(
             usable = cachedPoint != null && isUsable(cachedPoint)
         }
 
-        val serverRunUTC = meta.latestRunDatetimeUtc.toEventLocalDateTime(applicationContext)
+        val serverRunUTC = meta.latestRunDatetimeUtc.toUtcLocalDateTime()
             ?: return CacheLookupResult(if (usable && cachedPoint != null) extractData(cachedPoint) else null, meta, actualKey)
 
         val point = cachedPoint ?: return CacheLookupResult(null, meta, actualKey)
 
         return if (!forceRefresh && usable && !extractRunHour(point).isBefore(serverRunUTC)) {
-            setForceRecheck(false)
             fetchTimes[actualKey] = now
             val refreshedPoint = copyWithTimestamp(point, now)
             saveEntry(actualKey, refreshedPoint)
@@ -415,8 +426,7 @@ class NewWeatherCache(
         copyWithTimestamp = { it, ts -> it.copy(fetchTimestamp = ts) },
         isUsable = ::isShortTermUsable,
         fetchTimes = lastShortKeyFetchTimes,
-        getForceRecheck = { forceRecheckShortMetadata },
-        setForceRecheck = { forceRecheckShortMetadata = it }
+        getMinValidFetchTimestampMs = { minValidShortFetchTimestampMs }
     )
 
     fun setShortByKey(
@@ -424,7 +434,6 @@ class NewWeatherCache(
         runHourUTC: LocalDateTime,
         data: ShortTermForecastUI
     ) {
-        forceRecheckShortMetadata = false
         val now = System.currentTimeMillis()
         lastShortKeyFetchTimes[key] = now
         val item = CachedShortTermForecast(
@@ -459,8 +468,7 @@ class NewWeatherCache(
         copyWithTimestamp = { it, ts -> it.copy(fetchTimestamp = ts) },
         isUsable = ::isMediumTermUsable,
         fetchTimes = lastMediumKeyFetchTimes,
-        getForceRecheck = { forceRecheckMediumMetadata },
-        setForceRecheck = { forceRecheckMediumMetadata = it }
+        getMinValidFetchTimestampMs = { minValidMediumFetchTimestampMs }
     )
 
     fun setMediumByKey(
@@ -468,7 +476,6 @@ class NewWeatherCache(
         runHourUTC: LocalDateTime,
         data: ExtendedForecastUI
     ) {
-        forceRecheckMediumMetadata = false
         val now = System.currentTimeMillis()
         lastMediumKeyFetchTimes[key] = now
         val item = CachedExtendedTermForecast(
@@ -503,8 +510,7 @@ class NewWeatherCache(
         copyWithTimestamp = { it, ts -> it.copy(fetchTimestamp = ts) },
         isUsable = ::isLongTermUsable,
         fetchTimes = lastLongKeyFetchTimes,
-        getForceRecheck = { forceRecheckLongMetadata },
-        setForceRecheck = { forceRecheckLongMetadata = it }
+        getMinValidFetchTimestampMs = { minValidLongFetchTimestampMs }
     )
 
     fun setLongByKey(
@@ -512,7 +518,6 @@ class NewWeatherCache(
         runHourUTC: LocalDateTime,
         data: ExtendedForecastUI
     ) {
-        forceRecheckLongMetadata = false
         val now = System.currentTimeMillis()
         lastLongKeyFetchTimes[key] = now
         val item = CachedExtendedTermForecast(
@@ -558,7 +563,6 @@ class NewWeatherCache(
         data: ShortTermForecastUI
     ) {
         val key = legacyKey(index)
-        forceRecheckShortMetadata = false
         val now = System.currentTimeMillis()
         lastShortKeyFetchTimes[key] = now
         val item = CachedShortTermForecast(
@@ -595,8 +599,7 @@ class NewWeatherCache(
             copyWithTimestamp = { it, ts -> it.copy(fetchTimestamp = ts) },
             isUsable = ::isExtendedUsable,
             fetchTimes = lastMediumKeyFetchTimes,
-            getForceRecheck = { forceRecheckMediumMetadata },
-            setForceRecheck = { forceRecheckMediumMetadata = it }
+            getMinValidFetchTimestampMs = { minValidMediumFetchTimestampMs }
         )
         return Pair(result.data, result.metadata)
     }
@@ -607,7 +610,6 @@ class NewWeatherCache(
         data: ExtendedForecastUI
     ) {
         val key = legacyKey(index)
-        forceRecheckMediumMetadata = false
         val now = System.currentTimeMillis()
         lastMediumKeyFetchTimes[key] = now
         val item = CachedExtendedTermForecast(

@@ -66,9 +66,20 @@ class UserSettingsRepository(private val dataStore: DataStore<Preferences>) {
         val ENABLE_VIGILANCE_NOTIFICATIONS = booleanPreferencesKey("enable_vigilance_notifications")
         val ENABLE_DURATION_EXTENSION = booleanPreferencesKey("enable_duration_extension")
         val EXPERT_MODE = booleanPreferencesKey("expert_mode")
+        val INITIAL_LOCATION_CONFIGURED = booleanPreferencesKey("initial_location_configured")
     }
 
+    private val safeJson = Json { ignoreUnknownKeys = true }
+
     // 2. Exposer les paramètres sous forme de Flow pour une observation en temps réel
+
+    /**
+     * Flow indiquant si la décision de localisation initiale (GPS -> Position actuelle, sinon Paris) a été effectuée.
+     */
+    val initialLocationConfigured: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[PreferencesKeys.INITIAL_LOCATION_CONFIGURED]
+            ?: (preferences[PreferencesKeys.DEFAULT_LOCATION] != null)
+    }
 
     /**
      * Flow pour savoir si la permission de localisation en arrière-plan a déjà été demandée.
@@ -114,7 +125,7 @@ class UserSettingsRepository(private val dataStore: DataStore<Preferences>) {
         val data = preferences[PreferencesKeys.BENTO_CARDS_ORDER]
         if (data != null) {
             try {
-                Json.decodeFromString<List<BentoCardType>>(data)
+                safeJson.decodeFromString<List<BentoCardType>>(data)
             } catch (e: Exception) {
                 BentoCardType.entries
             }
@@ -235,7 +246,11 @@ class UserSettingsRepository(private val dataStore: DataStore<Preferences>) {
      */
     val defaultLocation: Flow<LocationIdentifier?> = dataStore.data.map { preferences ->
         val data = preferences[PreferencesKeys.DEFAULT_LOCATION] ?: return@map null
-        Json.decodeFromString<LocationIdentifier>(data)
+        try {
+            safeJson.decodeFromString<LocationIdentifier>(data)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /**
@@ -446,6 +461,15 @@ class UserSettingsRepository(private val dataStore: DataStore<Preferences>) {
     suspend fun updateBentoCardsOrder(newOrder: List<BentoCardType>) {
         dataStore.edit { preferences ->
             preferences[PreferencesKeys.BENTO_CARDS_ORDER] = Json.encodeToString(newOrder)
+        }
+    }
+
+    /**
+     * Enregistre si la décision de localisation initiale a été effectuée.
+     */
+    suspend fun setInitialLocationConfigured(configured: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[PreferencesKeys.INITIAL_LOCATION_CONFIGURED] = configured
         }
     }
 }

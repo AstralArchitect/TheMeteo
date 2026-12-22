@@ -21,6 +21,7 @@ import kotlinx.coroutines.SupervisorJob
 import java.io.File
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
+private val Context.alertPreferencesDataStore: DataStore<Preferences> by preferencesDataStore(name = "alerts")
 
 /**
  * Conteneur de dépendances pour l'application. Il fournit les repositories et le cache.
@@ -41,13 +42,8 @@ class AppDataContainer(private val context: Context) : AppContainer {
 
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    private val alertDataStore: DataStore<Preferences> by lazy {
-        PreferenceDataStoreFactory.create(
-            produceFile = {
-                File(context.cacheDir, "datastore/alerts.preferences_pb")
-            }
-        )
-    }
+    private val alertDataStore: DataStore<Preferences>
+        get() = context.alertPreferencesDataStore
 
     override val userLocationsRepository: UserLocationsRepository by lazy {
         UserLocationsRepository(context.dataStore)

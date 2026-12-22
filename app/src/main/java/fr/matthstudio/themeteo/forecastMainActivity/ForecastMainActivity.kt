@@ -13,6 +13,13 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import java.text.DecimalFormatSymbols
+import java.time.Instant
+import java.time.ZoneId
+import java.util.Locale
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -122,27 +129,33 @@ data class NextSunEvent(
 
 
 class ForecastMainActivity : ComponentActivity() {
-    private lateinit var weatherViewModel: WeatherViewModel
+    private val weatherViewModel: WeatherViewModel by viewModels {
+        val app = application as TheMeteo
+        object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return WeatherViewModel(
+                    weatherParser = app.container.weatherParser,
+                    userLocationsRepository = app.container.userLocationsRepository,
+                    userSettingsRepository = app.container.userSettingsRepository,
+                    appContext = app,
+                    telemetryManager = app.container.telemetryManager
+                ) as T
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val isLauncherActivity = intent.getBooleanExtra("LAUNCHER", false)
 
-        // Instancier le viewModel
-        val app = (this.application as TheMeteo)
-        weatherViewModel = WeatherViewModel(
-            weatherParser = app.container.weatherParser,
-            userLocationsRepository = app.container.userLocationsRepository,
-            userSettingsRepository = app.container.userSettingsRepository,
-            appContext = app,
-            telemetryManager = app.container.telemetryManager
-        )
-
-        val locationExtra = intent.getStringExtra("LOCATION")
-        if (locationExtra != null) {
-            WidgetUtils.deserializeLocation(locationExtra)?.let { location ->
-                weatherViewModel.selectLocation(location)
+        if (savedInstanceState == null) {
+            intent.getStringExtra("LOCATION")?.let { locationExtra ->
+                WidgetUtils.deserializeLocation(locationExtra)?.let { location ->
+                    AppStateManager.markExplicitLaunchLocation(location)
+                    weatherViewModel.selectLocation(location)
+                }
             }
         }
 
@@ -164,6 +177,17 @@ class ForecastMainActivity : ComponentActivity() {
                 ) {
                     ForecastMainActivityScreen(weatherViewModel, isLauncherActivity)
                 }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra("LOCATION")?.let { locationExtra ->
+            WidgetUtils.deserializeLocation(locationExtra)?.let { location ->
+                AppStateManager.markExplicitLaunchLocation(location)
+                weatherViewModel.selectLocation(location)
             }
         }
     }
@@ -192,14 +216,7 @@ fun BentoCardContent(
             environmentalData?.let { env ->
                 val firstDay = env.days.firstOrNull()?.airQuality
                 if (firstDay != null) {
-                    val allAvgAqi = env.days.mapNotNull {
-                        if (it.airQuality.avgAqi > 0) it.airQuality.avgAqi
-                        else if (it.airQuality.value > 0) it.airQuality.value
-                        else null
-                    }
-                    val overallAvg = if (allAvgAqi.isNotEmpty()) allAvgAqi.average().roundToInt() else firstDay.value
-                    val displayData = if (overallAvg > 0) firstDay.copy(value = overallAvg) else firstDay
-                    AirQualityCard(data = displayData, onClick = onShowAirQuality)
+                    AirQualityCard(data = firstDay, onClick = onShowAirQuality)
                 }
             }
         }
@@ -322,11 +339,26 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
         if (rainWithinHour is WeatherDataState.SuccessRainWithinHour) {
             val forecast = (rainWithinHour as WeatherDataState.SuccessRainWithinHour).data.properties.forecast
             if (forecast.isNotEmpty()) {
-                // Si aucune pluie n'est prévue du tout dans l'heure (max == 1), on ne touche à rien
-                if ((forecast.maxOfOrNull { it.rainIntensity } ?: 1) <= 1) return@remember weatherState
-
-                val currentIntensity = forecast[0].rainIntensity
+                val maxIntensity = forecast.maxOfOrNull { it.rainIntensity } ?: 1
                 val currentWord = weatherState.word
+                if (maxIntensity <= 1) {
+                    return@remember if (currentWord?.isPrecipitation() == true && !currentWord.isStorm()) {
+                        weatherState.copy(word = SimpleWeatherWord.CLOUDY)
+                    } else {
+                        weatherState
+                    }
+                }
+
+                val nowInstant = Instant.now()
+                val slotInstants = forecast.map { slot ->
+                    runCatching { Instant.parse(slot.time) }.getOrNull()
+                        ?: runCatching { java.time.OffsetDateTime.parse(slot.time).toInstant() }.getOrNull()
+                }
+                val activeSlotIndex = slotInstants.indices.lastOrNull { idx ->
+                    val ts = slotInstants[idx]
+                    ts != null && !ts.isAfter(nowInstant)
+                } ?: 0
+                val currentIntensity = forecast[activeSlotIndex].rainIntensity
                 when {
                     currentWord?.isStorm() == true -> weatherState
                     currentIntensity == 1 -> {
@@ -365,9 +397,9 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
 
     val description = when(finalWeatherState.word) {
         SimpleWeatherWord.STORMY -> stringResource(R.string.stormy)
-        SimpleWeatherWord.STORMY_HAIL -> "Orage avec Grêle"
-        SimpleWeatherWord.EXTREME_STORMY -> "Orage Fort"
-        SimpleWeatherWord.EXTREME_STORMY_HAIL -> "Orage Fort avec Grêle"
+        SimpleWeatherWord.STORMY_HAIL -> stringResource(R.string.thunder_with_hail)
+        SimpleWeatherWord.EXTREME_STORMY -> stringResource(R.string.heavy_thunder)
+        SimpleWeatherWord.EXTREME_STORMY_HAIL -> stringResource(R.string.heavy_thunder_with_hail)
         SimpleWeatherWord.HAIL -> stringResource(R.string.hail)
         SimpleWeatherWord.SNOWY1, SimpleWeatherWord.SNOWY2 -> stringResource(R.string.light_snow)
         SimpleWeatherWord.SNOWY3 -> stringResource(R.string.heavy_snow)
@@ -695,7 +727,8 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 val steps = (hourlyForecast as WeatherDataState.SuccessShortTermHourly).data
-                                val now = LocalDateTime.now().withMinute(0).withSecond(0).withNano(0)
+                                val locZone = viewModel.sunData.collectAsState().value?.zoneId ?: ZoneId.systemDefault()
+                                val now = LocalDateTime.now(locZone).withMinute(0).withSecond(0).withNano(0)
                                 val currentStep = steps.find { it.time.withMinute(0).withSecond(0).withNano(0) == now }
                                     ?: steps.minByOrNull {
                                         abs(
@@ -705,10 +738,28 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                                     ?: steps.firstOrNull() ?: return@Row
 
                                 val temperature = currentStep.temperature
-                                val tempConverted = UnitConverter.convertTemperature(temperature, userSettings?.temperatureUnit ?: TemperatureUnit.CELSIUS)
-                                val isInteger = Math.abs(tempConverted - tempConverted.roundToInt()) < 0.1f
-                                val intPart = if (isInteger) tempConverted.roundToInt().toString() else floor(tempConverted).toInt().toString()
-                                val decPart = if (!isInteger) ",5" else ""
+                                val tempUnit = userSettings?.temperatureUnit ?: TemperatureUnit.CELSIUS
+                                val roundToInt = userSettings?.roundToInt ?: true
+                                val tempConverted = UnitConverter.convertTemperature(temperature, tempUnit)
+                                val (intPart, decPart) = if (roundToInt) {
+                                    val iv = tempConverted.roundToInt().let { if (it == 0) 0 else it }
+                                    iv.toString() to ""
+                                } else {
+                                    val snapped = UnitConverter.snapToHalf(tempConverted)
+                                    val isNeg = snapped < 0f
+                                    val absVal = abs(snapped)
+                                    val whole = floor(absVal + 1e-4f).toInt()
+                                    val hasHalf = abs(absVal - whole - 0.5f) < 0.25f
+                                    val sep = DecimalFormatSymbols.getInstance(Locale.getDefault()).decimalSeparator
+                                    val iPart = (if (isNeg) "-" else "") + whole.toString()
+                                    val dPart = if (hasHalf) "${sep}5" else ""
+                                    iPart to dPart
+                                }
+                                val unitSlotText = if (tempUnit == TemperatureUnit.KELVIN) {
+                                    if (decPart.isNotEmpty()) "$decPart K" else "K"
+                                } else {
+                                    if (decPart.isNotEmpty()) "$decPart°" else "°"
+                                }
 
                                 Row(
                                     verticalAlignment = Alignment.Top
@@ -722,9 +773,9 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                                         color = Color.White
                                     )
                                     Text(
-                                        text = if (!isInteger) "${decPart}°" else "°",
+                                        text = unitSlotText,
                                         style = MaterialTheme.typography.displayLarge.copy(
-                                            fontSize = if (!isInteger) 48.sp else 64.sp,
+                                            fontSize = if (decPart.isNotEmpty()) 48.sp else if (tempUnit == TemperatureUnit.KELVIN) 52.sp else 64.sp,
                                             fontWeight = FontWeight.Medium
                                         ),
                                         color = Color.White,
@@ -739,23 +790,15 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                             )
                             val max = (hourlyForecast as? WeatherDataState.SuccessShortTermHourly)?.data?.maxOfOrNull { it.temperature }
                             val min = (hourlyForecast as? WeatherDataState.SuccessShortTermHourly)?.data?.minOfOrNull { it.temperature }
-                            max?.let { max ->
+                            max?.let { maxVal ->
                                 val tempUnit = userSettings?.temperatureUnit ?: TemperatureUnit.CELSIUS
                                 val roundToInt = userSettings?.roundToInt ?: true
-                                Text (
-                                    text = "Max : ${
-                                        UnitConverter.formatTemperature(
-                                            max,
-                                            tempUnit,
-                                            roundToInt
-                                        )
-                                    } - Min : ${
-                                        UnitConverter.formatTemperature(
-                                            min,
-                                            tempUnit,
-                                            roundToInt
-                                        )
-                                    }",
+                                Text(
+                                    text = stringResource(
+                                        R.string.max_min_24h,
+                                        UnitConverter.formatTemperature(maxVal, tempUnit, roundToInt),
+                                        UnitConverter.formatTemperature(min, tempUnit, roundToInt)
+                                    ),
                                     style = MaterialTheme.typography.titleMedium,
                                     color = Color.White.copy(alpha = 0.9f)
                                 )

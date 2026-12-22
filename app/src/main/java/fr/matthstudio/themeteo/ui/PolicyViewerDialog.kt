@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.*
@@ -31,6 +32,8 @@ fun PolicyViewerDialog(
     var isLoading by remember { mutableStateOf(true) }
     var hasError by remember { mutableStateOf(false) }
     var refreshTrigger by remember { mutableIntStateOf(0) }
+    var loadedRequestKey by remember { mutableStateOf("") }
+    val requestKey = "$url#$refreshTrigger"
     val context = LocalContext.current
 
     AlertDialog(
@@ -46,6 +49,7 @@ fun PolicyViewerDialog(
                     AndroidView(
                         factory = { ctx ->
                             WebView(ctx).apply {
+                                var mainFrameError = false
                                 webViewClient = object : WebViewClient() {
                                     override fun onPageStarted(
                                         view: WebView?,
@@ -53,13 +57,16 @@ fun PolicyViewerDialog(
                                         favicon: Bitmap?
                                     ) {
                                         super.onPageStarted(view, u, favicon)
+                                        mainFrameError = false
                                         isLoading = true
                                         hasError = false
                                     }
 
                                     override fun onPageFinished(view: WebView?, u: String?) {
                                         super.onPageFinished(view, u)
-                                        isLoading = false
+                                        if (!mainFrameError && u != null && u != "about:blank") {
+                                            isLoading = false
+                                        }
                                     }
 
                                     override fun onReceivedError(
@@ -68,15 +75,35 @@ fun PolicyViewerDialog(
                                         error: WebResourceError?
                                     ) {
                                         super.onReceivedError(view, request, error)
-                                        isLoading = false
-                                        hasError = true
+                                        if (request?.isForMainFrame == true) {
+                                            mainFrameError = true
+                                            isLoading = false
+                                            hasError = true
+                                        }
+                                    }
+
+                                    override fun onReceivedHttpError(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                        errorResponse: WebResourceResponse?
+                                    ) {
+                                        super.onReceivedHttpError(view, request, errorResponse)
+                                        if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 200) >= 400) {
+                                            mainFrameError = true
+                                            isLoading = false
+                                            hasError = true
+                                        }
                                     }
                                 }
+                                loadedRequestKey = requestKey
                                 loadUrl(url)
                             }
                         },
                         update = { webView ->
-                            if (refreshTrigger > 0) {
+                            if (loadedRequestKey != requestKey) {
+                                loadedRequestKey = requestKey
+                                isLoading = true
+                                hasError = false
                                 webView.loadUrl(url)
                             }
                         },

@@ -39,12 +39,14 @@ class WeatherViewModel(
     private val weatherParser: WeatherParser,
     initialStartDateTime: LocalDateTime,
     val fullPeriod: Boolean,
+    initialRolling24h: Boolean = false,
     @Suppress("UNUSED_PARAMETER") telemetryManager: TelemetryManager
 ) : ViewModel() {
 
     // --- 1. ÉTATS PRINCIPAUX EXPOSÉS À L'UI ---
 
     val currentStartDateTime = MutableStateFlow(initialStartDateTime)
+    val isRolling24h = MutableStateFlow(initialRolling24h)
 
     /**
      * Expose les paramètres utilisateur depuis AppStateManager.
@@ -69,16 +71,17 @@ class WeatherViewModel(
     @OptIn(ExperimentalCoroutinesApi::class)
     val hourlyForecast: StateFlow<WeatherDataState> = combine(
         currentStartDateTime,
+        isRolling24h,
         AppStateManager.selectedLocation,
         AppStateManager.currentGpsPosition
-    ) { startDate, loc, gps ->
-        val normalizedStart = if (startDate.hour == 0 && startDate.minute == 0) {
+    ) { startDate, rolling, loc, gps ->
+        val normalizedStart = if (!rolling && startDate.hour == 0 && startDate.minute == 0) {
             startDate.toLocalDate().atStartOfDay()
         } else {
             startDate.withMinute(0).withSecond(0).withNano(0)
         }
-        Pair(normalizedStart, resolveCoords(loc, gps))
-    }.distinctUntilChanged().flatMapLatest { (start, coords) ->
+        Triple(normalizedStart, rolling, resolveCoords(loc, gps))
+    }.distinctUntilChanged().flatMapLatest { (start, rolling, coords) ->
         if (coords == null) {
             flowOf(WeatherDataState.Loading)
         } else {
@@ -87,46 +90,62 @@ class WeatherViewModel(
             val lat = coords.latitude
             val lon = coords.longitude
 
-            val minMedSteps = 6
-            val today = LocalDate.now()
-            val daysDiff = ChronoUnit.DAYS.between(today, reqDate)
+            kotlinx.coroutines.flow.flow {
+                val zoneId = weatherParser.resolveLocationZoneId(lat, lon)
+                val today = LocalDate.now(zoneId)
+                val daysDiff = ChronoUnit.DAYS.between(today, reqDate)
+                val minMedSteps = 6
 
-            if (daysDiff < 2) {
-                weatherParser.getShortTerm(start, durationHours.toInt(), lat, lon, keepObserving = true).flatMapLatest { shortState ->
-                    val isFromYesterday = (shortState as? WeatherDataState.SuccessShortTermHourly)?.runHour?.toLocalDate()?.isBefore(today) ?: false
-                    val canUseShort = if (daysDiff == 0L) {
-                        shortState is WeatherDataState.SuccessShortTermHourly && shortState.data.size >= 12
-                    } else {
-                        shortState is WeatherDataState.SuccessShortTermHourly && !isFromYesterday && shortState.data.size >= 20
-                    }
-                    if (canUseShort) {
-                        flowOf(shortState)
-                    } else {
-                        weatherParser.getMediumTerm(start, start.plusHours(durationHours), lat, lon).flatMapLatest { medState ->
-                            if (medState is WeatherDataState.SuccessMediumTermHourly && medState.data.size >= minMedSteps) {
-                                flowOf(medState)
-                            } else {
-                                weatherParser.getLongTerm(reqDate, reqDate, lat, lon).map { longState ->
-                                    if (longState is WeatherDataState.Error && medState is WeatherDataState.SuccessMediumTermHourly && medState.data.isNotEmpty()) {
-                                        medState
-                                    } else {
-                                        longState
+                emit(Pair(zoneId, Triple(today, daysDiff, minMedSteps)))
+            }.flatMapLatest { (_, meta) ->
+                val (today, daysDiff, minMedSteps) = meta
+                if (daysDiff < 3) {
+                    weatherParser.getShortTerm(
+                        startHour = start,
+                        numHours = durationHours.toInt(),
+                        latitude = lat,
+                        longitude = lon,
+                        keepObserving = true,
+                        requireFullDaysFromJPlus1 = !rolling
+                    ).flatMapLatest { shortState ->
+                        val canUseShort = when {
+                            shortState !is WeatherDataState.SuccessShortTermHourly || shortState.data.isEmpty() -> false
+                            rolling -> shortState.data.size >= 12
+                            fullPeriod -> shortState.data.size >= 24
+                            daysDiff == 0L -> true
+                            else -> true // getShortTerm already enforces full local day (23/24/25h) for J+1+
+                        }
+                        if (canUseShort) {
+                            flowOf(shortState)
+                        } else if (shortState is WeatherDataState.Loading) {
+                            flowOf(shortState)
+                        } else {
+                            weatherParser.getMediumTerm(start, start.plusHours(durationHours), lat, lon).flatMapLatest { medState ->
+                                if (medState is WeatherDataState.SuccessMediumTermHourly && medState.data.size >= minMedSteps) {
+                                    flowOf(medState)
+                                } else {
+                                    weatherParser.getLongTerm(reqDate, reqDate, lat, lon).map { longState ->
+                                        if (longState is WeatherDataState.Error && medState is WeatherDataState.SuccessMediumTermHourly && medState.data.isNotEmpty()) {
+                                            medState
+                                        } else {
+                                            longState
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
-            } else {
-                weatherParser.getMediumTerm(start, start.plusHours(durationHours), lat, lon).flatMapLatest { medState ->
-                    if (medState is WeatherDataState.SuccessMediumTermHourly && medState.data.size >= minMedSteps) {
-                        flowOf(medState)
-                    } else {
-                        weatherParser.getLongTerm(reqDate, reqDate, lat, lon).map { longState ->
-                            if (longState is WeatherDataState.Error && medState is WeatherDataState.SuccessMediumTermHourly && medState.data.isNotEmpty()) {
-                                medState
-                            } else {
-                                longState
+                } else {
+                    weatherParser.getMediumTerm(start, start.plusHours(durationHours), lat, lon).flatMapLatest { medState ->
+                        if (medState is WeatherDataState.SuccessMediumTermHourly && medState.data.size >= minMedSteps) {
+                            flowOf(medState)
+                        } else {
+                            weatherParser.getLongTerm(reqDate, reqDate, lat, lon).map { longState ->
+                                if (longState is WeatherDataState.Error && medState is WeatherDataState.SuccessMediumTermHourly && medState.data.isNotEmpty()) {
+                                    medState
+                                } else {
+                                    longState
+                                }
                             }
                         }
                     }
@@ -146,13 +165,19 @@ class WeatherViewModel(
         resolveCoords(loc, gps)
     }.distinctUntilChanged().flatMapLatest { coords ->
         if (coords != null) {
-            weatherParser.getDaily(LocalDate.now(), 14, coords.latitude, coords.longitude, keepObserving = true)
+            kotlinx.coroutines.flow.flow {
+                val zoneId = weatherParser.resolveLocationZoneId(coords.latitude, coords.longitude)
+                emit(LocalDate.now(zoneId))
+            }.flatMapLatest { today ->
+                weatherParser.getDaily(today, 14, coords.latitude, coords.longitude, keepObserving = true)
+            }
         } else {
             flowOf(WeatherDataState.Loading)
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), WeatherDataState.Loading)
 
     fun updateStartDate(dateTime: LocalDateTime) {
+        isRolling24h.value = false
         currentStartDateTime.value = dateTime
     }
 

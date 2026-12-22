@@ -7,6 +7,7 @@ package fr.matthstudio.themeteo.utilClasses
 import fr.matthstudio.themeteo.BuildConfig
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.tan
@@ -22,9 +23,9 @@ object MapUtils {
 
     fun getTileXY(lat: Double, lon: Double, zoom: Int): Pair<Int, Int> {
         val n = 2.0.pow(zoom.toDouble())
-        val maxIndex = n.toInt() - 1
-        val x = (lonToNormalizedX(lon) * n).toInt().coerceIn(0, maxIndex)
-        val y = (latToNormalizedY(lat) * n).toInt().coerceIn(0, maxIndex)
+        val maxN = n.toInt()
+        val x = ((floor(lonToNormalizedX(lon) * n).toInt() % maxN) + maxN) % maxN
+        val y = floor(latToNormalizedY(lat) * n).toInt().coerceIn(0, maxN - 1)
         return x to y
     }
 

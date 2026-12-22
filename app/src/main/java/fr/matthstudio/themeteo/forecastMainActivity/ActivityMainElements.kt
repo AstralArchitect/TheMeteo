@@ -98,6 +98,7 @@ import fr.matthstudio.themeteo.utilClasses.FullSunData
 import fr.matthstudio.themeteo.utilClasses.PollenUI
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
 import fr.matthstudio.themeteo.utilClasses.toPrecipString
+import java.time.ZoneId
 import fr.matthstudio.themeteo.utilClasses.toSmartString
 import java.time.Duration
 import java.time.LocalDate
@@ -302,6 +303,7 @@ fun HourlyForecastCard(hourlyForecast: WeatherDataState, context: Context, viewM
             .clickable(enabled = hourlyForecast is WeatherDataState.SuccessShortTermHourly, onClick = {
                 val intent = Intent(context, DayGraphsActivity::class.java).apply {
                     putExtra("START_DATE_TIME", LocalDateTime.now().withMinute(0).withSecond(0).withNano(0))
+                    putExtra("IS_ROLLING_24H", true)
                 }
                 context.startActivity(intent)
             })
@@ -375,15 +377,15 @@ fun HourlyForecastCard(hourlyForecast: WeatherDataState, context: Context, viewM
             val hasScrolled = remember { mutableStateOf(false) }
 
             LaunchedEffect(hourlyForecast) {
-                if (true && !hasScrolled.value) {
+                if (!hasScrolled.value) {
                     val data = hourlyForecast.data
                     val now = LocalDateTime.now().withMinute(0).withSecond(0).withNano(0)
                     val targetIndex = data.indexOfFirst { it.time.withMinute(0).withSecond(0).withNano(0) == now }
-                    if (targetIndex > 0) {
-                        val contentWidthPx = with(density) { 520.dp.toPx() }
+                    if (targetIndex > 0 && data.size > 1) {
+                        val contentWidthPx = with(density) { 1250.dp.toPx() }
                         val xPadding = with(density) { 20.dp.toPx() }
-                        val xStep = (contentWidthPx - 2 * xPadding) / (data.size - 1).coerceAtLeast(1)
-                        val scrollOffset = xPadding + targetIndex * xStep - (xStep / 2)
+                        val xStep = (contentWidthPx - 2 * xPadding) / (data.size - 1)
+                        val scrollOffset = (xPadding + targetIndex * xStep - (xStep / 2)).coerceAtLeast(0f)
                         scrollState.scrollTo(scrollOffset.toInt())
                         hasScrolled.value = true
                     }
@@ -872,14 +874,13 @@ fun DailyForecastCard(
                             // Define the scroll to match with the 6th hour
                             if (hourlyForecast is WeatherDataState.SuccessShortTermHourly && !hasScrolled.value) {
                                 val data = (hourlyForecast as WeatherDataState.SuccessShortTermHourly).data
-                                if (data.isNotEmpty() && data.first().time.hour == 0) {
+                                if (data.size > 1 && data.first().time.hour == 0) {
                                     val index6h = data.indexOfFirst { it.time.hour == 6 }
                                     if (index6h != -1) {
-                                        val contentWidthDp = 500.dp
-                                        val contentWidthPx = with(density) { contentWidthDp.toPx() }
-                                        val xPadding = 40f
+                                        val contentWidthPx = with(density) { 700.dp.toPx() }
+                                        val xPadding = with(density) { 20.dp.toPx() }
                                         val xStep = (contentWidthPx - 2 * xPadding) / (data.size - 1)
-                                        val scrollOffset = xPadding + index6h * xStep - (xStep / 2)
+                                        val scrollOffset = (xPadding + index6h * xStep - (xStep / 2)).coerceAtLeast(0f)
                                         scrollState.scrollTo(scrollOffset.toInt())
                                         hasScrolled.value = true
                                     }
@@ -905,6 +906,7 @@ fun DailyForecastCard(
                                             "START_DATE_TIME",
                                             dayReading.date.atTime(0, 0)
                                         )
+                                        putExtra("IS_ROLLING_24H", false)
                                     }
                                     context.startActivity(intent)
                                 }
@@ -922,7 +924,12 @@ fun DailyForecastCard(
                                 }
                                 is WeatherDataState.SuccessShortTermHourly -> {
                                     Text(
-                                        text = stringResource(R.string.temperature),
+                                        text = when (variable) {
+                                            ChosenVar.TEMPERATURE -> stringResource(R.string.temperature)
+                                            ChosenVar.APPARENT_TEMPERATURE -> stringResource(R.string.apparent_temperature)
+                                            ChosenVar.PRECIPITATION -> stringResource(R.string.precipitation)
+                                            ChosenVar.WIND -> stringResource(R.string.wind_speed)
+                                        },
                                         style = MaterialTheme.typography.labelMedium
                                     )
                                     when (variable) {
@@ -1017,7 +1024,12 @@ fun DailyForecastCard(
                                 }
                                 is WeatherDataState.SuccessMediumTermHourly -> {
                                     Text(
-                                        text = stringResource(R.string.temperature),
+                                        text = when (variable) {
+                                            ChosenVar.TEMPERATURE -> stringResource(R.string.temperature)
+                                            ChosenVar.APPARENT_TEMPERATURE -> stringResource(R.string.apparent_temperature)
+                                            ChosenVar.PRECIPITATION -> stringResource(R.string.precipitation)
+                                            ChosenVar.WIND -> stringResource(R.string.wind_speed)
+                                        },
                                         style = MaterialTheme.typography.labelMedium
                                     )
                                     when (variable) {
@@ -1197,7 +1209,8 @@ fun DailyForecastCard(
                                     Text(
                                         UnitConverter.formatWind(
                                             dayReading.maxWindSpeed,
-                                            userSettings.windUnit
+                                            userSettings.windUnit,
+                                            roundToInt = userSettings.roundToInt
                                         ), style = MaterialTheme.typography.labelSmall
                                     )
                                 }
@@ -1249,7 +1262,7 @@ fun DailyForecastCard(
                     }
                     }
                 }
-                if (index < (dailyData.size) - 1 && index < 9) {
+                if (index < minOf(nDays, dailyData.size) - 1) {
                     HorizontalDivider(
                         modifier = Modifier.padding(horizontal = 16.dp),
                         thickness = 0.5.dp,
@@ -1309,7 +1322,7 @@ fun AirQualityCard(
                 ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(if (data.value != 0) (data.value.toFloat() / 100f).coerceIn(0f, 1f) else 1f)
+                            .fillMaxWidth(if (data.value > 0) (data.value.toFloat() / data.scaleMax.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f) else 0f)
                             .fillMaxHeight()
                             .clip(CircleShape)
                             .background(data.color)
@@ -1377,8 +1390,8 @@ fun PollenCard(
             ) {
                 listOfNotNull(
                     data.tree to Pair(stringResource(R.string.trees), Icons.Rounded.Nature),
-                    data.grass to Pair(stringResource(R.string.weed), Icons.Rounded.LocalFlorist),
-                    data.weed to Pair(stringResource(R.string.grasses), Icons.Rounded.Grass)
+                    data.grass to Pair(stringResource(R.string.grasses), Icons.Rounded.Grass),
+                    data.weed to Pair(stringResource(R.string.weed), Icons.Rounded.LocalFlorist)
                 ).forEach { (type, data) ->
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1440,30 +1453,41 @@ fun VigilanceCard(viewModel: WeatherViewModel, onCardClick: () -> Unit) {
     // Si l'alerte a un niveau strictement inférieur 2 (jaune) on n'affiche pas, car c'est vigilance verte (pas d'alerte).
     if (mainAlert.maxColorId < 2) return
 
-    // On récupère les heures de début et de fin (première et dernière étape > Vert).
+    // On récupère en priorité les étapes au niveau maximal de l'alerte principale.
     val activeSteps = mainAlert.steps.filter { it.colorId > 1 }
-    val formatter = DateTimeFormatter.ofPattern("HH:mm")
-    val now = LocalDate.now()
+    val peakSteps = activeSteps.filter { it.colorId == mainAlert.maxColorId }.ifEmpty { activeSteps }
+    val parisZone = remember { ZoneId.of("Europe/Paris") }
+    val formatter = remember { DateTimeFormatter.ofPattern("HH:mm") }
+    val dayFormatter = remember { DateTimeFormatter.ofPattern("dd/MM") }
+    val now = LocalDate.now(parisZone)
 
-    val startDateTime = activeSteps.firstOrNull()?.beginTime?.let {
-        try { OffsetDateTime.parse(it) } catch (e: Exception) { null }
+    val startDateTime = peakSteps.firstOrNull()?.beginTime?.let {
+        runCatching { OffsetDateTime.parse(it).atZoneSameInstant(parisZone) }.getOrNull()
     }
-    val endDateTime = activeSteps.lastOrNull()?.endTime?.let {
-        try { OffsetDateTime.parse(it) } catch (e: Exception) { null }
+    val endDateTime = peakSteps.lastOrNull()?.endTime?.let {
+        runCatching { OffsetDateTime.parse(it).atZoneSameInstant(parisZone) }.getOrNull()
     }
 
     val startTimeStr = startDateTime?.format(formatter)
     val endTimeStr = endDateTime?.format(formatter)
 
-    val showDate = startDateTime?.toLocalDate() != LocalDate.now() || endDateTime?.toLocalDate() != LocalDate.now()
+    val showDate = startDateTime?.toLocalDate() != now || endDateTime?.toLocalDate() != now
 
     val startLabel = if (showDate && startDateTime != null) {
-        val label = if (startDateTime.toLocalDate() == now) stringResource(R.string.today_lower) else stringResource(R.string.tomorrow_lower)
+        val label = when (startDateTime.toLocalDate()) {
+            now -> stringResource(R.string.today_lower)
+            now.plusDays(1) -> stringResource(R.string.tomorrow_lower)
+            else -> startDateTime.format(dayFormatter)
+        }
         " ($label)"
     } else ""
 
     val endLabel = if (showDate && endDateTime != null) {
-        val label = if (endDateTime.toLocalDate() == now) stringResource(R.string.today_lower) else stringResource(R.string.tomorrow_lower)
+        val label = when (endDateTime.toLocalDate()) {
+            now -> stringResource(R.string.today_lower)
+            now.plusDays(1) -> stringResource(R.string.tomorrow_lower)
+            else -> endDateTime.format(dayFormatter)
+        }
         " ($label)"
     } else ""
 
@@ -2191,9 +2215,6 @@ private fun LongTermScenariosPreview(
             val maxTempC = scenario.steps.maxOfOrNull { it.tempP50 }
                 ?: scenario.steps.maxOfOrNull { it.tempP90 } ?: 0f
 
-            val minConverted = UnitConverter.convertTemperature(minTempC, userSettings.temperatureUnit)
-            val maxConverted = UnitConverter.convertTemperature(maxTempC, userSettings.temperatureUnit)
-
             val weatherWord = weatherCodeToSimpleWord(scenario.wmoCode) ?: SimpleWeatherWord.SUNNY
 
             Row(
@@ -2226,7 +2247,7 @@ private fun LongTermScenariosPreview(
                 }
 
                 Text(
-                    text = "${minConverted.roundToInt()}° / ${maxConverted.roundToInt()}°",
+                    text = "${UnitConverter.formatCompactTemperature(minTempC, userSettings.temperatureUnit, userSettings.roundToInt)} / ${UnitConverter.formatCompactTemperature(maxTempC, userSettings.temperatureUnit, userSettings.roundToInt)}",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
@@ -2245,8 +2266,6 @@ private fun SingleScenarioFallbackPreview(
 ) {
     val isDark = isSystemInDarkTheme()
     val animated = userSettings.enableAnimatedIcons && !isBatterySaverActive
-    val minConverted = UnitConverter.convertTemperature(scenario.minTemperature, userSettings.temperatureUnit)
-    val maxConverted = UnitConverter.convertTemperature(scenario.maxTemperature, userSettings.temperatureUnit)
     val weatherWord = weatherCodeToSimpleWord(scenario.wmo) ?: SimpleWeatherWord.SUNNY
 
     Column(
@@ -2301,7 +2320,7 @@ private fun SingleScenarioFallbackPreview(
             }
 
             Text(
-                text = "${minConverted.roundToInt()}° / ${maxConverted.roundToInt()}°",
+                text = "${UnitConverter.formatCompactTemperature(scenario.minTemperature, userSettings.temperatureUnit, userSettings.roundToInt)} / ${UnitConverter.formatCompactTemperature(scenario.maxTemperature, userSettings.temperatureUnit, userSettings.roundToInt)}",
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface

@@ -52,7 +52,7 @@ class TheMeteo : Application(), ImageLoaderFactory, Configuration.Provider {
     }
 
     lateinit var container: AppContainer
-    private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    internal val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var hasInitializedSelectedLocation = false
 
     override val workManagerConfiguration: Configuration
@@ -162,7 +162,9 @@ class TheMeteo : Application(), ImageLoaderFactory, Configuration.Provider {
 
                 if (!hasInitializedSelectedLocation) {
                     hasInitializedSelectedLocation = true
-                    if (AppStateManager.selectedLocation.value == LocationIdentifier.CurrentUserLocation) {
+                    if (!AppStateManager.hasExplicitLaunchLocation &&
+                        AppStateManager.selectedLocation.value == LocationIdentifier.CurrentUserLocation
+                    ) {
                         AppStateManager.updateSelectedLocation(settings.defaultLocation)
                     }
                 }
@@ -171,7 +173,11 @@ class TheMeteo : Application(), ImageLoaderFactory, Configuration.Provider {
                     fr.matthstudio.themeteo.notifications.NotificationHelper(this@TheMeteo).cancelAllRainNotifications()
                 }
                 if (settings.enableRainNotifications || settings.enableVigilanceNotifications) {
-                    WeatherNotificationWorker.ensureWorkScheduled(this@TheMeteo)
+                    WeatherNotificationWorker.ensureWorkScheduled(
+                        this@TheMeteo,
+                        enableRain = settings.enableRainNotifications,
+                        enableVigilance = settings.enableVigilanceNotifications
+                    )
                 } else {
                     WeatherNotificationWorker.cancelWork(this@TheMeteo)
                 }

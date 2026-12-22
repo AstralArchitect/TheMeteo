@@ -92,7 +92,7 @@ class DayGraphsActivity : ComponentActivity() {
 
         if (startDateTime == null) {
             startDateTime = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                intent.getParcelableExtra("START_DATE_TIME", LocalDateTime::class.java)
+                intent.getSerializableExtra("START_DATE_TIME", LocalDateTime::class.java)
             } else {
                 @Suppress("DEPRECATION")
                 intent.getSerializableExtra("START_DATE_TIME") as? LocalDateTime
@@ -100,6 +100,7 @@ class DayGraphsActivity : ComponentActivity() {
         }
 
         val fullPeriod = intent.getBooleanExtra("FULL_PERIOD", false)
+        val isRolling24h = intent.getBooleanExtra("IS_ROLLING_24H", false)
         val initialScenarioIndex = intent.getIntExtra("SCENARIO_INDEX", 0)
 
         if (startDateTime == null) {
@@ -108,7 +109,20 @@ class DayGraphsActivity : ComponentActivity() {
         }
 
         val app = (this.application as TheMeteo)
-        weatherViewModel = WeatherViewModel(app.container.weatherParser, startDateTime, fullPeriod, app.container.telemetryManager)
+        val resolvedStart = startDateTime
+        val factory = object : androidx.lifecycle.ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T {
+                return WeatherViewModel(
+                    weatherParser = app.container.weatherParser,
+                    initialStartDateTime = resolvedStart,
+                    fullPeriod = fullPeriod,
+                    initialRolling24h = isRolling24h,
+                    telemetryManager = app.container.telemetryManager
+                ) as T
+            }
+        }
+        weatherViewModel = androidx.lifecycle.ViewModelProvider(this, factory)[WeatherViewModel::class.java]
 
         enableEdgeToEdge()
         setContent {
@@ -151,6 +165,7 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
     val currentStartDateTime by viewModel.currentStartDateTime.collectAsState()
 
     val verticalScrollState = rememberScrollState()
+    val isRolling24h by viewModel.isRolling24h.collectAsState()
 
     val hasScrolled = remember { mutableStateOf(false) }
     val density = LocalDensity.current
@@ -192,7 +207,7 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Top
         ) {
-            if (!fullPeriod && currentStartDateTime.hour == 0) {
+            if (!fullPeriod && !isRolling24h) {
                 DaySelector(viewModel)
             }
 
@@ -207,7 +222,7 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                     ResponsiveText(
                         text = if (fullPeriod)
                             stringResource(R.string.full_period_forecast)
-                        else if (currentStartDateTime.hour == 0)
+                        else if (!isRolling24h)
                             stringResource(R.string.forecast_for_the, currentStartDateTime.format(DateTimeFormatter.ofPattern("dd MMMM yyyy")))
                         else
                             stringResource(R.string.next_24h_forecast),
@@ -290,7 +305,7 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                             Spacer(modifier = Modifier.height(16.dp))
 
                             // Precipitation Probability
-                            if (hourlyData.firstOrNull()?.precipitationProbability != null) {
+                            if (hourlyData.any { it.precipitationProbability != null }) {
                                 Text(text = stringResource(R.string.precipitation_prob), modifier = titleModifier)
                                 GenericGraph(
                                     viewModel = viewModel,
@@ -379,7 +394,7 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                             Spacer(modifier = Modifier.height(16.dp))
 
                             // Humidity & Dew Point
-                            if (hourlyData.firstOrNull()?.humidity != null) {
+                            if (hourlyData.any { it.humidity != null }) {
                                 Text(text = stringResource(R.string.humidity), modifier = titleModifier)
                                 GenericGraph(
                                     viewModel = viewModel,
@@ -407,7 +422,7 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
 
                             // Cloud Cover
                             if (settings.expertMode && !(hourlyData.any { it.cloudCoverHigh == -1 } || hourlyData.any { it.cloudCoverMid == -1 } || hourlyData.any { it.cloudCoverLow == -1 })) {
-                                if (hourlyData.firstOrNull()?.cloudCoverHigh != null) {
+                                if (hourlyData.any { it.cloudCoverHigh != null }) {
                                     Text(text = "Nuages hauts (%)", modifier = titleModifier)
                                     GenericGraph(
                                         viewModel = viewModel,
@@ -420,7 +435,7 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                                     Spacer(modifier = Modifier.height(16.dp))
                                 }
 
-                                if (hourlyData.firstOrNull()?.cloudCoverMid != null) {
+                                if (hourlyData.any { it.cloudCoverMid != null }) {
                                     Text(text = "Nuages moyens (%)", modifier = titleModifier)
                                     GenericGraph(
                                         viewModel = viewModel,
@@ -433,7 +448,7 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                                     Spacer(modifier = Modifier.height(16.dp))
                                 }
 
-                                if (hourlyData.firstOrNull()?.cloudCoverLow != null) {
+                                if (hourlyData.any { it.cloudCoverLow != null }) {
                                     Text(text = "Nuages bas (%)", modifier = titleModifier)
                                     GenericGraph(
                                         viewModel = viewModel,
@@ -446,7 +461,7 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                                     Spacer(modifier = Modifier.height(16.dp))
                                 }
                             } else {
-                                if (hourlyData.firstOrNull()?.cloudCoverTotal != null) {
+                                if (hourlyData.any { it.cloudCoverTotal != null }) {
                                     Text(text = stringResource(R.string.cloud_cover), modifier = titleModifier)
                                     GenericGraph(
                                         viewModel = viewModel,
@@ -486,12 +501,15 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                                     valueExtractorP90 = { UnitConverter.convertTemperature(it.tempP90, settings.temperatureUnit) },
                                     mainColor = Color(0xFFFFF176),
                                     scrollState = scrollState,
-                                    contentWidth = contentWidth
+                                    contentWidth = contentWidth,
+                                    isTemperature = true
                                 )
                             } else {
                                 GenericGraphGlobal(
                                     fullForecast = forecast,
                                     roundToInt = settings.roundToInt,
+                                    temperatureUnit = settings.temperatureUnit,
+                                    windUnit = settings.windUnit,
                                     graphType = GraphType.TEMP,
                                     graphColor = Color(0xFFFFF176),
                                     scrollState = scrollState,
@@ -513,12 +531,15 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                                     valueExtractorP90 = { UnitConverter.convertTemperature(it.apparentTempP90, settings.temperatureUnit) },
                                     mainColor = Color(0xFFFFD54F),
                                     scrollState = scrollState,
-                                    contentWidth = contentWidth
+                                    contentWidth = contentWidth,
+                                    isTemperature = true
                                 )
                             } else {
                                 GenericGraphGlobal(
                                     fullForecast = forecast,
                                     roundToInt = settings.roundToInt,
+                                    temperatureUnit = settings.temperatureUnit,
+                                    windUnit = settings.windUnit,
                                     graphType = GraphType.A_TEMP,
                                     graphColor = Color(0xFFFFD54F),
                                     scrollState = scrollState,
@@ -528,17 +549,21 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                             Spacer(modifier = Modifier.height(16.dp))
 
                             // 3. Precipitation Probability (%)
-                            Text(text = stringResource(R.string.precipitation_prob), modifier = titleModifier)
-                            GenericGraphGlobal(
-                                fullForecast = forecast,
-                                roundToInt = settings.roundToInt,
-                                graphType = GraphType.PRECIPITATION_PROB,
-                                graphColor = Color(0xFF64B5F6),
-                                valueRange = 0f..100f,
-                                scrollState = scrollState,
-                                contentWidth = contentWidth
-                            )
-                            Spacer(modifier = Modifier.height(16.dp))
+                            if (mediumData.any { it.precipitationProbability >= 0 }) {
+                                Text(text = stringResource(R.string.precipitation_prob), modifier = titleModifier)
+                                GenericGraphGlobal(
+                                    fullForecast = forecast,
+                                    roundToInt = settings.roundToInt,
+                                    temperatureUnit = settings.temperatureUnit,
+                                    windUnit = settings.windUnit,
+                                    graphType = GraphType.PRECIPITATION_PROB,
+                                    graphColor = Color(0xFF64B5F6),
+                                    valueRange = 0f..100f,
+                                    scrollState = scrollState,
+                                    contentWidth = contentWidth
+                                )
+                                Spacer(modifier = Modifier.height(16.dp))
+                            }
 
                             // 4. Total Precipitation (mm/3h)
                             if (mediumData.any { it.totalPrecipitation >= 0.02f }) {
@@ -546,6 +571,8 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                                 GenericGraphGlobal(
                                     fullForecast = forecast,
                                     roundToInt = false,
+                                    temperatureUnit = settings.temperatureUnit,
+                                    windUnit = settings.windUnit,
                                     graphType = GraphType.PRECIPITATION,
                                     graphColor = Color(0xFF29B6F6),
                                     valueRange = 0f..3f,
@@ -566,6 +593,8 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                                         GenericGraphGlobal(
                                             fullForecast = forecast,
                                             roundToInt = false,
+                                            temperatureUnit = settings.temperatureUnit,
+                                            windUnit = settings.windUnit,
                                             graphType = GraphType.RAIN,
                                             graphColor = Color(0xFF64B5F6),
                                             valueRange = 0f..3f,
@@ -579,6 +608,8 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                                     GenericGraphGlobal(
                                         fullForecast = forecast,
                                         roundToInt = false,
+                                        temperatureUnit = settings.temperatureUnit,
+                                        windUnit = settings.windUnit,
                                         graphType = GraphType.SNOWFALL,
                                         graphColor = Color(0xFFFFFFFF),
                                         scrollState = scrollState,
@@ -628,6 +659,8 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                                 GenericGraphGlobal(
                                     fullForecast = forecast,
                                     roundToInt = settings.roundToInt,
+                                    temperatureUnit = settings.temperatureUnit,
+                                    windUnit = settings.windUnit,
                                     graphType = GraphType.WIND_SPEED,
                                     graphColor = Color(0xFFAED581),
                                     scrollState = scrollState,
@@ -656,6 +689,8 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                                 GenericGraphGlobal(
                                     fullForecast = forecast,
                                     roundToInt = settings.roundToInt,
+                                    temperatureUnit = settings.temperatureUnit,
+                                    windUnit = settings.windUnit,
                                     graphType = GraphType.WIND_GUST,
                                     graphColor = Color(0xFF7CB342),
                                     scrollState = scrollState,
@@ -681,6 +716,8 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                                 GenericGraphGlobal(
                                     fullForecast = forecast,
                                     roundToInt = settings.roundToInt,
+                                    temperatureUnit = settings.temperatureUnit,
+                                    windUnit = settings.windUnit,
                                     graphType = GraphType.HUMIDITY,
                                     graphColor = Color(0xFF4DD0E1),
                                     valueRange = 0f..100f,
@@ -707,6 +744,8 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                                 GenericGraphGlobal(
                                     fullForecast = forecast,
                                     roundToInt = settings.roundToInt,
+                                    temperatureUnit = settings.temperatureUnit,
+                                    windUnit = settings.windUnit,
                                     graphType = GraphType.CLOUD_COVER,
                                     graphColor = Color(0xFF8E9AAF),
                                     valueRange = 0f..100f,
@@ -732,6 +771,8 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                                 GenericGraphGlobal(
                                     fullForecast = forecast,
                                     roundToInt = settings.roundToInt,
+                                    temperatureUnit = settings.temperatureUnit,
+                                    windUnit = settings.windUnit,
                                     graphType = GraphType.PRESSURE,
                                     graphColor = Color(0xFF9575CD),
                                     scrollState = scrollState,

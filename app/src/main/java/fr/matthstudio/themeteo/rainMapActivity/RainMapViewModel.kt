@@ -42,7 +42,7 @@ class RainMapViewModel(private val applicationContext: Application) : ViewModel(
     companion object {
         private const val TAG = "RainMapViewModel"
         private const val TARGET_IMAGE_COUNT = 16
-        private const val CANDIDATE_IMAGE_COUNT = 18
+        private const val CANDIDATE_IMAGE_COUNT = 20
 
         fun Factory(application: Application): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
@@ -61,8 +61,6 @@ class RainMapViewModel(private val applicationContext: Application) : ViewModel(
         fetchJob?.cancel()
         fetchJob = viewModelScope.launch {
             try {
-                val previousFrames = (_uiState.value as? RainMapUiState.Success)?.frames
-                var previousRecycled = false
                 _uiState.value = RainMapUiState.Loading
 
                 radarRepository.streamRadarFramesSequential(
@@ -70,11 +68,6 @@ class RainMapViewModel(private val applicationContext: Application) : ViewModel(
                     candidateImageCount = CANDIDATE_IMAGE_COUNT
                 ).collect { progress ->
                     if (progress.frames.isNotEmpty()) {
-                        // Recycle only the previous refresh batch once, never frames reused in this stream
-                        if (!previousRecycled) {
-                            previousFrames?.forEach { it.bitmap?.takeIf { bmp -> !bmp.isRecycled }?.recycle() }
-                            previousRecycled = true
-                        }
                         _uiState.value = RainMapUiState.Success(
                             frames = progress.frames,
                             bounds = progress.bounds,
@@ -82,10 +75,6 @@ class RainMapViewModel(private val applicationContext: Application) : ViewModel(
                             targetFrameCount = TARGET_IMAGE_COUNT
                         )
                     } else if (progress.isComplete) {
-                        if (!previousRecycled) {
-                            previousFrames?.forEach { it.bitmap?.takeIf { bmp -> !bmp.isRecycled }?.recycle() }
-                            previousRecycled = true
-                        }
                         _uiState.value = RainMapUiState.Error("No data available")
                     }
                 }
@@ -101,16 +90,8 @@ class RainMapViewModel(private val applicationContext: Application) : ViewModel(
     }
 
     override fun onCleared() {
-        recycleBitmaps()
-    }
-
-    private fun recycleBitmaps() {
-        val currentState = _uiState.value
-        if (currentState is RainMapUiState.Success) {
-            currentState.frames.forEach { frame ->
-                frame.bitmap?.takeIf { !it.isRecycled }?.recycle()
-            }
-        }
+        fetchJob?.cancel()
+        super.onCleared()
     }
 
     /**

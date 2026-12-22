@@ -23,6 +23,7 @@ import fr.matthstudio.themeteo.data.ThemeMode
 import fr.matthstudio.themeteo.data.WindUnit
 import fr.matthstudio.themeteo.data.UserLocationsRepository
 import fr.matthstudio.themeteo.data.UserSettingsRepository
+import fr.matthstudio.themeteo.matchesLocation
 import fr.matthstudio.themeteo.telemetry.TelemetryManager
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -32,6 +33,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -137,7 +139,12 @@ class WeatherViewModel(
         resolveCoords(loc, gps)
     }.distinctUntilChanged().flatMapLatest { coords ->
         if (coords != null) {
-            weatherParser.getDaily(LocalDate.now(), 14, coords.latitude, coords.longitude, keepObserving = true)
+            kotlinx.coroutines.flow.flow {
+                val zoneId = weatherParser.resolveLocationZoneId(coords.latitude, coords.longitude)
+                emit(LocalDate.now(zoneId))
+            }.flatMapLatest { today ->
+                weatherParser.getDaily(today, 14, coords.latitude, coords.longitude, keepObserving = true)
+            }
         } else {
             flowOf(WeatherDataState.Loading)
         }
@@ -202,6 +209,16 @@ class WeatherViewModel(
         _searchQuery.value = ""
     }
 
+    fun refreshLocation() {
+        AppStateManager.updateLocationPermission(true)
+    }
+
+    fun markBackgroundLocationAsked() {
+        viewModelScope.launch {
+            userSettingsRepository.updateBackgroundLocationAsked(true)
+        }
+    }
+
     /**
      * Méthode appelée par l'UI pour demander un changement de localisation.
      * Le ViewModel transmet cette demande au WeatherCache, qui est la source de vérité.
@@ -215,7 +232,18 @@ class WeatherViewModel(
      */
     fun removeLocation(location: SavedLocation) {
         viewModelScope.launch {
-            userLocationsRepository.removeLocation(location)
+            val remaining = userLocationsRepository.removeLocation(location)
+            val fallback = remaining.firstOrNull()?.let { LocationIdentifier.Saved(it) }
+                ?: LocationIdentifier.CurrentUserLocation
+            val targetId = LocationIdentifier.Saved(location)
+            if (AppStateManager.selectedLocation.value.matchesLocation(targetId)) {
+                AppStateManager.updateSelectedLocation(fallback)
+            }
+            val currentDefault = userSettingsRepository.defaultLocation.first()
+            if (currentDefault != null && currentDefault.matchesLocation(targetId)) {
+                userSettingsRepository.updateDefaultLocation(fallback)
+                fr.matthstudio.themeteo.widget.WidgetUtils.updateAllWidgets(TheMeteo.instance.applicationContext)
+            }
         }
     }
 
@@ -242,20 +270,31 @@ class WeatherViewModel(
      */
     fun renameLocation(location: SavedLocation, newName: String) {
         viewModelScope.launch {
-            userLocationsRepository.renameLocation(location, newName)
+            val renamed = userLocationsRepository.renameLocation(location, newName) ?: return@launch
+            val oldId = LocationIdentifier.Saved(location)
+            val newId = LocationIdentifier.Saved(renamed)
+            if (AppStateManager.selectedLocation.value.matchesLocation(oldId)) {
+                AppStateManager.updateSelectedLocation(newId)
+            }
+            val currentDefault = userSettingsRepository.defaultLocation.first()
+            if (currentDefault != null && currentDefault.matchesLocation(oldId)) {
+                userSettingsRepository.updateDefaultLocation(newId)
+            }
+            fr.matthstudio.themeteo.widget.WidgetUtils.updateAllWidgets(TheMeteo.instance.applicationContext)
         }
     }
     
     fun addLocationFromMap(coords: GpsCoordinates, name: String) {
-        val newLocation = SavedLocation(
-            name = name,
-            latitude = coords.latitude,
-            longitude = coords.longitude,
-            country = "Unknown"
-        )
-
-        addLocation(newLocation)
-        selectLocation(LocationIdentifier.Saved(newLocation))
+        viewModelScope.launch {
+            val newLocation = SavedLocation(
+                name = name,
+                latitude = coords.latitude,
+                longitude = coords.longitude,
+                country = "Unknown"
+            )
+            val saved = userLocationsRepository.addLocation(newLocation)
+            selectLocation(LocationIdentifier.Saved(saved))
+        }
     }
 
     /**
@@ -264,6 +303,7 @@ class WeatherViewModel(
     fun setDefaultLocation(location: LocationIdentifier) {
         viewModelScope.launch {
             userSettingsRepository.updateDefaultLocation(location)
+            fr.matthstudio.themeteo.widget.WidgetUtils.updateAllWidgets(TheMeteo.instance.applicationContext)
         }
     }
 

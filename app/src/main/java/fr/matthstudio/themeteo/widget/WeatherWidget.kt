@@ -69,8 +69,10 @@ import fr.matthstudio.themeteo.forecastMainActivity.weatherCodeToSimpleWord
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
 import fr.matthstudio.themeteo.utilClasses.toSmartString
 import fr.matthstudio.themeteo.utilsActivities.LauncherActivity
+import fr.matthstudio.themeteo.widget.WidgetUtils.withAlpha
 import kotlinx.coroutines.flow.first
 import java.time.LocalDateTime
+import java.time.ZoneId
 
 val LocIdentKey = ActionParameters.Key<LocationIdentifier>("location_identifier")
 
@@ -89,6 +91,21 @@ class WeatherWidget : GlanceAppWidget() {
         } catch (e: Exception) {
             LocationIdentifier.CurrentUserLocation
         }
+        val fallbackTempUnit = try {
+            app.container.userSettingsRepository.temperatureUnit.first()
+        } catch (e: Exception) {
+            TemperatureUnit.CELSIUS
+        }
+        val fallbackWindUnit = try {
+            app.container.userSettingsRepository.windUnit.first()
+        } catch (e: Exception) {
+            WindUnit.KPH
+        }
+        val fallbackRoundToInt = try {
+            app.container.userSettingsRepository.roundToInt.first()
+        } catch (e: Exception) {
+            true
+        }
 
         val locJson = prefs[WidgetUtils.KEY_LOCATION]
         val selectedLocation = if (locJson != null) {
@@ -104,6 +121,27 @@ class WeatherWidget : GlanceAppWidget() {
 
         Log.d("WeatherWidget", "glanceId: $id -> data result: hourly=${data?.hourly?.size}, daily=${data?.daily?.size}")
 
+        val zoneId = data?.timezone?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: ZoneId.systemDefault()
+        val nowHour = LocalDateTime.now(zoneId).withMinute(0).withSecond(0).withNano(0)
+        val currentStep = data?.hourly?.let { list ->
+            list.find { it.time == nowHour } ?: list.firstOrNull()
+        }
+        val isNightForWidget = WidgetUtils.computeIsNightForLocation(
+            latitude = data?.latitude ?: (selectedLocation as? LocationIdentifier.Saved)?.location?.latitude,
+            longitude = data?.longitude ?: (selectedLocation as? LocationIdentifier.Saved)?.location?.longitude,
+            timezone = data?.timezone
+        )
+        val preDecodedIcon = currentStep?.let {
+            WidgetUtils.getIconImageProvider(
+                context = context,
+                word = weatherCodeToSimpleWord(it.wmoCode),
+                isNight = isNightForWidget,
+                sizePx = 190
+            )
+        }
+        val windIconProvider = WidgetUtils.getWindIconProvider()
+        val rainIconProvider = WidgetUtils.getRainIconProvider()
+
         provideContent {
             val currentPrefs = currentState<Preferences>()
 
@@ -111,7 +149,7 @@ class WeatherWidget : GlanceAppWidget() {
             else WeatherDataState.Error("No data")
 
             val currentCityNameState by AppStateManager.currentCityName.collectAsState(initial = null)
-            val cityName = data?.cityName ?: currentCityNameState
+            val cityName = data?.cityName ?: if (selectedLocation is LocationIdentifier.CurrentUserLocation) currentCityNameState else null
             val locationName = when (selectedLocation) {
                 is LocationIdentifier.CurrentUserLocation -> {
                     if (!cityName.isNullOrBlank()) "$cityName • GPS"
@@ -123,7 +161,10 @@ class WeatherWidget : GlanceAppWidget() {
             val colorTheme = currentPrefs[WidgetUtils.KEY_COLOR_THEME] ?: WidgetUtils.THEME_SYSTEM
             val transparency = currentPrefs[WidgetUtils.KEY_TRANSPARENCY] ?: 0
 
-            val userSettings = AppStateManager.userSettings.value ?: return@provideContent
+            val userSettings by AppStateManager.userSettings.collectAsState()
+            val tempUnit = userSettings?.temperatureUnit ?: fallbackTempUnit
+            val windUnit = userSettings?.windUnit ?: fallbackWindUnit
+            val roundToInt = userSettings?.roundToInt ?: fallbackRoundToInt
 
             val todayDaily = data?.daily?.firstOrNull()
             val todayMax = todayDaily?.maxTemperature
@@ -134,12 +175,18 @@ class WeatherWidget : GlanceAppWidget() {
                     state = forecastState,
                     todayMax = todayMax,
                     todayMin = todayMin,
-                    tempUnit = userSettings.temperatureUnit,
-                    windUnit = userSettings.windUnit,
+                    tempUnit = tempUnit,
+                    windUnit = windUnit,
+                    roundToInt = roundToInt,
                     locationName = locationName,
                     selectedLocation = selectedLocation,
                     transparency = transparency,
-                    theme = colorTheme
+                    theme = colorTheme,
+                    zoneId = zoneId,
+                    isNight = isNightForWidget,
+                    preDecodedIcon = preDecodedIcon,
+                    windIconProvider = windIconProvider,
+                    rainIconProvider = rainIconProvider
                 )
             }
         }
@@ -166,6 +213,9 @@ class WeatherWidget : GlanceAppWidget() {
             cloudCoverHigh = 0,
             cloudCoverTotal = 35
         )
+        val icon = WidgetUtils.getIconImageProvider(context, weatherCodeToSimpleWord(sampleStep.wmoCode), isNight = false, sizePx = 190)
+        val windIcon = WidgetUtils.getWindIconProvider()
+        val rainIcon = WidgetUtils.getRainIconProvider()
         provideContent {
             GlanceTheme {
                 WeatherWidgetContent(
@@ -174,10 +224,16 @@ class WeatherWidget : GlanceAppWidget() {
                     todayMin = 15f,
                     tempUnit = TemperatureUnit.CELSIUS,
                     windUnit = WindUnit.KPH,
+                    roundToInt = true,
                     locationName = "Paris",
                     selectedLocation = LocationIdentifier.CurrentUserLocation,
                     transparency = 0,
-                    theme = WidgetUtils.THEME_SYSTEM
+                    theme = WidgetUtils.THEME_SYSTEM,
+                    zoneId = ZoneId.systemDefault(),
+                    isNight = false,
+                    preDecodedIcon = icon,
+                    windIconProvider = windIcon,
+                    rainIconProvider = rainIcon
                 )
             }
         }
@@ -191,11 +247,18 @@ class WeatherWidget : GlanceAppWidget() {
         todayMin: Float?,
         tempUnit: TemperatureUnit,
         windUnit: WindUnit,
+        roundToInt: Boolean,
         locationName: String,
         selectedLocation: LocationIdentifier,
         transparency: Int,
-        theme: String
+        theme: String,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        isNight: Boolean = false,
+        preDecodedIcon: androidx.glance.ImageProvider? = null,
+        windIconProvider: androidx.glance.ImageProvider? = null,
+        rainIconProvider: androidx.glance.ImageProvider? = null
     ) {
+        val context = LocalContext.current
         val size = LocalSize.current
         val alpha = (100 - transparency) / 100f
         
@@ -206,15 +269,14 @@ class WeatherWidget : GlanceAppWidget() {
         val smallTextSize = (baseTextSize.value - 2).coerceIn(9f, 14f).sp
 
         val backgroundProvider = when(theme) {
-            WidgetUtils.THEME_BLUE -> ColorProvider(Color(0xFFE3F2FD))
-            WidgetUtils.THEME_GREEN -> ColorProvider(Color(0xFFE8F5E9))
-            WidgetUtils.THEME_WARM -> ColorProvider(Color(0xFFFFF3E0))
-            WidgetUtils.THEME_DARK -> ColorProvider(Color(0xFF1C1B1F))
-            WidgetUtils.THEME_LIGHT -> ColorProvider(Color(0xFFF9FAEF))
-            WidgetUtils.THEME_SYSTEM -> GlanceTheme.colors.widgetBackground
-            // onWidgetBackground n'existe pas
-            WidgetUtils.THEME_SYSTEM_INVERTED -> GlanceTheme.colors.onSurface
-            else -> GlanceTheme.colors.widgetBackground
+            WidgetUtils.THEME_BLUE -> ColorProvider(Color(0xFFE3F2FD).copy(alpha = alpha))
+            WidgetUtils.THEME_GREEN -> ColorProvider(Color(0xFFE8F5E9).copy(alpha = alpha))
+            WidgetUtils.THEME_WARM -> ColorProvider(Color(0xFFFFF3E0).copy(alpha = alpha))
+            WidgetUtils.THEME_DARK -> ColorProvider(Color(0xFF1C1B1F).copy(alpha = alpha))
+            WidgetUtils.THEME_LIGHT -> ColorProvider(Color(0xFFF9FAEF).copy(alpha = alpha))
+            WidgetUtils.THEME_SYSTEM -> GlanceTheme.colors.widgetBackground.withAlpha(context, alpha)
+            WidgetUtils.THEME_SYSTEM_INVERTED -> GlanceTheme.colors.onSurface.withAlpha(context, alpha)
+            else -> GlanceTheme.colors.widgetBackground.withAlpha(context, alpha)
         }
 
         val textColorProvider = when(theme) {
@@ -235,14 +297,14 @@ class WeatherWidget : GlanceAppWidget() {
             else -> if (transparency < 75) GlanceTheme.colors.onSurfaceVariant else GlanceTheme.colors.surfaceVariant
         }
 
-        val maxTempStr = todayMax?.let { UnitConverter.formatTemperature(it, tempUnit, roundToInt = true) }
-        val minTempStr = todayMin?.let { UnitConverter.formatTemperature(it, tempUnit, roundToInt = true) }
+        val maxTempStr = todayMax?.let { UnitConverter.formatTemperature(it, tempUnit, roundToInt = roundToInt) }
+        val minTempStr = todayMin?.let { UnitConverter.formatTemperature(it, tempUnit, roundToInt = roundToInt) }
 
         Box(
             modifier = GlanceModifier
                 .fillMaxSize()
                 .cornerRadius(16.dp)
-                .background(backgroundProvider.getColor(LocalContext.current).copy(alpha = alpha))
+                .background(backgroundProvider)
                 .padding(10.dp)
                 .clickable(
                     actionStartActivity<LauncherActivity>(
@@ -291,14 +353,13 @@ class WeatherWidget : GlanceAppWidget() {
                         Text(text = "Error", style = TextStyle(color = GlanceTheme.colors.error, fontSize = baseTextSize))
                     }
                     is WeatherDataState.SuccessShortTermHourly -> {
-                        val nowHour = LocalDateTime.now().withMinute(0).withSecond(0).withNano(0)
+                        val nowHour = LocalDateTime.now(zoneId).withMinute(0).withSecond(0).withNano(0)
                         val current = state.data.find { it.time == nowHour } ?: state.data.firstOrNull()
                         if (current != null) {
                             val weatherWord = weatherCodeToSimpleWord(current.wmoCode)
-                            val temp = UnitConverter.formatTemperature(current.temperature, tempUnit, roundToInt = true)
-                            val wind = UnitConverter.formatWind(current.windSpeed, windUnit)
+                            val temp = UnitConverter.formatTemperature(current.temperature, tempUnit, roundToInt = roundToInt)
+                            val wind = UnitConverter.formatWind(current.windSpeed, windUnit, roundToInt = roundToInt)
                             val rain = current.precipitation
-                            val isNight by AppStateManager.isNight.collectAsState(initial = false)
 
                             Row(
                                 modifier = GlanceModifier.padding(vertical = 2.dp),
@@ -306,8 +367,8 @@ class WeatherWidget : GlanceAppWidget() {
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Image(
-                                    provider = WidgetUtils.getIconImageProvider(
-                                        context = LocalContext.current,
+                                    provider = preDecodedIcon ?: WidgetUtils.getIconImageProvider(
+                                        context = context,
                                         word = weatherWord,
                                         isNight = isNight,
                                         sizePx = 190
@@ -352,7 +413,7 @@ class WeatherWidget : GlanceAppWidget() {
                                 // Wind with Icon
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Image(
-                                        provider = WidgetUtils.getWindIconProvider(),
+                                        provider = windIconProvider ?: WidgetUtils.getWindIconProvider(),
                                         contentDescription = null,
                                         modifier = GlanceModifier.size(21.dp),
                                         colorFilter = ColorFilter.tint(textColorVariantProvider)
@@ -372,7 +433,7 @@ class WeatherWidget : GlanceAppWidget() {
                                     Spacer(modifier = GlanceModifier.width(8.dp))
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Image(
-                                            provider = WidgetUtils.getRainIconProvider(),
+                                            provider = rainIconProvider ?: WidgetUtils.getRainIconProvider(),
                                             contentDescription = null,
                                             modifier = GlanceModifier.size(21.dp),
                                             colorFilter = ColorFilter.tint(ColorProvider(Color(0xFF64B5F6)))

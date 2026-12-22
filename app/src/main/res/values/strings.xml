@@ -221,7 +221,7 @@
     <string name="snow_ice">SNOW-ICE</string>
     <string name="heatwave">HEATWAVE</string>
     <string name="extreme_cold">EXTREME COLD</string>
-    <string name="flooding">FLOODING</string>
+    <string name="flooding">AVALANCHES</string>
     <string name="waves_submersion">WAVE SUBMERSION</string>
     <string name="unknown_phenomenon">UNKNOWN PHENOMENON</string>
     <string name="weather_model_title">Weather Model</string>
@@ -403,4 +403,5 @@
     <string name="freezing_rain_ongoing">Freezing rain ongoing</string>
     <string name="freezing_rain_expected">Freezing Rain Expected</string>
     <string name="freezing_rain_at_format">Freezing rain at %s</string>
+    <string name="max_min_24h">Next 24h • Max: %1$s - Min: %2$s</string>
 </resources>

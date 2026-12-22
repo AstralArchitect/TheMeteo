@@ -85,23 +85,31 @@ class FullSunCalculator(val lat: Double, val lon: Double, val zoneId: ZoneId = Z
         val isPolarDay = cosHSunrise <= -1.0
 
         val hSunrise = hourAngleFromCos(cosHSunrise)
-        val hGoldenHour = calculateHourAngle(6.0, declination)
-        val hGoldenHourEnd = calculateHourAngle(-4.0, declination)
+        val cosHGoldenHigh = computeCosHourAngle(6.0, declination)
+        val cosHGoldenLow = computeCosHourAngle(-4.0, declination)
+        val hGoldenHour = hourAngleFromCos(cosHGoldenHigh)
+        val hGoldenHourEnd = hourAngleFromCos(cosHGoldenLow)
 
-        fun adjustToWindow(decimalHour: Double): LocalDateTime {
-            val totalSeconds = (decimalHour * 3600).toLong()
-            val secondsInDay = (totalSeconds % 86400 + 86400) % 86400
-            return date.atStartOfDay().plusSeconds(secondsInDay)
+        fun toDateTime(decimalHour: Double): LocalDateTime {
+            return date.atStartOfDay().plusSeconds((decimalHour * 3600.0).roundToLong())
         }
 
-        val sunrise = adjustToWindow(solarNoonDecimal - (hSunrise / 15.0))
-        val sunset = adjustToWindow(solarNoonDecimal + (hSunrise / 15.0))
+        val solarNoonDt = toDateTime(solarNoonDecimal)
+        val sunrise = when {
+            isPolarDay || isPolarNight -> date.atStartOfDay()
+            else -> toDateTime(solarNoonDecimal - (hSunrise / 15.0))
+        }
+        val sunset = when {
+            isPolarDay -> date.plusDays(1).atStartOfDay()
+            isPolarNight -> date.atStartOfDay()
+            else -> toDateTime(solarNoonDecimal + (hSunrise / 15.0))
+        }
 
-        val goldenStartMorn = adjustToWindow(solarNoonDecimal - (hGoldenHourEnd / 15.0))
-        val goldenEndMorn = adjustToWindow(solarNoonDecimal - (hGoldenHour / 15.0))
+        val goldenStartMorn = if (cosHGoldenLow in -1.0..1.0) toDateTime(solarNoonDecimal - (hGoldenHourEnd / 15.0)) else sunrise
+        val goldenEndMorn = if (cosHGoldenHigh in -1.0..1.0) toDateTime(solarNoonDecimal - (hGoldenHour / 15.0)) else solarNoonDt
 
-        val goldenStartEve = adjustToWindow(solarNoonDecimal + (hGoldenHour / 15.0))
-        val goldenEndEve = adjustToWindow(solarNoonDecimal + (hGoldenHourEnd / 15.0))
+        val goldenStartEve = if (cosHGoldenHigh in -1.0..1.0) toDateTime(solarNoonDecimal + (hGoldenHour / 15.0)) else solarNoonDt
+        val goldenEndEve = if (cosHGoldenLow in -1.0..1.0) toDateTime(solarNoonDecimal + (hGoldenHourEnd / 15.0)) else sunset
 
         val azRise = calculateAzimuth(declination, -0.83, true)
         val azSet = (360.0 - azRise) % 360.0
@@ -141,10 +149,6 @@ class FullSunCalculator(val lat: Double, val lon: Double, val zoneId: ZoneId = Z
         return if (cosH >= 1.0) 0.0 else if (cosH <= -1.0) 180.0 else acos(cosH) * radToDeg
     }
 
-    private fun calculateHourAngle(targetElevation: Double, declination: Double): Double {
-        return hourAngleFromCos(computeCosHourAngle(targetElevation, declination))
-    }
-
     private fun calculateAzimuth(declination: Double, elevation: Double, morning: Boolean): Double {
         val denom = cos(elevation * degToRad) * cos(lat * degToRad)
         if (abs(denom) < 1e-9) {
@@ -169,7 +173,7 @@ class FullSunCalculator(val lat: Double, val lon: Double, val zoneId: ZoneId = Z
         val hRad = asin(sinElevation.coerceIn(-1.0, 1.0))
 
         val elevationDeg = hRad * radToDeg
-        val azimuth = calculateAzimuth(declination, elevationDeg, hourAngle < 0)
+        val azimuth = calculateAzimuth(declination, elevationDeg, sin(hourAngle * degToRad) < 0.0)
 
         return SunPosition(azimuth, elevationDeg)
     }

@@ -48,8 +48,11 @@ import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 import kotlin.time.Duration.Companion.milliseconds
 
 class WeatherParser(
@@ -58,12 +61,63 @@ class WeatherParser(
 ) {
     private val weatherService = (appContext as TheMeteo).container.weatherService
     private val weatherCache = NewWeatherCache(appContext as TheMeteo)
+    private val locationZoneCache = ConcurrentHashMap<String, ZoneId>()
 
     private fun roundTo3Decimals(value: Double): Double {
         return round(value * 1000.0) / 1000.0
     }
 
+    private fun zoneCacheKey(lat: Double, lon: Double): String {
+        val rLat = roundTo3Decimals(lat).let { if (abs(it) < 0.0005) 0.0 else it }
+        val rLon = roundTo3Decimals(lon).let { if (abs(it) < 0.0005) 0.0 else it }
+        return "$rLat,$rLon"
+    }
+
+    private fun isCurrentlySelectedCoords(lat: Double, lon: Double): Boolean {
+        val selected = AppStateManager.selectedLocation.value
+        val activeCoords = when (selected) {
+            is LocationIdentifier.Saved -> Pair(selected.location.latitude, selected.location.longitude)
+            is LocationIdentifier.CurrentUserLocation -> AppStateManager.currentGpsPosition.value?.let {
+                Pair(it.latitude, it.longitude)
+            }
+        } ?: return false
+        return abs(roundTo3Decimals(activeCoords.first) - roundTo3Decimals(lat)) < 0.002 &&
+            abs(roundTo3Decimals(activeCoords.second) - roundTo3Decimals(lon)) < 0.002
+    }
+
     private var lastResolvedCoords: Pair<Double, Double>? = null
+
+    companion object {
+        fun expectedHoursInLocalDay(date: LocalDate, zoneId: ZoneId): Int {
+            val start = date.atStartOfDay(zoneId)
+            val end = date.plusDays(1).atStartOfDay(zoneId)
+            return Duration.between(start, end).toHours().toInt().coerceIn(23, 25)
+        }
+
+        fun hasCompleteShortTermDay(
+            steps: List<ShortTermStepUI>,
+            date: LocalDate,
+            zoneId: ZoneId
+        ): Boolean {
+            val startInstant = date.atStartOfDay(zoneId).toInstant()
+            val endInstant = date.plusDays(1).atStartOfDay(zoneId).toInstant()
+            val expected = Duration.between(startInstant, endInstant).toHours().toInt()
+            if (expected <= 0) return false
+            val distinctHours = steps.asSequence()
+                .map { it.time.toInstant(ZoneOffset.UTC) }
+                .filter { !it.isBefore(startInstant) && it.isBefore(endInstant) }
+                .map { it.epochSecond / 3600L }
+                .distinct()
+                .count()
+            return distinctHours >= expected
+        }
+
+        fun utcToLocalDisplay(utc: LocalDateTime): LocalDateTime {
+            return utc.atOffset(ZoneOffset.UTC)
+                .atZoneSameInstant(ZoneId.systemDefault())
+                .toLocalDateTime()
+        }
+    }
 
     init {
         startHourlyTicker()
@@ -105,16 +159,46 @@ class WeatherParser(
         return Duration.between(now, nextHour).toMillis().coerceAtLeast(1000L) + 50L
     }
 
-    private suspend fun resolveLocationZoneId(lat: Double, lon: Double): ZoneId {
-        val selected = AppStateManager.selectedLocation.value
-        if (selected is LocationIdentifier.Saved) {
-            val saved = selected.location
-            val matchesSelected = kotlin.math.abs(roundTo3Decimals(saved.latitude) - lat) < 0.002 &&
-                kotlin.math.abs(roundTo3Decimals(saved.longitude) - lon) < 0.002
-            if (matchesSelected) {
-                saved.timezone?.let { tz ->
-                    runCatching { ZoneId.of(tz) }.getOrNull()?.let { return it }
-                }
+    fun resolveLocationZoneIdCached(latitude: Double, longitude: Double): ZoneId? {
+        val lat = roundTo3Decimals(latitude)
+        val lon = roundTo3Decimals(longitude)
+        val cacheKey = zoneCacheKey(lat, lon)
+        locationZoneCache[cacheKey]?.let { return it }
+
+        val savedMatch = AppStateManager.savedLocations.value.find { saved ->
+            abs(roundTo3Decimals(saved.latitude) - lat) < 0.002 &&
+                abs(roundTo3Decimals(saved.longitude) - lon) < 0.002 &&
+                saved.timezone != null
+        }
+        savedMatch?.timezone?.let { tz ->
+            runCatching { ZoneId.of(tz) }.getOrNull()?.let { parsed ->
+                locationZoneCache[cacheKey] = parsed
+                return parsed
+            }
+        }
+
+        if (isCurrentlySelectedCoords(lat, lon)) {
+            AppStateManager.sunData.value?.zoneId?.let { return it }
+        }
+        return null
+    }
+
+    suspend fun resolveLocationZoneId(latitude: Double, longitude: Double): ZoneId {
+        val lat = roundTo3Decimals(latitude)
+        val lon = roundTo3Decimals(longitude)
+        val cacheKey = zoneCacheKey(lat, lon)
+
+        locationZoneCache[cacheKey]?.let { return it }
+
+        val savedList = AppStateManager.savedLocations.value
+        val savedMatch = savedList.find { saved ->
+            abs(roundTo3Decimals(saved.latitude) - lat) < 0.002 &&
+                abs(roundTo3Decimals(saved.longitude) - lon) < 0.002
+        }
+        savedMatch?.timezone?.let { tz ->
+            runCatching { ZoneId.of(tz) }.getOrNull()?.let { parsed ->
+                locationZoneCache[cacheKey] = parsed
+                return parsed
             }
         }
 
@@ -122,18 +206,20 @@ class WeatherParser(
         if (resolvedTz != null) {
             val parsedZone = runCatching { ZoneId.of(resolvedTz) }.getOrNull()
             if (parsedZone != null) {
-                if (selected is LocationIdentifier.Saved) {
-                    val saved = selected.location
-                    val matchesSelected = kotlin.math.abs(roundTo3Decimals(saved.latitude) - lat) < 0.002 &&
-                        kotlin.math.abs(roundTo3Decimals(saved.longitude) - lon) < 0.002
-                    if (matchesSelected && saved.timezone != resolvedTz) {
-                        (appContext as? TheMeteo)?.container?.userLocationsRepository?.updateLocationTimezone(
-                            saved.latitude,
-                            saved.longitude,
-                            resolvedTz
-                        )
+                locationZoneCache[cacheKey] = parsedZone
+                if (savedMatch != null && savedMatch.timezone != resolvedTz) {
+                    (appContext as? TheMeteo)?.container?.userLocationsRepository?.updateLocationTimezone(
+                        savedMatch.latitude,
+                        savedMatch.longitude,
+                        resolvedTz
+                    )
+                    val selected = AppStateManager.selectedLocation.value
+                    if (selected is LocationIdentifier.Saved &&
+                        abs(roundTo3Decimals(selected.location.latitude) - lat) < 0.002 &&
+                        abs(roundTo3Decimals(selected.location.longitude) - lon) < 0.002
+                    ) {
                         AppStateManager.updateSelectedLocation(
-                            LocationIdentifier.Saved(saved.copy(timezone = resolvedTz))
+                            LocationIdentifier.Saved(selected.location.copy(timezone = resolvedTz))
                         )
                     }
                 }
@@ -147,6 +233,9 @@ class WeatherParser(
     suspend fun updateCurrentWmoAndNight(latitude: Double, longitude: Double) {
         val lat = roundTo3Decimals(latitude)
         val lon = roundTo3Decimals(longitude)
+        if (!isCurrentlySelectedCoords(lat, lon)) {
+            return
+        }
         lastResolvedCoords = Pair(lat, lon)
 
         val locationZone = resolveLocationZoneId(lat, lon)
@@ -167,22 +256,26 @@ class WeatherParser(
             Pair(sData, mData)
         }
 
+        // Re-check after suspend calculation in case the user switched cities meanwhile
+        if (!isCurrentlySelectedCoords(lat, lon)) {
+            return
+        }
+
         AppStateManager.updateSunData(sunData)
         AppStateManager.updateIsNight(sunData.currentPosition.elevation <= 0.0)
         AppStateManager.updateMoonData(moonData)
 
         val shortKey = weatherService.resolveShortCacheKeySync(lon, lat)
         val cachedPoint = weatherCache.getCachedShortByKeyIfUsable(shortKey)
-        if (cachedPoint != null) {
-            val zoneId = ZoneId.systemDefault()
-            val now = LocalDateTime.now(zoneId).withMinute(0).withSecond(0).withNano(0)
+        if (cachedPoint != null && isCurrentlySelectedCoords(lat, lon)) {
+            val now = LocalDateTime.now(locationZone).withMinute(0).withSecond(0).withNano(0)
 
             val currentStep = cachedPoint.steps.find { step ->
-                val stepLocal = step.time.atZone(ZoneId.of("UTC")).withZoneSameInstant(zoneId).toLocalDateTime()
+                val stepLocal = step.time.atZone(ZoneId.of("UTC")).withZoneSameInstant(locationZone).toLocalDateTime()
                 stepLocal == now
             } ?: cachedPoint.steps.minByOrNull { step ->
-                val stepLocal = step.time.atZone(ZoneId.of("UTC")).withZoneSameInstant(zoneId).toLocalDateTime()
-                Math.abs(Duration.between(stepLocal, now).toMinutes())
+                val stepLocal = step.time.atZone(ZoneId.of("UTC")).withZoneSameInstant(locationZone).toLocalDateTime()
+                abs(Duration.between(stepLocal, now).toMinutes())
             }
 
             currentStep?.let { step ->
@@ -207,12 +300,12 @@ class WeatherParser(
         endHour: LocalDateTime,
         zoneId: ZoneId
     ): List<ShortTermStepUI> {
+        val startInstant = startHour.atZone(zoneId).toInstant()
+        val endInstant = endHour.atZone(zoneId).toInstant()
         return steps.mapNotNull { step ->
-            val localTime = step.time.atZone(ZoneId.of("UTC"))
-                .withZoneSameInstant(zoneId)
-                .toLocalDateTime()
-
-            if (!localTime.isBefore(startHour) && localTime.isBefore(endHour)) {
+            val stepInstant = step.time.toInstant(ZoneOffset.UTC)
+            if (!stepInstant.isBefore(startInstant) && stepInstant.isBefore(endInstant)) {
+                val localTime = stepInstant.atZone(zoneId).toLocalDateTime()
                 step.copy(time = localTime)
             } else {
                 null
@@ -220,14 +313,20 @@ class WeatherParser(
         }
     }
 
-    private fun updateCurrentWmoFromSteps(steps: List<ShortTermStepUI>, zoneId: ZoneId) {
+    private fun updateCurrentWmoFromSteps(
+        steps: List<ShortTermStepUI>,
+        lat: Double,
+        lon: Double,
+        zoneId: ZoneId
+    ) {
+        if (!isCurrentlySelectedCoords(lat, lon)) return
         val now = LocalDateTime.now(zoneId).withMinute(0).withSecond(0).withNano(0)
         val currentStep = steps.find { step ->
             val stepLocal = step.time.atZone(ZoneId.of("UTC")).withZoneSameInstant(zoneId).toLocalDateTime()
             stepLocal == now
         } ?: steps.minByOrNull { step ->
             val stepLocal = step.time.atZone(ZoneId.of("UTC")).withZoneSameInstant(zoneId).toLocalDateTime()
-            Math.abs(Duration.between(stepLocal, now).toMinutes())
+            abs(Duration.between(stepLocal, now).toMinutes())
         }
         currentStep?.let { step ->
             AppStateManager.updateCurrentWmoCode(step.wmoCode)
@@ -241,33 +340,44 @@ class WeatherParser(
         longitude: Double,
         forceRefresh: Boolean = false,
         keepObserving: Boolean = false,
-        onInitialLoadComplete: (() -> Unit)? = null
+        onInitialLoadComplete: (() -> Unit)? = null,
+        requireFullDaysFromJPlus1: Boolean = true
     ): Flow<WeatherDataState> = flow {
         val lat = roundTo3Decimals(latitude)
         val lon = roundTo3Decimals(longitude)
-        val zoneId = ZoneId.systemDefault()
-        val midnightLocal = LocalDate.now(zoneId).atStartOfDay()
-        val cutoffLocal = midnightLocal.plusHours(48)
+        val zoneId = resolveLocationZoneId(lat, lon)
+        val today = LocalDate.now(zoneId)
+        val midnightLocal = today.atStartOfDay()
+        val cutoffLocal = midnightLocal.plusHours(72)
 
         if (!startHour.isBefore(cutoffLocal)) {
-            emit(WeatherDataState.Error("Short term forecast not available beyond H+48"))
+            emit(WeatherDataState.Error("Short term forecast not available beyond H+72"))
             onInitialLoadComplete?.invoke()
             return@flow
         }
 
         val requestedEnd = startHour.plusHours(numHours.toLong())
-        val endHour = if (requestedEnd.isAfter(cutoffLocal)) cutoffLocal else requestedEnd
+        val endHour = if (requireFullDaysFromJPlus1 && requestedEnd.isAfter(cutoffLocal)) cutoffLocal else requestedEnd
         var shortKey = weatherService.resolveShortCacheKeySync(lon, lat)
 
-        val today = LocalDate.now(zoneId)
-        val isDay2OrLater = startHour.toLocalDate().isAfter(today)
-        val minSteps = if (isDay2OrLater) 20 else 1
+        fun hasRequiredFullDays(forecast: ShortTermForecastUI): Boolean {
+            if (!requireFullDaysFromJPlus1) return true
+            val firstDay = startHour.toLocalDate()
+            val lastDay = endHour.minusSeconds(1).toLocalDate()
+            var d = firstDay
+            while (!d.isAfter(lastDay)) {
+                if (d.isAfter(today) && !hasCompleteShortTermDay(forecast.steps, d, zoneId)) {
+                    return false
+                }
+                d = d.plusDays(1)
+            }
+            return true
+        }
 
         fun buildShortSuccess(forecast: ShortTermForecastUI): WeatherDataState.SuccessShortTermHourly? {
-            val isForecastFromYesterday = forecast.runHour.toLocalDate().isBefore(today)
-            if (isDay2OrLater && isForecastFromYesterday) return null
+            if (!hasRequiredFullDays(forecast)) return null
             val filtered = filterShortTermSteps(forecast.steps, startHour, endHour, zoneId)
-            return if (filtered.size >= minSteps) {
+            return if (filtered.isNotEmpty()) {
                 WeatherDataState.SuccessShortTermHourly(filtered, forecast.runHour)
             } else {
                 null
@@ -282,7 +392,7 @@ class WeatherParser(
             if (initialCached != null) {
                 val cachedSuccess = buildShortSuccess(initialCached)
                 if (cachedSuccess != null) {
-                    updateCurrentWmoFromSteps(initialCached.steps, zoneId)
+                    updateCurrentWmoFromSteps(initialCached.steps, lat, lon, zoneId)
                     emit(cachedSuccess)
                     lastEmittedSuccess = cachedSuccess
                     hasEmittedData = true
@@ -302,23 +412,16 @@ class WeatherParser(
                 emit(WeatherDataState.Error("Unable to get short term forecast"))
             }
         } else {
-            val isForecastFromYesterday = forecast.runHour.toLocalDate().isBefore(today)
-            if (isDay2OrLater && isForecastFromYesterday) {
-                if (!hasEmittedData) {
-                    emit(WeatherDataState.Error("Short term forecast is from yesterday, not available for day 2+"))
+            val success = buildShortSuccess(forecast)
+            updateCurrentWmoFromSteps(forecast.steps, lat, lon, zoneId)
+            if (success != null) {
+                if (success != lastEmittedSuccess) {
+                    emit(success)
+                    lastEmittedSuccess = success
                 }
-            } else {
-                val success = buildShortSuccess(forecast)
-                updateCurrentWmoFromSteps(forecast.steps, zoneId)
-                if (success != null) {
-                    if (success != lastEmittedSuccess) {
-                        emit(success)
-                        lastEmittedSuccess = success
-                    }
-                    hasEmittedData = true
-                } else if (!hasEmittedData) {
-                    emit(WeatherDataState.Error("Unable to get short term forecast"))
-                }
+                hasEmittedData = true
+            } else if (!hasEmittedData) {
+                emit(WeatherDataState.Error("Short term forecast does not cover full required day(s)"))
             }
         }
 
@@ -345,7 +448,7 @@ class WeatherParser(
             if (candidate != null) {
                 val success = buildShortSuccess(candidate)
                 if (success != null) {
-                    updateCurrentWmoFromSteps(candidate.steps, zoneId)
+                    updateCurrentWmoFromSteps(candidate.steps, lat, lon, zoneId)
                     if (success != lastEmittedSuccess) {
                         emit(success)
                         lastEmittedSuccess = success
@@ -368,7 +471,7 @@ class WeatherParser(
                     val updated = weatherCache.getCachedShortByKeyIfUsable(resolvedKey) ?: return@collect
                     val updatedSuccess = buildShortSuccess(updated) ?: return@collect
                     if (updatedSuccess != lastEmittedSuccess) {
-                        updateCurrentWmoFromSteps(updated.steps, zoneId)
+                        updateCurrentWmoFromSteps(updated.steps, lat, lon, zoneId)
                         emit(updatedSuccess)
                         lastEmittedSuccess = updatedSuccess
                     }
@@ -385,16 +488,16 @@ class WeatherParser(
     ): Flow<WeatherDataState> = flow {
         val lat = roundTo3Decimals(latitude)
         val lon = roundTo3Decimals(longitude)
-        val zoneId = ZoneId.systemDefault()
+        val zoneId = resolveLocationZoneId(lat, lon)
         val mediumKey = weatherService.resolveMediumCacheKeySync(lon, lat)
 
         fun buildMediumSteps(forecast: ExtendedForecastUI): List<MediumTermStepUI> {
+            val startInstant = startHour.atZone(zoneId).toInstant()
+            val endInstant = endHour.atZone(zoneId).toInstant()
             return forecast.mediumTermSteps.mapNotNull { step ->
-                val localTime = step.time.atZone(ZoneId.of("UTC"))
-                    .withZoneSameInstant(zoneId)
-                    .toLocalDateTime()
-
-                if (!localTime.isBefore(startHour) && localTime.isBefore(endHour)) {
+                val stepInstant = step.time.toInstant(ZoneOffset.UTC)
+                if (!stepInstant.isBefore(startInstant) && stepInstant.isBefore(endInstant)) {
+                    val localTime = stepInstant.atZone(zoneId).toLocalDateTime()
                     step.copy(time = localTime)
                 } else {
                     null
@@ -450,7 +553,7 @@ class WeatherParser(
     ): Flow<WeatherDataState> = flow {
         val lat = roundTo3Decimals(latitude)
         val lon = roundTo3Decimals(longitude)
-        val zoneId = ZoneId.systemDefault()
+        val zoneId = resolveLocationZoneId(lat, lon)
         val sunCalculator = FullSunCalculator(lat, lon, zoneId)
         val longKey = weatherService.resolveLongCacheKeySync(lon, lat)
 
@@ -563,7 +666,7 @@ class WeatherParser(
         zoneId: ZoneId
     ): List<DailyForecastUI> {
         val resultList = mutableListOf<DailyForecastUI>()
-        val today = LocalDate.now()
+        val today = LocalDate.now(zoneId)
         val sunCalculator = FullSunCalculator(lat, lon, zoneId)
         val sunTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
         var currentDate = startDate
@@ -589,22 +692,15 @@ class WeatherParser(
                 }
             }
 
-            val isShortFromYesterday = shortForecast?.runHour?.toLocalDate()?.isBefore(today) ?: false
-
             val nowLocalHour = LocalDateTime.now(zoneId).withMinute(0).withSecond(0).withNano(0)
             val hasRemainingTodayShortSteps = shortSteps?.any { step ->
                 val stepLocal = step.time.atZone(ZoneId.of("UTC")).withZoneSameInstant(zoneId).toLocalDateTime()
                 !stepLocal.isBefore(nowLocalHour)
             } ?: false
 
-            val hasCompleteDay2ShortSteps = (shortSteps?.size ?: 0) >= 20 && (shortSteps?.any {
-                val localH = it.time.atZone(ZoneId.of("UTC")).withZoneSameInstant(zoneId).hour
-                localH >= 20
-            } ?: false)
-
-            val canUseShortTerm = when (daysDiff) {
-                0L -> !shortSteps.isNullOrEmpty() && (hasRemainingTodayShortSteps || mediumSteps.isNullOrEmpty())
-                1L -> !isShortFromYesterday && hasCompleteDay2ShortSteps
+            val canUseShortTerm = when {
+                daysDiff == 0L -> !shortSteps.isNullOrEmpty() && (hasRemainingTodayShortSteps || mediumSteps.isNullOrEmpty())
+                daysDiff >= 1L -> shortForecast != null && hasCompleteShortTermDay(shortForecast.steps, currentDate, zoneId)
                 else -> false
             }
 
@@ -613,10 +709,10 @@ class WeatherParser(
                     val minTemp = shortSteps.minOf { it.temperature }
                     val maxTemp = shortSteps.maxOf { it.temperature }
                     val precipSum = shortSteps.sumOf { it.precipitation.toDouble() }.toFloat()
-                    val precipProb = shortSteps.mapNotNull { it.precipitationProbability }.maxOrNull() ?: 0
+                    val precipProb = shortSteps.mapNotNull { it.precipitationProbability }.maxOrNull()?.coerceAtLeast(0) ?: 0
                     val maxWind = shortSteps.maxOf { it.windSpeed }
                     val maxGust = shortSteps.maxOfOrNull { it.windGust } ?: maxWind
-                    val windDir = shortSteps.firstOrNull()?.windDirection ?: 0f
+                    val windDir = shortSteps.maxByOrNull { it.windSpeed }?.windDirection ?: 0f
                     val wmo = computeDailyWmoCode(
                         shortSteps.map { DailyWmoSample(it.time, it.wmoCode, it.precipitation, stepHours = 1) },
                         zoneId,
@@ -642,10 +738,10 @@ class WeatherParser(
                     val minTemp = mediumSteps.minOf { it.tempP50.toDouble() }.toFloat()
                     val maxTemp = mediumSteps.maxOf { it.tempP50.toDouble() }.toFloat()
                     val precipSum = mediumSteps.sumOf { it.totalPrecipitation.toDouble() }.toFloat()
-                    val precipProb = mediumSteps.maxOf { it.precipitationProbability }
+                    val precipProb = mediumSteps.maxOf { it.precipitationProbability.coerceAtLeast(0) }
                     val maxWind = mediumSteps.maxOf { it.windSpeedP50 }
                     val maxGust = mediumSteps.maxOfOrNull { it.windGustP50 } ?: maxWind
-                    val windDir = mediumSteps.firstOrNull()?.windDirection ?: 0f
+                    val windDir = mediumSteps.maxByOrNull { it.windSpeedP50 }?.windDirection ?: 0f
                     val wmo = computeDailyWmoCode(
                         mediumSteps.map { DailyWmoSample(it.time, it.wmoCode, it.totalPrecipitation, stepHours = 3) },
                         zoneId,
@@ -672,9 +768,9 @@ class WeatherParser(
                         val steps = scenarioItem.steps
                         val minTemp = if (steps.isNotEmpty()) steps.minOf { it.tempP50.toDouble() }.toFloat() else 0f
                         val maxTemp = if (steps.isNotEmpty()) steps.maxOf { it.tempP50.toDouble() }.toFloat() else 0f
-                        val precipProb = if (steps.isNotEmpty()) steps.maxOf { it.precipitationProbability } else 0
+                        val precipProb = if (steps.isNotEmpty()) steps.maxOf { it.precipitationProbability.coerceAtLeast(0) } else 0
                         val maxWind = if (steps.isNotEmpty()) steps.maxOf { it.windSpeedP50 } else 0f
-                        val windDir = if (steps.isNotEmpty()) steps.firstOrNull()?.windDirection ?: 0f else 0f
+                        val windDir = steps.maxByOrNull { it.windSpeedP50 }?.windDirection ?: 0f
 
                         val scenarioWmo = if (steps.isNotEmpty()) {
                             computeDailyWmoCode(
@@ -687,7 +783,7 @@ class WeatherParser(
                         }
 
                         DailyScenario(
-                            percentage = scenarioItem.probability.toInt(),
+                            percentage = kotlin.math.round(scenarioItem.probability).toInt(),
                             wmo = scenarioWmo,
                             minTemperature = minTemp,
                             maxTemperature = maxTemp,
@@ -724,10 +820,10 @@ class WeatherParser(
                     val minTemp = mediumSteps.minOf { it.tempP50.toDouble() }.toFloat()
                     val maxTemp = mediumSteps.maxOf { it.tempP50.toDouble() }.toFloat()
                     val precipSum = mediumSteps.sumOf { it.totalPrecipitation.toDouble() }.toFloat()
-                    val precipProb = mediumSteps.maxOf { it.precipitationProbability }
+                    val precipProb = mediumSteps.maxOf { it.precipitationProbability.coerceAtLeast(0) }
                     val maxWind = mediumSteps.maxOf { it.windSpeedP50 }
                     val maxGust = mediumSteps.maxOfOrNull { it.windGustP50 } ?: maxWind
-                    val windDir = mediumSteps.firstOrNull()?.windDirection ?: 0f
+                    val windDir = mediumSteps.maxByOrNull { it.windSpeedP50 }?.windDirection ?: 0f
                     val wmo = computeDailyWmoCode(
                         mediumSteps.map { DailyWmoSample(it.time, it.wmoCode, it.totalPrecipitation, stepHours = 3) },
                         zoneId,
@@ -749,14 +845,14 @@ class WeatherParser(
                     )
                 }
 
-                canUseShortTerm && !shortSteps.isNullOrEmpty() -> {
+                daysDiff == 0L && !shortSteps.isNullOrEmpty() -> {
                     val minTemp = shortSteps.minOf { it.temperature }
                     val maxTemp = shortSteps.maxOf { it.temperature }
                     val precipSum = shortSteps.sumOf { it.precipitation.toDouble() }.toFloat()
-                    val precipProb = shortSteps.mapNotNull { it.precipitationProbability }.maxOrNull() ?: 0
+                    val precipProb = shortSteps.mapNotNull { it.precipitationProbability }.maxOrNull()?.coerceAtLeast(0) ?: 0
                     val maxWind = shortSteps.maxOf { it.windSpeed }
                     val maxGust = shortSteps.maxOfOrNull { it.windGust } ?: maxWind
-                    val windDir = shortSteps.firstOrNull()?.windDirection ?: 0f
+                    val windDir = shortSteps.maxByOrNull { it.windSpeed }?.windDirection ?: 0f
                     val wmo = computeDailyWmoCode(
                         shortSteps.map { DailyWmoSample(it.time, it.wmoCode, it.precipitation, stepHours = 1) },
                         zoneId,
@@ -820,7 +916,7 @@ class WeatherParser(
     ): Flow<WeatherDataState> = flow {
         val lat = roundTo3Decimals(latitude)
         val lon = roundTo3Decimals(longitude)
-        val zoneId = ZoneId.systemDefault()
+        val zoneId = resolveLocationZoneId(lat, lon)
         var shortKey = weatherService.resolveShortCacheKeySync(lon, lat)
         var mediumKey = weatherService.resolveMediumCacheKeySync(lon, lat)
         var longKey = weatherService.resolveLongCacheKeySync(lon, lat)
@@ -854,7 +950,7 @@ class WeatherParser(
             emit(WeatherDataState.Loading)
         }
 
-        val today = LocalDate.now()
+        val today = LocalDate.now(zoneId)
         val daysSpan = ChronoUnit.DAYS.between(today, endDate)
         val requiresMedium = daysSpan > 0
         val requiresLong = daysSpan >= 7
@@ -1054,8 +1150,9 @@ class WeatherParser(
                             weatherCache.setShortByKey(actualKey, forecast.runHour, forecast)
                             forecast
                         }
-                        if (result != null) {
-                            updateCurrentWmoFromSteps(result.steps, ZoneId.systemDefault())
+                        if (result != null && isCurrentlySelectedCoords(lat, lon)) {
+                            val zoneId = resolveLocationZoneId(lat, lon)
+                            updateCurrentWmoFromSteps(result.steps, lat, lon, zoneId)
                             scope.launch {
                                 runCatching { updateCurrentWmoAndNight(lat, lon) }
                                     .onFailure { Log.w("WeatherParser", "updateCurrentWmoAndNight failed", it) }
@@ -1251,7 +1348,10 @@ class WeatherParser(
             "IFS 0.1°"
         }
         val extendedModel = if (activeShortSource == WeatherService.ShortTermSource.IFS) "AIFS" else "$medIfsLabel + AIFS"
-        val extendedRunHour = mediumTerm?.runHour ?: longTerm?.runHour
+        val shortRunLocal = utcToLocalDisplay(shortTerm.runHour)
+        val mediumRunLocal = mediumTerm?.runHour?.let { utcToLocalDisplay(it) }
+        val longRunLocal = longTerm?.runHour?.let { utcToLocalDisplay(it) }
+        val extendedRunHour = mediumRunLocal ?: longRunLocal
 
         if (!BuildConfig.DEBUG) {
             return ForecastTechnicalInfo(
@@ -1262,7 +1362,7 @@ class WeatherParser(
                 distanceKm = distanceKm,
                 shortTermModel = shortTermModel,
                 extendedModel = extendedModel,
-                shortTermRunHour = shortTerm.runHour,
+                shortTermRunHour = shortRunLocal,
                 extendedRunHour = extendedRunHour
             )
         }
@@ -1299,7 +1399,7 @@ class WeatherParser(
             resolutionDeg = shortLookup.resolutionDeg,
             byteRange = shortLookup.byteRange,
             pointByteSize = shortLookup.pointByteSize,
-            runHour = shortTerm.runHour
+            runHour = shortRunLocal
         )
         val mediumTierDebug = R2TierDebugInfo(
             label = "MT",
@@ -1317,7 +1417,7 @@ class WeatherParser(
             resolutionDeg = mediumLookup.resolutionDeg,
             byteRange = mediumLookup.byteRange,
             pointByteSize = mediumLookup.pointByteSize,
-            runHour = mediumTerm?.runHour
+            runHour = mediumRunLocal
         )
         val longTierDebug = R2TierDebugInfo(
             label = "LT",
@@ -1335,7 +1435,7 @@ class WeatherParser(
             resolutionDeg = longLookup.resolutionDeg,
             byteRange = longLookup.byteRange,
             pointByteSize = longLookup.pointByteSize,
-            runHour = longTerm?.runHour
+            runHour = longRunLocal
         )
 
         return ForecastTechnicalInfo(
@@ -1346,7 +1446,7 @@ class WeatherParser(
             distanceKm = distanceKm,
             shortTermModel = shortTermModel,
             extendedModel = extendedModel,
-            shortTermRunHour = shortTerm.runHour,
+            shortTermRunHour = shortRunLocal,
             extendedRunHour = extendedRunHour,
             queryLat = lat,
             queryLon = lon,
@@ -1367,7 +1467,7 @@ sealed class WeatherDataState {
     data class SuccessLongTermDaily(val data: List<DailySynopticForecastUI>): WeatherDataState()
     data class SuccessDaily(val data: List<DailyForecastUI>): WeatherDataState()
     data class SuccessCurrent(val data: Map<Pair<Double, Double>, CurrentWeatherReading>) : WeatherDataState()
-    data class SuccessAirQuality(val data: Triple<AirQualityInfo, AirQualityForecastResponse?, PollenResponse?>) : WeatherDataState()
+    data class SuccessAirQuality(val data: Triple<AirQualityInfo?, AirQualityForecastResponse?, PollenResponse?>) : WeatherDataState()
     data class SuccessVigilance(val data: VigilanceInfos) : WeatherDataState()
     data class SuccessRainWithinHour(val data: MeteoFranceRainResponse) : WeatherDataState()
     data class Error(val message: String, val staleData: WeatherDataState? = null) : WeatherDataState()

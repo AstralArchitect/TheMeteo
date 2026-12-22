@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -58,6 +59,7 @@ import androidx.compose.material.icons.rounded.ExploreOff
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.Flood
 import androidx.compose.material.icons.rounded.SevereCold
+import androidx.compose.material.icons.rounded.Terrain
 import androidx.compose.material.icons.rounded.Thermostat
 import androidx.compose.material.icons.rounded.Tsunami
 import androidx.compose.material.icons.rounded.Warning
@@ -132,6 +134,7 @@ import fr.matthstudio.themeteo.SearchState
 import fr.matthstudio.themeteo.LocationIdentifier
 import fr.matthstudio.themeteo.R
 import fr.matthstudio.themeteo.ShortTermStepUI
+import fr.matthstudio.themeteo.TheMeteo
 import fr.matthstudio.themeteo.UserSettings
 import fr.matthstudio.themeteo.WeatherDataState
 import fr.matthstudio.themeteo.WeatherService
@@ -140,10 +143,12 @@ import fr.matthstudio.themeteo.data.GpsCoordinates
 import fr.matthstudio.themeteo.data.SavedLocation
 import fr.matthstudio.themeteo.data.TemperatureUnit
 import fr.matthstudio.themeteo.data.WindUnit
+import fr.matthstudio.themeteo.data.sameCoordinatesAs
 import fr.matthstudio.themeteo.dayGraphsActivity.GenericGraphGlobal
 import fr.matthstudio.themeteo.dayGraphsActivity.GraphType
 import fr.matthstudio.themeteo.dayGraphsActivity.WeatherIconGraphGlobal
 import fr.matthstudio.themeteo.dayGraphsActivity.effectiveSnowfall
+import fr.matthstudio.themeteo.matchesLocation
 import fr.matthstudio.themeteo.utilClasses.FullSunData
 import fr.matthstudio.themeteo.utilClasses.PhaseType
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
@@ -151,6 +156,7 @@ import fr.matthstudio.themeteo.utilClasses.toSmartString
 import fr.matthstudio.themeteo.widget.DailyWeatherWidget
 import fr.matthstudio.themeteo.widget.TodayTomorrowWeatherWidget
 import fr.matthstudio.themeteo.widget.WeatherWidget
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.time.Duration
 import java.time.LocalDate
@@ -222,7 +228,7 @@ fun SimpleWeatherWord.isPrecipitation(): Boolean {
 }
 
 fun weatherCodeToSimpleWord(code: Int?): SimpleWeatherWord? {
-    if (code == null) return null
+    if (code == null || code < 0) return null
     return when (code) {
         0 -> SimpleWeatherWord.SUNNY
         1 -> SimpleWeatherWord.MOSTLY_CLEAR
@@ -290,17 +296,13 @@ fun resolvePrecipitationAlertPhase(step: ShortTermStepUI?): PrecipitationAlertPh
 
 @Composable
 fun getSimpleWeather(value: ShortTermStepUI): SimpleWeather {
-    var simpleWeather: SimpleWeather by remember {
-        mutableStateOf(SimpleWeather("", SimpleWeatherWord.SUNNY))
-    }
-
     val skySunny = stringResource(R.string.sky_sunny)
     val skyClear = stringResource(R.string.sky_clear)
     val skyVeiled = stringResource(R.string.sky_veiled)
     val skyScattered = stringResource(R.string.sky_scattered)
     val skyPartlyCloudy = stringResource(R.string.sky_partly_cloudy)
     val skyOvercast = stringResource(R.string.sky_overcast)
-    
+
     val modWithVeil = stringResource(R.string.mod_with_veil)
     val modWithVeiledSky = stringResource(R.string.mod_with_veiled_sky)
     val modWithLightSnow = stringResource(R.string.mod_with_light_snow)
@@ -311,10 +313,16 @@ fun getSimpleWeather(value: ShortTermStepUI): SimpleWeather {
     val modWithHeavyRain = stringResource(R.string.mod_with_heavy_rain)
     val modWithTorrentialRain = stringResource(R.string.mod_with_torrential_rain)
     val modWithPrecipitation = stringResource(R.string.mod_with_precipitation)
-    
+
     val sentenceFormat = stringResource(R.string.weather_sentence_format)
 
-    LaunchedEffect(value) {
+    return remember(
+        value,
+        skySunny, skyClear, skyVeiled, skyScattered, skyPartlyCloudy, skyOvercast,
+        modWithVeil, modWithVeiledSky, modWithLightSnow, modWithModerateSnow,
+        modWithHeavySnow, modWithLightRain, modWithModerateRain, modWithHeavyRain,
+        modWithTorrentialRain, modWithPrecipitation, sentenceFormat
+    ) {
         val precipitation = value.precipitation.toDouble()
         val snow = value.snowfall.toDouble()
         val rain = (value.precipitation - value.snowfall).coerceAtLeast(0f).toDouble()
@@ -325,10 +333,7 @@ fun getSimpleWeather(value: ShortTermStepUI): SimpleWeather {
         val cloudHigh = value.cloudCoverHigh ?: 0
         val cloudTotal = value.cloudCoverTotal ?: 0
 
-        val newWeather = SimpleWeather("", SimpleWeatherWord.SUNNY)
-        newWeather.word = weatherCodeToSimpleWord(wCode)
-
-        var skySentence = ""
+        var skySentence: String
         var modifier: String? = null
 
         // 1. État du ciel
@@ -367,12 +372,9 @@ fun getSimpleWeather(value: ShortTermStepUI): SimpleWeather {
         if (precipModifier != null) {
             finalSentence = String.format(sentenceFormat, finalSentence, precipModifier)
         }
-        
-        newWeather.sentence = finalSentence
-        simpleWeather = newWeather
-    }
 
-    return simpleWeather
+        SimpleWeather(finalSentence, weatherCodeToSimpleWord(wCode))
+    }
 }
 
 enum class ChosenVar {
@@ -519,7 +521,7 @@ fun DailyForecastRow(
 
             // Températures
             Row(
-                modifier = Modifier.width(75.dp),
+                modifier = Modifier.widthIn(min = 75.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.End
             ) {
@@ -527,7 +529,7 @@ fun DailyForecastRow(
                     text = UnitConverter.formatTemperature(
                         dayReading.maxTemperature,
                         userSettings.temperatureUnit,
-                        true,
+                        userSettings.roundToInt,
                         showUnitSymbol = false
                     ),
                     style = MaterialTheme.typography.titleMedium,
@@ -546,7 +548,7 @@ fun DailyForecastRow(
                     text = UnitConverter.formatTemperature(
                         dayReading.minTemperature,
                         userSettings.temperatureUnit,
-                        true,
+                        userSettings.roundToInt,
                         showUnitSymbol = false
                     ),
                     style = MaterialTheme.typography.titleMedium,
@@ -773,17 +775,19 @@ fun LocationManagementSheet(
                             }
                         }
 
-                        items(listState.size, key = { listState[it].name + listState[it].latitude + listState[it].longitude }) { index ->
+                        items(listState.size, key = { "${listState[it].latitude},${listState[it].longitude}" }) { index ->
                             val location = listState[index]
-                            val isDefault = (userSettings.defaultLocation as? LocationIdentifier.Saved)?.location == location
-                            
+                            val isDefault = (userSettings.defaultLocation as? LocationIdentifier.Saved)?.location?.sameCoordinatesAs(location) == true
+
                             var itemOffset by remember { mutableStateOf(0f) }
+                            var didReorderDuringDrag by remember { mutableStateOf(false) }
                             val currentIndex by rememberUpdatedState(index)
+                            val currentListState by rememberUpdatedState(listState)
                             val itemHeight = 64f
 
                             LocationRow(
                                 name = location.name,
-                                isSelected = (selectedLocation as? LocationIdentifier.Saved)?.location == location,
+                                isSelected = (selectedLocation as? LocationIdentifier.Saved)?.location?.sameCoordinatesAs(location) == true,
                                 temperatureUnit = userSettings.temperatureUnit,
                                 roundToInt = userSettings.roundToInt,
                                 isDefault = isDefault,
@@ -799,7 +803,7 @@ fun LocationManagementSheet(
                                     .offset(y = itemOffset.dp)
                                     .pointerInput(Unit) {
                                         detectDragGesturesAfterLongPress(
-                                            onDragStart = { },
+                                            onDragStart = { didReorderDuringDrag = false },
                                             onDrag = { change, dragAmount ->
                                                 change.consume()
                                                 itemOffset += dragAmount.y / density
@@ -810,18 +814,30 @@ fun LocationManagementSheet(
                                                     newList.add(currentIndex + 1, item)
                                                     listState = newList
                                                     itemOffset -= itemHeight
-                                                    onReorderLocations(newList)
+                                                    didReorderDuringDrag = true
                                                 } else if (itemOffset < -threshold && currentIndex > 0) {
                                                     val newList = listState.toMutableList()
                                                     val item = newList.removeAt(currentIndex)
                                                     newList.add(currentIndex - 1, item)
                                                     listState = newList
                                                     itemOffset += itemHeight
-                                                    onReorderLocations(newList)
+                                                    didReorderDuringDrag = true
                                                 }
                                             },
-                                            onDragEnd = { itemOffset = 0f },
-                                            onDragCancel = { itemOffset = 0f }
+                                            onDragEnd = {
+                                                itemOffset = 0f
+                                                if (didReorderDuringDrag) {
+                                                    didReorderDuringDrag = false
+                                                    onReorderLocations(currentListState)
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                itemOffset = 0f
+                                                if (didReorderDuringDrag) {
+                                                    didReorderDuringDrag = false
+                                                    onReorderLocations(currentListState)
+                                                }
+                                            }
                                         )
                                     },
                                 dragHandle = {
@@ -1091,7 +1107,30 @@ fun MapPickerScreen(
 fun LocationPermissionHandler(
     viewModel: WeatherViewModel
 ) {
+    val settings by viewModel.userSettings.collectAsState()
+    LocationPermissionHandler(
+        onRefreshLocation = { viewModel.refreshLocation() },
+        backgroundLocationAsked = settings.backgroundLocationAsked,
+        onMarkBackgroundLocationAsked = { viewModel.markBackgroundLocationAsked() }
+    )
+}
+
+@OptIn(ExperimentalPermissionsApi::class)
+@Composable
+fun LocationPermissionHandler(
+    onRefreshLocation: () -> Unit,
+    backgroundLocationAsked: Boolean,
+    onMarkBackgroundLocationAsked: () -> Unit
+) {
     val context = LocalContext.current
+    val app = context.applicationContext as? TheMeteo
+    val container = app?.container
+    val initialLocationConfigured = if (container != null) {
+        container.userSettingsRepository.initialLocationConfigured.collectAsState(initial = null).value
+    } else {
+        true
+    }
+
     val permissions = remember {
         val list = mutableListOf(
             Manifest.permission.ACCESS_COARSE_LOCATION,
@@ -1103,7 +1142,43 @@ fun LocationPermissionHandler(
         list
     }
 
-    val locationPermissionState = rememberMultiplePermissionsState(permissions)
+    var handledInitialDecision by remember { mutableStateOf(false) }
+
+    fun finalizeInitialLocation(granted: Boolean) {
+        if (handledInitialDecision || app == null || container == null) return
+        handledInitialDecision = true
+        app.applicationScope.launch {
+            if (container.userSettingsRepository.initialLocationConfigured.first()) return@launch
+            container.userSettingsRepository.setInitialLocationConfigured(true)
+            if (granted) {
+                container.userSettingsRepository.updateDefaultLocation(LocationIdentifier.CurrentUserLocation)
+                if (!AppStateManager.hasExplicitLaunchLocation) {
+                    AppStateManager.updateSelectedLocation(LocationIdentifier.CurrentUserLocation)
+                }
+                onRefreshLocation()
+            } else {
+                val savedParis = container.userLocationsRepository.addLocation(
+                    SavedLocation("Paris", 48.8566, 2.3522, "France", "Europe/Paris")
+                )
+                val parisId = LocationIdentifier.Saved(savedParis)
+                container.userSettingsRepository.updateDefaultLocation(parisId)
+                if (!AppStateManager.hasExplicitLaunchLocation) {
+                    AppStateManager.updateSelectedLocation(parisId)
+                }
+            }
+        }
+    }
+
+    val locationPermissionState = rememberMultiplePermissionsState(permissions) { resultMap ->
+        val locGranted = resultMap[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            resultMap[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        AppStateManager.updateLocationPermission(locGranted)
+        if (initialLocationConfigured == false) {
+            finalizeInitialLocation(locGranted)
+        } else if (locGranted) {
+            onRefreshLocation()
+        }
+    }
 
     // Background permission state (separate request as required by Android)
     val backgroundLocationPermissionState = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -1114,11 +1189,22 @@ fun LocationPermissionHandler(
 
     var showBackgroundRationale by remember { mutableStateOf(false) }
 
-    // Request foreground if nothing granted yet
-    val anyForegroundGranted = locationPermissionState.permissions.any { it.status.isGranted }
-    if (!anyForegroundGranted && !locationPermissionState.shouldShowRationale) {
-        LaunchedEffect(Unit) {
-            locationPermissionState.launchMultiplePermissionRequest()
+    // Check strictly location permissions (NOT POST_NOTIFICATIONS)
+    val anyForegroundGranted = locationPermissionState.permissions.any {
+        (it.permission == Manifest.permission.ACCESS_FINE_LOCATION ||
+            it.permission == Manifest.permission.ACCESS_COARSE_LOCATION) && it.status.isGranted
+    }
+
+    var hasLaunchedInitialRequest by remember { mutableStateOf(false) }
+    LaunchedEffect(initialLocationConfigured, anyForegroundGranted) {
+        if (!anyForegroundGranted && !hasLaunchedInitialRequest) {
+            val shouldRequest = (initialLocationConfigured == false) || !locationPermissionState.shouldShowRationale
+            if (shouldRequest) {
+                hasLaunchedInitialRequest = true
+                locationPermissionState.launchMultiplePermissionRequest()
+            }
+        } else if (initialLocationConfigured == false && anyForegroundGranted) {
+            finalizeInitialLocation(true)
         }
     }
 
@@ -1126,7 +1212,7 @@ fun LocationPermissionHandler(
     LaunchedEffect(anyForegroundGranted) {
         AppStateManager.updateLocationPermission(anyForegroundGranted)
         if (anyForegroundGranted) {
-            viewModel.refreshLocation()
+            onRefreshLocation()
 
             // Check if there are any widgets added
             val hasWidgets = GlanceAppWidgetManager(context).getGlanceIds(WeatherWidget::class.java).isNotEmpty() ||
@@ -1134,10 +1220,9 @@ fun LocationPermissionHandler(
                     GlanceAppWidgetManager(context).getGlanceIds(TodayTomorrowWeatherWidget::class.java).isNotEmpty()
 
             // Only suggest background location if widgets exist and we haven't asked yet
-            val settings = viewModel.userSettings.value
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
                 backgroundLocationPermissionState?.status?.isGranted == false &&
-                !settings.backgroundLocationAsked &&
+                !backgroundLocationAsked &&
                 hasWidgets) {
                 showBackgroundRationale = true
             }
@@ -1146,9 +1231,9 @@ fun LocationPermissionHandler(
 
     if (showBackgroundRationale) {
         AlertDialog(
-            onDismissRequest = { 
-                showBackgroundRationale = false 
-                viewModel.markBackgroundLocationAsked()
+            onDismissRequest = {
+                showBackgroundRationale = false
+                onMarkBackgroundLocationAsked()
             },
             title = { Text(stringResource(R.string.background_location_rationale_title)) },
             text = { Text(stringResource(R.string.background_location_rationale_message)) },
@@ -1157,15 +1242,15 @@ fun LocationPermissionHandler(
                     showBackgroundRationale = false
                     backgroundLocationPermissionState?.launchPermissionRequest()
                     // If they click to launch request, we also mark as asked
-                    viewModel.markBackgroundLocationAsked()
+                    onMarkBackgroundLocationAsked()
                 }) {
                     Text(stringResource(R.string.background_location_button))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { 
-                    showBackgroundRationale = false 
-                    viewModel.markBackgroundLocationAsked()
+                TextButton(onClick = {
+                    showBackgroundRationale = false
+                    onMarkBackgroundLocationAsked()
                 }) {
                     Text(stringResource(R.string.decline))
                 }
@@ -2334,8 +2419,8 @@ fun ResponsiveText(
     maxLines: Int = 1,
     targetTextSizeHeight: TextUnit = style.fontSize
 ) {
-    var textSize by remember { mutableStateOf(targetTextSizeHeight) }
-    var readyToDraw by remember { mutableStateOf(false) }
+    var textSize by remember(text, targetTextSizeHeight) { mutableStateOf(targetTextSizeHeight) }
+    var readyToDraw by remember(text, targetTextSizeHeight) { mutableStateOf(false) }
 
     Text(
         text = text,
@@ -2349,8 +2434,8 @@ fun ResponsiveText(
         softWrap = false,
         overflow = TextOverflow.Clip,
         onTextLayout = { textLayoutResult ->
-            if (textLayoutResult.hasVisualOverflow) {
-                textSize = (textSize.value * 0.9f).sp
+            if (textLayoutResult.hasVisualOverflow && textSize.value > 8f) {
+                textSize = (textSize.value * 0.9f).coerceAtLeast(8f).sp
             } else {
                 readyToDraw = true
             }
@@ -2369,8 +2454,8 @@ fun ResponsiveText(
     maxLines: Int = 1,
     targetTextSizeHeight: TextUnit = style.fontSize
 ) {
-    var textSize by remember { mutableStateOf(targetTextSizeHeight) }
-    var readyToDraw by remember { mutableStateOf(false) }
+    var textSize by remember(text, targetTextSizeHeight) { mutableStateOf(targetTextSizeHeight) }
+    var readyToDraw by remember(text, targetTextSizeHeight) { mutableStateOf(false) }
 
     Text(
         text = text,
@@ -2384,8 +2469,8 @@ fun ResponsiveText(
         softWrap = false,
         overflow = TextOverflow.Clip,
         onTextLayout = { textLayoutResult ->
-            if (textLayoutResult.hasVisualOverflow) {
-                textSize = (textSize.value * 0.9f).sp
+            if (textLayoutResult.hasVisualOverflow && textSize.value > 8f) {
+                textSize = (textSize.value * 0.9f).coerceAtLeast(8f).sp
             } else {
                 readyToDraw = true
             }
@@ -2419,6 +2504,7 @@ fun getPhenomenonIcon(phenomenonId: String): ImageVector {
         "5" -> Icons.Rounded.AcUnit // Neige
         "6" -> Icons.Rounded.Thermostat // Chaud
         "7" -> Icons.Rounded.SevereCold // Froid
+        "8" -> Icons.Rounded.Terrain // Avalanches
         "9" -> Icons.Rounded.Tsunami // Waves
         else -> Icons.Rounded.Warning
     }

@@ -30,10 +30,15 @@ class NotificationDismissReceiver : BroadcastReceiver() {
                 val alertRepo = app?.container?.alertStateRepository
                 if (alertRepo != null) {
                     val pendingResult = goAsync()
+                    val nowMs = System.currentTimeMillis()
                     CoroutineScope(Dispatchers.IO).launch {
                         try {
-                            alertRepo.updateRainDismissalTime(locationKey, System.currentTimeMillis())
-                            Log.d("NotificationDismiss", "Successfully recorded rain dismissal in AlertStateRepository for $locationKey")
+                            alertRepo.updateRainDismissalTime(locationKey, nowMs)
+                            WeatherNotificationWorker.enterRainSleep(
+                                context.applicationContext,
+                                nowMs + WeatherNotificationWorker.DISMISS_COOLDOWN_MS
+                            )
+                            Log.d("NotificationDismiss", "Recorded rain dismissal and entered 6h rain sleep for $locationKey")
                         } catch (e: Exception) {
                             Log.e("NotificationDismiss", "Error updating rain dismissal time", e)
                         } finally {

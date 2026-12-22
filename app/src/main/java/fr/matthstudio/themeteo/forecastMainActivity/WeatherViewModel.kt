@@ -28,6 +28,8 @@ import fr.matthstudio.themeteo.data.ThemeMode
 import fr.matthstudio.themeteo.data.UserLocationsRepository
 import fr.matthstudio.themeteo.data.UserSettingsRepository
 import fr.matthstudio.themeteo.data.WindUnit
+import fr.matthstudio.themeteo.data.sameCoordinatesAs
+import fr.matthstudio.themeteo.matchesLocation
 import fr.matthstudio.themeteo.rainMapActivity.RadarPreviewData
 import fr.matthstudio.themeteo.rainMapActivity.RadarRepository
 import fr.matthstudio.themeteo.telemetry.TelemetryManager
@@ -37,6 +39,7 @@ import fr.matthstudio.themeteo.utilClasses.FullSunData
 import fr.matthstudio.themeteo.utilClasses.MoonCalculator
 import fr.matthstudio.themeteo.utilClasses.MoonData
 import fr.matthstudio.themeteo.utilClasses.mapToEnvironmentalUI
+import fr.matthstudio.themeteo.widget.WidgetUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -51,6 +54,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
@@ -353,15 +357,21 @@ class WeatherViewModel(
     }.distinctUntilChanged().flatMapLatest { (coords, counter, force) ->
         if (coords != null) {
             trackCoreLoadWithObservation(LoadKey(coords, counter), _completedShortTermKey) { onInitialLoadComplete ->
-                weatherParser.getShortTerm(
-                    LocalDateTime.now().withMinute(0).withSecond(0).withNano(0),
-                    24,
-                    coords.latitude,
-                    coords.longitude,
-                    forceRefresh = force,
-                    keepObserving = true,
-                    onInitialLoadComplete = onInitialLoadComplete
-                )
+                flow {
+                    val zoneId = weatherParser.resolveLocationZoneId(coords.latitude, coords.longitude)
+                    emit(zoneId)
+                }.flatMapLatest { zoneId ->
+                    weatherParser.getShortTerm(
+                        LocalDateTime.now(zoneId).withMinute(0).withSecond(0).withNano(0),
+                        24,
+                        coords.latitude,
+                        coords.longitude,
+                        forceRefresh = force,
+                        keepObserving = true,
+                        onInitialLoadComplete = onInitialLoadComplete,
+                        requireFullDaysFromJPlus1 = false
+                    )
+                }
             }
         } else {
             flowOf(WeatherDataState.Loading)
@@ -387,15 +397,20 @@ class WeatherViewModel(
     }.distinctUntilChanged().flatMapLatest { (coords, counter, force) ->
         if (coords != null) {
             trackCoreLoadWithObservation(LoadKey(coords, counter), _completedDailyKey) { onInitialLoadComplete ->
-                weatherParser.getDaily(
-                    LocalDate.now(),
-                    8,
-                    coords.latitude,
-                    coords.longitude,
-                    forceRefresh = force,
-                    keepObserving = true,
-                    onInitialLoadComplete = onInitialLoadComplete
-                )
+                flow {
+                    val zoneId = weatherParser.resolveLocationZoneId(coords.latitude, coords.longitude)
+                    emit(zoneId)
+                }.flatMapLatest { zoneId ->
+                    weatherParser.getDaily(
+                        LocalDate.now(zoneId),
+                        8,
+                        coords.latitude,
+                        coords.longitude,
+                        forceRefresh = force,
+                        keepObserving = true,
+                        onInitialLoadComplete = onInitialLoadComplete
+                    )
+                }
             }
         } else {
             flowOf(WeatherDataState.Loading)
@@ -452,7 +467,7 @@ class WeatherViewModel(
                 val airQuality = weatherService.getAirQuality(coords.latitude, coords.longitude, appContext)
                 val airQualityForecast = weatherService.getAirQualityForecast(coords.latitude, coords.longitude, appContext)
                 val pollen = weatherService.getPollenForecast(coords.latitude, coords.longitude, appContext)
-                if (airQuality != null) {
+                if (airQuality != null || airQualityForecast != null || pollen != null) {
                     emit(WeatherDataState.SuccessAirQuality(Triple(airQuality, airQualityForecast, pollen)))
                 } else {
                     emit(WeatherDataState.Error("Air quality unavailable"))
@@ -472,10 +487,17 @@ class WeatherViewModel(
      */
     val environmentalData: StateFlow<EnvironmentalUIModel?> = combine(
         airQualityResponse,
-        userSettings
-    ) { state, settings ->
+        userSettings,
+        selectedLocation,
+        AppStateManager.currentGpsPosition,
+        sunData
+    ) { state, settings, loc, gps, sun ->
         if (state is WeatherDataState.SuccessAirQuality) {
-            mapToEnvironmentalUI(state.data.first, state.data.second, state.data.third, settings.useEurAqi)
+            val coords = resolveCoords(loc, gps)
+            val zoneId = coords?.let { weatherParser.resolveLocationZoneIdCached(it.latitude, it.longitude) }
+                ?: sun?.zoneId
+                ?: ZoneId.systemDefault()
+            mapToEnvironmentalUI(state.data.first, state.data.second, state.data.third, settings.useEurAqi, zoneId)
         } else {
             null
         }
@@ -757,7 +779,7 @@ class WeatherViewModel(
         AppStateManager.updateResolvedPolicyInfo(resolved)
         remotePolicyUpdateInfo = remoteInfo
 
-        val currentSettings = userSettings.first()
+        val currentSettings = AppStateManager.userSettings.filterNotNull().first()
 
         if (!currentSettings.hasOpenedAppOnce) {
             userSettingsRepository.updateLastGcuUpdate(resolved.lastGcuUpdate)
@@ -900,9 +922,11 @@ class WeatherViewModel(
             }
 
             lastFullSunMoonKey = SunMoonCacheKey(lat, lon, targetZone, targetDate)
-            AppStateManager.updateSunData(sunData)
-            AppStateManager.updateIsNight(sunData.currentPosition.elevation <= 0.0)
-            AppStateManager.updateMoonData(moonData)
+            if (AppStateManager.selectedLocation.value.matchesLocation(location)) {
+                AppStateManager.updateSunData(sunData)
+                AppStateManager.updateIsNight(sunData.currentPosition.elevation <= 0.0)
+                AppStateManager.updateMoonData(moonData)
+            }
         }
     }
 
@@ -911,7 +935,7 @@ class WeatherViewModel(
      * Le ViewModel transmet cette demande au WeatherCache, qui est la source de vérité.
      */
     fun selectLocation(location: LocationIdentifier) {
-        if (AppStateManager.selectedLocation.value != location) {
+        if (!AppStateManager.selectedLocation.value.matchesLocation(location)) {
             AppStateManager.updateSelectedLocation(location)
         }
     }
@@ -921,7 +945,18 @@ class WeatherViewModel(
      */
      fun removeLocation(location: SavedLocation) {
         viewModelScope.launch {
-            userLocationsRepository.removeLocation(location)
+            val remaining = userLocationsRepository.removeLocation(location)
+            val fallback = remaining.firstOrNull()?.let { LocationIdentifier.Saved(it) }
+                ?: LocationIdentifier.CurrentUserLocation
+            val targetId = LocationIdentifier.Saved(location)
+            if (AppStateManager.selectedLocation.value.matchesLocation(targetId)) {
+                AppStateManager.updateSelectedLocation(fallback)
+            }
+            val currentDefault = userSettingsRepository.defaultLocation.first()
+            if (currentDefault != null && currentDefault.matchesLocation(targetId)) {
+                userSettingsRepository.updateDefaultLocation(fallback)
+                WidgetUtils.updateAllWidgets(appContext)
+            }
         }
     }
 
@@ -948,20 +983,31 @@ class WeatherViewModel(
      */
     fun renameLocation(location: SavedLocation, newName: String) {
         viewModelScope.launch {
-            userLocationsRepository.renameLocation(location, newName)
+            val renamed = userLocationsRepository.renameLocation(location, newName) ?: return@launch
+            val oldId = LocationIdentifier.Saved(location)
+            val newId = LocationIdentifier.Saved(renamed)
+            if (AppStateManager.selectedLocation.value.matchesLocation(oldId)) {
+                AppStateManager.updateSelectedLocation(newId)
+            }
+            val currentDefault = userSettingsRepository.defaultLocation.first()
+            if (currentDefault != null && currentDefault.matchesLocation(oldId)) {
+                userSettingsRepository.updateDefaultLocation(newId)
+            }
+            WidgetUtils.updateAllWidgets(appContext)
         }
     }
 
     fun addLocationFromMap(coords: GpsCoordinates, name: String) {
-        val newLocation = SavedLocation(
-            name = name,
-            latitude = coords.latitude,
-            longitude = coords.longitude,
-            country = "Unknown"
-        )
-        addLocation(newLocation)
-        // Optionnel : Sélectionner immédiatement cette nouvelle position
-        selectLocation(LocationIdentifier.Saved(newLocation))
+        viewModelScope.launch {
+            val newLocation = SavedLocation(
+                name = name,
+                latitude = coords.latitude,
+                longitude = coords.longitude,
+                country = "Unknown"
+            )
+            val saved = userLocationsRepository.addLocation(newLocation)
+            selectLocation(LocationIdentifier.Saved(saved))
+        }
     }
 
     /**
@@ -970,12 +1016,13 @@ class WeatherViewModel(
     fun setDefaultLocation(location: LocationIdentifier) {
         viewModelScope.launch {
             userSettingsRepository.updateDefaultLocation(location)
+            WidgetUtils.updateAllWidgets(appContext)
         }
     }
 
     /**
      * Retourne un Flow de WeatherDataState pour une période précise.
-     * Bascule automatiquement sur le Moyen Terme si le court terme a moins de 12 pas horaires.
+     * Applique la règle de la journée complète (24/24) à partir de J+1.
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     fun getForecastForRange(startDateTime: LocalDateTime, endDateTime: LocalDateTime): Flow<WeatherDataState> {
@@ -993,35 +1040,40 @@ class WeatherViewModel(
                 val durationInHours = Duration.between(startDateTime, endDateTime).toHours().coerceAtLeast(1)
                 val lat = coords.latitude
                 val lon = coords.longitude
-                val today = LocalDate.now()
-                val daysDiff = ChronoUnit.DAYS.between(today, reqDate)
 
-                if (daysDiff < 2) {
-                    weatherParser.getShortTerm(startDateTime, durationInHours.toInt(), lat, lon, keepObserving = true).flatMapLatest { shortState ->
-                        val isFromYesterday = (shortState as? WeatherDataState.SuccessShortTermHourly)?.runHour?.toLocalDate()?.isBefore(today) ?: false
-                        val canUseShort = if (daysDiff == 0L) {
-                            shortState is WeatherDataState.SuccessShortTermHourly && shortState.data.size >= 12
-                        } else {
-                            shortState is WeatherDataState.SuccessShortTermHourly && !isFromYesterday && shortState.data.size >= 20
-                        }
-                        if (canUseShort) {
-                            flowOf(shortState)
-                        } else {
-                            weatherParser.getMediumTerm(startDateTime, endDateTime, lat, lon).flatMapLatest { medState ->
-                                if (medState is WeatherDataState.SuccessMediumTermHourly && medState.data.size >= 8) {
-                                    flowOf(medState)
-                                } else {
-                                    weatherParser.getLongTerm(reqDate, reqDate, lat, lon)
+                flow {
+                    emit(weatherParser.resolveLocationZoneId(lat, lon))
+                }.flatMapLatest { zoneId ->
+                    val today = LocalDate.now(zoneId)
+                    val daysDiff = ChronoUnit.DAYS.between(today, reqDate)
+
+                    if (daysDiff < 3) {
+                        weatherParser.getShortTerm(startDateTime, durationInHours.toInt(), lat, lon, keepObserving = true).flatMapLatest { shortState ->
+                            val canUseShort = if (daysDiff <= 0L) {
+                                shortState is WeatherDataState.SuccessShortTermHourly && shortState.data.size >= 12
+                            } else {
+                                shortState is WeatherDataState.SuccessShortTermHourly &&
+                                    shortState.data.size >= WeatherParser.expectedHoursInLocalDay(reqDate, zoneId)
+                            }
+                            if (canUseShort) {
+                                flowOf(shortState)
+                            } else {
+                                weatherParser.getMediumTerm(startDateTime, endDateTime, lat, lon).flatMapLatest { medState ->
+                                    if (medState is WeatherDataState.SuccessMediumTermHourly && medState.data.size >= 8) {
+                                        flowOf(medState)
+                                    } else {
+                                        weatherParser.getLongTerm(reqDate, reqDate, lat, lon)
+                                    }
                                 }
                             }
                         }
-                    }
-                } else {
-                    weatherParser.getMediumTerm(startDateTime, endDateTime, lat, lon).flatMapLatest { medState ->
-                        if (medState is WeatherDataState.SuccessMediumTermHourly && medState.data.size >= 8) {
-                            flowOf(medState)
-                        } else {
-                            weatherParser.getLongTerm(reqDate, reqDate, lat, lon)
+                    } else {
+                        weatherParser.getMediumTerm(startDateTime, endDateTime, lat, lon).flatMapLatest { medState ->
+                            if (medState is WeatherDataState.SuccessMediumTermHourly && medState.data.size >= 8) {
+                                flowOf(medState)
+                            } else {
+                                weatherParser.getLongTerm(reqDate, reqDate, lat, lon)
+                            }
                         }
                     }
                 }

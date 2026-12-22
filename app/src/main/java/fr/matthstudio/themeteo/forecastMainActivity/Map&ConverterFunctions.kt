@@ -24,8 +24,10 @@ import com.airbnb.lottie.compose.animateLottieCompositionAsState
 import com.airbnb.lottie.compose.rememberLottieComposition
 import fr.matthstudio.themeteo.AppStateManager
 import fr.matthstudio.themeteo.TheMeteo
+import java.time.Instant
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
+import java.time.ZoneOffset
 import java.time.ZonedDateTime
 
 fun getLottieIconPath(word: SimpleWeatherWord, isNight: Boolean = false, darkTheme: Boolean = false): String {
@@ -144,4 +146,19 @@ fun String.toEventLocalDateTime(appContext: Context): LocalDateTime? {
             }
         }
     }
+}
+
+/**
+ * Parse une chaîne ISO-8601 en LocalDateTime exprimée strictement en UTC (indépendant du fuseau de l'appareil).
+ */
+fun String.toUtcLocalDateTime(): LocalDateTime? {
+    return runCatching {
+        OffsetDateTime.parse(this).withOffsetSameInstant(ZoneOffset.UTC).toLocalDateTime()
+    }.recoverCatching {
+        Instant.parse(this).atOffset(ZoneOffset.UTC).toLocalDateTime()
+    }.recoverCatching {
+        ZonedDateTime.parse(this).withZoneSameInstant(ZoneOffset.UTC).toLocalDateTime()
+    }.recoverCatching {
+        LocalDateTime.parse(this)
+    }.getOrNull()
 }

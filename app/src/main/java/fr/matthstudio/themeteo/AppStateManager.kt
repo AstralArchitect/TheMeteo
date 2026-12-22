@@ -64,6 +64,16 @@ object AppStateManager {
         _isForcedUpdateRequired.value = required
     }
 
+    @Volatile
+    private var _hasExplicitLaunchLocation = false
+    val hasExplicitLaunchLocation: Boolean
+        get() = _hasExplicitLaunchLocation
+
+    fun markExplicitLaunchLocation(location: LocationIdentifier) {
+        _hasExplicitLaunchLocation = true
+        _selectedLocation.value = location
+    }
+
     fun updateSelectedLocation(location: LocationIdentifier) {
         _selectedLocation.value = location
     }

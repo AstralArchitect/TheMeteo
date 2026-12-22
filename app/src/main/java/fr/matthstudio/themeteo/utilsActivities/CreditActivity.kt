@@ -49,8 +49,12 @@ import fr.matthstudio.themeteo.WeatherService
 import fr.matthstudio.themeteo.data.ThemeMode
 import fr.matthstudio.themeteo.ui.PolicyViewerDialog
 import fr.matthstudio.themeteo.ui.theme.TheMeteoTheme
+import android.widget.Toast
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
 import java.net.URL
 
 class CreditActivity : ComponentActivity() {
@@ -60,11 +64,12 @@ class CreditActivity : ComponentActivity() {
         setContent {
             val userSettings by AppStateManager.userSettings.collectAsState()
             val currentWmo by AppStateManager.currentWmoCode.collectAsState()
+            val isNight by AppStateManager.isNight.collectAsState()
 
             TheMeteoTheme(
                 themeMode = userSettings?.themeMode ?: ThemeMode.FIXED,
                 currentWmoCode = currentWmo,
-                isNight = false
+                isNight = isNight
             ) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
@@ -77,12 +82,26 @@ class CreditActivity : ComponentActivity() {
     }
 }
 
+private fun fetchTextWithTimeout(rawUrl: String): String {
+    val conn = (URL(rawUrl).openConnection() as HttpURLConnection).apply {
+        connectTimeout = 10_000
+        readTimeout = 10_000
+        requestMethod = "GET"
+    }
+    return try {
+        conn.inputStream.bufferedReader().use { it.readText() }
+    } finally {
+        conn.disconnect()
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreditScreen(
     onBack: () -> Unit,
     weatherService: WeatherService? = (LocalContext.current.applicationContext as? TheMeteo)?.container?.weatherService
 ) {
+    val context = LocalContext.current
     val scrollState = rememberScrollState()
     val scope = rememberCoroutineScope()
     val resolvedPolicy by AppStateManager.resolvedPolicyInfo.collectAsState()
@@ -99,6 +118,8 @@ fun CreditScreen(
                 if (resolved != null) {
                     AppStateManager.updateResolvedPolicyInfo(resolved)
                     showTermsDialog = true
+                } else {
+                    Toast.makeText(context, "Impossible de charger le document hors ligne.", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -114,6 +135,8 @@ fun CreditScreen(
                 if (resolved != null) {
                     AppStateManager.updateResolvedPolicyInfo(resolved)
                     showPrivacyDialog = true
+                } else {
+                    Toast.makeText(context, "Impossible de charger le document hors ligne.", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -123,20 +146,26 @@ fun CreditScreen(
     var licenseText by remember { mutableStateOf("Chargement de la licence...") }
     var mitLicenseText by remember { mutableStateOf("Chargement de la licence...") }
 
-    // Chargement dynamique depuis GitHub
+    // Chargement dynamique concurrent depuis GitHub avec timeout
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
-            try {
-                val rawUrl = "https://raw.githubusercontent.com/AstralArchitect/TheMeteo/refs/heads/master/LICENSE"
-                licenseText = URL(rawUrl).readText()
-            } catch (e: Exception) {
-                licenseText = "Impossible de charger la licence. Vérifiez votre connexion internet."
-            }
-            try {
-                val rawUrl = "https://raw.githubusercontent.com/basmilius/meteocons/refs/heads/main/LICENSE"
-                mitLicenseText = URL(rawUrl).readText()
-            } catch (e: Exception) {
-                mitLicenseText = "Impossible de charger la licence. Vérifiez votre connexion internet."
+            coroutineScope {
+                val gplDeferred = async {
+                    try {
+                        fetchTextWithTimeout("https://raw.githubusercontent.com/AstralArchitect/TheMeteo/refs/heads/master/LICENSE")
+                    } catch (e: Exception) {
+                        "Impossible de charger la licence. Vérifiez votre connexion internet."
+                    }
+                }
+                val mitDeferred = async {
+                    try {
+                        fetchTextWithTimeout("https://raw.githubusercontent.com/basmilius/meteocons/refs/heads/main/LICENSE")
+                    } catch (e: Exception) {
+                        "Impossible de charger la licence. Vérifiez votre connexion internet."
+                    }
+                }
+                licenseText = gplDeferred.await()
+                mitLicenseText = mitDeferred.await()
             }
         }
     }

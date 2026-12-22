@@ -5,8 +5,9 @@ Copyright (C) 2026  AstralArchitect
 package fr.matthstudio.themeteo.utilClasses
 
 import androidx.compose.ui.graphics.Color
-import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 
 data class EnvironmentalUIModel(
     val days: List<EnvironmentalDayUI>,
@@ -29,7 +30,9 @@ data class AirQualityUI(
     val healthAdvice: List<HealthAdviceUI>,
     val minAqi: Int = 0,
     val maxAqi: Int = 0,
-    val avgAqi: Int = 0
+    val avgAqi: Int = 0,
+    val scaleMax: Int = 100,
+    val isInvertedScale: Boolean = false
 )
 
 data class PollutantUI(
@@ -39,58 +42,73 @@ data class PollutantUI(
     val color: Color = Color.Gray
 )
 
-fun getPollutantColor(code: String, value: Double?): Color {
-    if (value == null) return Color.Gray
-    
-    // Seuils approximatifs basés sur l'AQI européen/OMS pour simplifier
-    // Vert: < 33%, Jaune: 33-66%, Rouge: > 66%
-    return when (code.lowercase()) {
+fun getPollutantColor(code: String, value: Double?, units: String? = null): Color {
+    if (value == null || !value.isFinite()) return Color.Gray
+
+    val normalizedCode = code.lowercase()
+    val ugPerM3 = when (units) {
+        "PARTS_PER_BILLION", "PART_PER_BILLION" -> when (normalizedCode) {
+            "o3" -> value * 2.0
+            "no2" -> value * 1.91
+            "so2" -> value * 2.66
+            "co" -> value * 1.15
+            else -> value
+        }
+        "PARTS_PER_MILLION", "PART_PER_MILLION" -> when (normalizedCode) {
+            "co" -> value * 1145.0
+            else -> value
+        }
+        else -> value
+    }
+
+    // Seuils approximatifs basés sur l'AQI européen/OMS (µg/m³)
+    return when (normalizedCode) {
         "pm25" -> when {
-            value < 10 -> Color(0xFF50f0e6)
-            value < 20 -> Color(0xFF50ccaa)
-            value < 25 -> Color(0xFFf0e641)
-            value < 50 -> Color(0xFFff5050)
-            value < 75 -> Color(0xFF960032)
+            ugPerM3 < 10 -> Color(0xFF50f0e6)
+            ugPerM3 < 20 -> Color(0xFF50ccaa)
+            ugPerM3 < 25 -> Color(0xFFf0e641)
+            ugPerM3 < 50 -> Color(0xFFff5050)
+            ugPerM3 < 75 -> Color(0xFF960032)
             else -> Color(0xFF7d2181)
         }
         "pm10" -> when {
-            value < 20 -> Color(0xFF50f0e6)
-            value < 40 -> Color(0xFF50ccaa)
-            value < 50 -> Color(0xFFf0e641)
-            value < 100 -> Color(0xFFff5050)
-            value < 150 -> Color(0xFF960032)
+            ugPerM3 < 20 -> Color(0xFF50f0e6)
+            ugPerM3 < 40 -> Color(0xFF50ccaa)
+            ugPerM3 < 50 -> Color(0xFFf0e641)
+            ugPerM3 < 100 -> Color(0xFFff5050)
+            ugPerM3 < 150 -> Color(0xFF960032)
             else -> Color(0xFF7d2181)
         }
         "no2" -> when {
-            value < 40 -> Color(0xFF50f0e6)
-            value < 90 -> Color(0xFF50ccaa)
-            value < 120 -> Color(0xFFf0e641)
-            value < 230 -> Color(0xFFff5050)
-            value < 340 -> Color(0xFF960032)
+            ugPerM3 < 40 -> Color(0xFF50f0e6)
+            ugPerM3 < 90 -> Color(0xFF50ccaa)
+            ugPerM3 < 120 -> Color(0xFFf0e641)
+            ugPerM3 < 230 -> Color(0xFFff5050)
+            ugPerM3 < 340 -> Color(0xFF960032)
             else -> Color(0xFF7d2181)
         }
         "o3" -> when {
-            value < 50 -> Color(0xFF50f0e6)
-            value < 100 -> Color(0xFF50ccaa)
-            value < 130 -> Color(0xFFf0e641)
-            value < 240 -> Color(0xFFff5050)
-            value < 380 -> Color(0xFF960032)
+            ugPerM3 < 50 -> Color(0xFF50f0e6)
+            ugPerM3 < 100 -> Color(0xFF50ccaa)
+            ugPerM3 < 130 -> Color(0xFFf0e641)
+            ugPerM3 < 240 -> Color(0xFFff5050)
+            ugPerM3 < 380 -> Color(0xFF960032)
             else -> Color(0xFF7d2181)
         }
         "so2" -> when {
-            value < 100 -> Color(0xFF50f0e6)
-            value < 200 -> Color(0xFF50ccaa)
-            value < 350 -> Color(0xFFf0e641)
-            value < 500 -> Color(0xFFff5050)
-            value < 750 -> Color(0xFF960032)
+            ugPerM3 < 100 -> Color(0xFF50f0e6)
+            ugPerM3 < 200 -> Color(0xFF50ccaa)
+            ugPerM3 < 350 -> Color(0xFFf0e641)
+            ugPerM3 < 500 -> Color(0xFFff5050)
+            ugPerM3 < 750 -> Color(0xFF960032)
             else -> Color(0xFF7d2181)
         }
         "co" -> when {
-            value < 2200 -> Color(0xFF50f0e6)
-            value < 4400 -> Color(0xFF50ccaa)
-            value < 6500 -> Color(0xFFf0e641)
-            value < 8700 -> Color(0xFFff5050)
-            value < 13000 -> Color(0xFF960032)
+            ugPerM3 < 2200 -> Color(0xFF50f0e6)
+            ugPerM3 < 4400 -> Color(0xFF50ccaa)
+            ugPerM3 < 6500 -> Color(0xFFf0e641)
+            ugPerM3 < 8700 -> Color(0xFFff5050)
+            ugPerM3 < 13000 -> Color(0xFF960032)
             else -> Color(0xFF7d2181)
         }
         else -> Color.Gray
@@ -139,26 +157,49 @@ fun formatPollutantUnit(unit: String?): String {
     }
 }
 
-fun mapToEnvironmentalUI(aqi: AirQualityInfo?, aqiForecast: AirQualityForecastResponse?, pollen: PollenResponse?, useEurAqi: Boolean = true): EnvironmentalUIModel {
-    
-    // Fonction utilitaire pour mapper l'AQI
+private fun pickMainIndex(info: AirQualityInfo, useEurAqi: Boolean): AQIIndex? {
+    return if (useEurAqi) {
+        info.indexes.find { it.code == "fra_atmo" }
+            ?: info.indexes.find { it.code != "uaqi" }
+            ?: info.indexes.firstOrNull()
+    } else {
+        info.indexes.find { it.code == "uaqi" } ?: info.indexes.firstOrNull()
+    }
+}
+
+private fun aqiSeverity(index: AQIIndex?): Float {
+    val value = index?.aqi ?: return 0f
+    return when (index.code) {
+        "fra_atmo" -> (value / 6f).coerceIn(0f, 1f)
+        "uaqi" -> ((100f - value) / 100f).coerceIn(0f, 1f)
+        else -> (value / 100f).coerceIn(0f, 1f)
+    }
+}
+
+fun mapToEnvironmentalUI(
+    aqi: AirQualityInfo?,
+    aqiForecast: AirQualityForecastResponse?,
+    pollen: PollenResponse?,
+    useEurAqi: Boolean = true,
+    zoneId: ZoneId = ZoneId.systemDefault()
+): EnvironmentalUIModel {
+
     fun mapAqi(info: AirQualityInfo, min: Int = 0, max: Int = 0, avg: Int = 0): AirQualityUI {
-        // Prioriser l'indice européen (eur_aqi) ou l'indice universel (uaqi)
-        val mainIndex = if (useEurAqi) {
-            info.indexes.find { it.code == "fra_atmo" } ?: info.indexes.firstOrNull()
-        } else {
-            info.indexes.firstOrNull()
-        }
-            
-        val pollutants = info.pollutants?.map { 
+        val mainIndex = pickMainIndex(info, useEurAqi)
+        val isFraAtmo = mainIndex?.code == "fra_atmo"
+        val isUaqi = mainIndex?.code == "uaqi"
+
+        val pollutants = info.pollutants?.mapNotNull { pollutant ->
+            val rawValue = pollutant.concentration?.value ?: return@mapNotNull null
+            val unitStr = formatPollutantUnit(pollutant.concentration.units)
             PollutantUI(
-                name = it.displayName, 
-                value = "${it.concentration?.value} ${formatPollutantUnit(it.concentration?.units)}", 
-                code = it.code,
-                color = getPollutantColor(it.code, it.concentration?.value)
+                name = pollutant.displayName,
+                value = if (unitStr.isNotEmpty()) "${rawValue.toSmartString()} $unitStr" else rawValue.toSmartString(),
+                code = pollutant.code,
+                color = getPollutantColor(pollutant.code, rawValue, pollutant.concentration.units)
             )
         } ?: emptyList()
-        
+
         val healthAdvice = mutableListOf<HealthAdviceUI>()
         info.healthRecommendations?.let { hr ->
             hr.generalPopulation?.let { healthAdvice.add(HealthAdviceUI("Général", it)) }
@@ -168,34 +209,46 @@ fun mapToEnvironmentalUI(aqi: AirQualityInfo?, aqiForecast: AirQualityForecastRe
         }
 
         val rawValue = mainIndex?.aqi ?: 0
-        val displayValue = if (avg > 0) avg else rawValue
 
         return AirQualityUI(
-            value = displayValue,
+            value = rawValue,
             label = mainIndex?.category ?: "N/A",
-            color = mainIndex?.color?.let { Color(it.red ?: 0.5f, it.green ?: 0.5f, it.blue ?: 0.5f) } ?: Color.Gray,
+            color = mainIndex?.color?.let { Color(it.red ?: 0f, it.green ?: 0f, it.blue ?: 0f) } ?: Color.Gray,
             recommendation = info.healthRecommendations?.generalPopulation,
             pollutants = pollutants,
             healthAdvice = healthAdvice,
             minAqi = min,
             maxAqi = max,
-            avgAqi = avg
+            avgAqi = avg,
+            scaleMax = if (isFraAtmo) 6 else 100,
+            isInvertedScale = isUaqi
         )
     }
 
-    // Fonction utilitaire pour mapper le Pollen d'un jour donné
-    fun mapPollenDay(day: DailyPollenInfo): PollenUI {
+    fun mapPollenDay(day: DailyPollenInfo?): PollenUI {
+        if (day == null) {
+            return PollenUI(
+                grass = null,
+                tree = null,
+                weed = null,
+                riskLevel = 0,
+                riskLabel = "N/A",
+                color = Color.Gray,
+                plants = emptyList()
+            )
+        }
+
         fun getPollenType(code: String): PollenTypeUI? {
             val info = day.pollenTypeInfo?.find { it.code == code } ?: return null
             return PollenTypeUI(
                 level = info.indexInfo?.value ?: 0,
-                color = info.indexInfo?.color?.let { Color(it.red ?: 0.5f, it.green ?: 0.5f, it.blue ?: 0.5f) } ?: Color.Gray,
+                color = info.indexInfo?.color?.let { Color(it.red ?: 0f, it.green ?: 0f, it.blue ?: 0f) } ?: Color.Gray,
                 label = info.displayName ?: code,
                 description = info.healthRecommendations?.joinToString(". ")
             )
         }
-        
-        val plants = day.plantInfo?.filter { it.inSeason == true }?.map { 
+
+        val plants = day.plantInfo?.filter { it.inSeason == true }?.map {
             val plantLabel = buildString {
                 append(it.displayName ?: it.code)
                 it.plantDescription?.family?.let { fam -> append(" - $fam") }
@@ -204,7 +257,7 @@ fun mapToEnvironmentalUI(aqi: AirQualityInfo?, aqiForecast: AirQualityForecastRe
                 name = plantLabel,
                 level = it.indexInfo?.value ?: 0,
                 description = it.healthRecommendations?.joinToString(". "),
-                color = it.indexInfo?.color?.let { c -> Color(c.red ?: 0.5f, c.green ?: 0.5f, c.blue ?: 0.5f) } ?: Color.Gray,
+                color = it.indexInfo?.color?.let { c -> Color(c.red ?: 0f, c.green ?: 0f, c.blue ?: 0f) } ?: Color.Gray,
                 type = it.plantDescription?.type // ex: "TREE", "GRASS", "WEED"
             )
         } ?: emptyList()
@@ -216,60 +269,64 @@ fun mapToEnvironmentalUI(aqi: AirQualityInfo?, aqiForecast: AirQualityForecastRe
             weed = getPollenType("WEED"),
             riskLevel = maxType?.indexInfo?.value ?: 0,
             riskLabel = maxType?.indexInfo?.category ?: "Aucun",
-            color = maxType?.indexInfo?.color?.let { Color(it.red ?: 0.5f, it.green ?: 0.5f, it.blue ?: 0.5f) } ?: Color.Gray,
+            color = maxType?.indexInfo?.color?.let { Color(it.red ?: 0f, it.green ?: 0f, it.blue ?: 0f) } ?: Color.Gray,
             plants = plants
         )
     }
 
-    // Grouper les prévisions d'AQI par jour
-    val aqiByDay = mutableMapOf<String, List<AirQualityInfo>>()
-    aqiForecast?.hourlyForecasts?.forEach { hourly ->
-        try {
-            // L'API renvoie du ISO_INSTANT (ex: 2024-03-22T14:00:00Z)
-            // Instant.parse est le plus robuste pour ce format
-            val instant = java.time.Instant.parse(hourly.dateTime)
-            val date = instant.atZone(java.time.ZoneId.systemDefault()).toLocalDate()
-            val key = "${date.dayOfMonth}/${date.monthValue}"
-            aqiByDay[key] = (aqiByDay[key] ?: emptyList()) + hourly
-        } catch (e: Exception) {
-            // Log d'erreur silencieux pour ne pas bloquer le reste
+    val pollenByDate = mutableMapOf<LocalDate, DailyPollenInfo>()
+    pollen?.dailyInfo?.forEach { dailyPollen ->
+        runCatching {
+            LocalDate.of(dailyPollen.date.year, dailyPollen.date.month, dailyPollen.date.day)
+        }.getOrNull()?.let { date ->
+            pollenByDate[date] = dailyPollen
         }
     }
 
-    val days = pollen?.dailyInfo?.mapIndexed { index, dailyPollen ->
-        val dateLabel = dailyPollen.date.let { "${it.day}/${it.month}" }
-        
-        // Trouver la "pire" qualité de l'air pour ce jour
-        val dayAqiInfo = if (index == 0 && aqi != null) {
+    val aqiByDay = mutableMapOf<LocalDate, MutableList<AirQualityInfo>>()
+    aqiForecast?.hourlyForecasts?.forEach { hourly ->
+        runCatching {
+            val date = Instant.parse(hourly.dateTime).atZone(zoneId).toLocalDate()
+            aqiByDay.getOrPut(date) { mutableListOf() }.add(hourly)
+        }
+    }
+
+    val allDates = buildSet {
+        addAll(pollenByDate.keys)
+        addAll(aqiByDay.keys)
+        if (aqi != null) add(LocalDate.now(zoneId))
+    }.sorted().take(5)
+
+    val today = LocalDate.now(zoneId)
+    val days = allDates.map { date ->
+        val dateLabel = "${date.dayOfMonth}/${date.monthValue}"
+        val dailyPollen = pollenByDate[date]
+        val dayHours = aqiByDay[date].orEmpty()
+
+        val dayAqiInfo = if (date == today && aqi != null) {
             aqi
         } else {
-            // On prend la valeur moyenne ou maximale pour le résumé du jour
-            aqiByDay[dateLabel]?.maxByOrNull { it.indexes.firstOrNull()?.aqi ?: 0 }
+            // Pour uaqi (100 = excellent, 0 = très mauvais), le pire horaire est le minimum
+            val sampleIsUaqi = dayHours.firstOrNull()?.let { pickMainIndex(it, useEurAqi)?.code == "uaqi" } == true
+            if (sampleIsUaqi) {
+                dayHours.minByOrNull { pickMainIndex(it, useEurAqi)?.aqi ?: Int.MAX_VALUE }
+            } else {
+                dayHours.maxByOrNull { pickMainIndex(it, useEurAqi)?.aqi ?: Int.MIN_VALUE }
+            }
         }
 
-        val dayAqiValues = aqiByDay[dateLabel]?.map { info ->
-             if (useEurAqi) {
-                info.indexes.find { it.code == "fra_atmo" }?.aqi ?: info.indexes.firstOrNull()?.aqi ?: 0
-            } else {
-                info.indexes.firstOrNull()?.aqi ?: 0
-            }
-        } ?: emptyList()
+        val dayAqiValues = dayHours.mapNotNull { info ->
+            pickMainIndex(info, useEurAqi)?.aqi
+        }
 
         val min = dayAqiValues.minOrNull() ?: 0
         val max = dayAqiValues.maxOrNull() ?: 0
-        val avg = if (dayAqiValues.isNotEmpty()) dayAqiValues.average().toInt() else 0
+        val avg = if (dayAqiValues.isNotEmpty()) dayAqiValues.average().roundToInt() else 0
 
-        val currentDayAqi = if (dayAqiInfo != null) {
-            if (useEurAqi) {
-                dayAqiInfo.indexes.find { it.code == "fra_atmo" }?.aqi ?: dayAqiInfo.indexes.firstOrNull()?.aqi ?: 0
-            } else {
-                dayAqiInfo.indexes.firstOrNull()?.aqi ?: 0
-            }
-        } else 0
-
-        EnvironmentalDayUI(
-            dateLabel = dateLabel,
-            airQuality = if (dayAqiInfo != null) mapAqi(dayAqiInfo, min, max, avg) else AirQualityUI(
+        val mappedAqi = if (dayAqiInfo != null) {
+            mapAqi(dayAqiInfo, min, max, avg)
+        } else {
+            AirQualityUI(
                 value = 0,
                 label = "N/A",
                 color = Color.Gray,
@@ -279,15 +336,27 @@ fun mapToEnvironmentalUI(aqi: AirQualityInfo?, aqiForecast: AirQualityForecastRe
                 minAqi = min,
                 maxAqi = max,
                 avgAqi = avg
-            ),
-            pollen = mapPollenDay(dailyPollen),
-            globalColor = if (dayAqiInfo != null && currentDayAqi > (dailyPollen.pollenTypeInfo?.maxOfOrNull { it.indexInfo?.value ?: 0 } ?: 0) * 20) {
-                mapAqi(dayAqiInfo).color
-            } else {
-                mapPollenDay(dailyPollen).color
-            }
-        )
-    } ?: emptyList()
+            )
+        }
+        val mappedPollen = mapPollenDay(dailyPollen)
 
-    return EnvironmentalUIModel(days, aqi != null || pollen != null)
+        val airSev = dayAqiInfo?.let { aqiSeverity(pickMainIndex(it, useEurAqi)) } ?: 0f
+        val pollenSev = (mappedPollen.riskLevel / 5f).coerceIn(0f, 1f)
+        val globalColor = when {
+            dayAqiInfo == null && dailyPollen == null -> Color.Gray
+            dayAqiInfo == null -> mappedPollen.color
+            dailyPollen == null -> mappedAqi.color
+            airSev >= pollenSev -> mappedAqi.color
+            else -> mappedPollen.color
+        }
+
+        EnvironmentalDayUI(
+            dateLabel = dateLabel,
+            airQuality = mappedAqi,
+            pollen = mappedPollen,
+            globalColor = globalColor
+        )
+    }
+
+    return EnvironmentalUIModel(days, aqi != null || aqiForecast != null || pollen != null)
 }

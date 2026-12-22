@@ -55,10 +55,10 @@ data class VigilancePeriod(
     val echeance: String, // "J" ou "J1"
     @SerialName("begin_validity_time") val beginValidityTime: String,
     @SerialName("end_validity_time") val endValidityTime: String,
-    @SerialName("text_items") val textItems: MapTextItems,
+    @SerialName("text_items") val textItems: MapTextItems? = null,
     val timelaps: Timelaps,
-    @SerialName("max_count_items") val maxCountItems: List<ColorSummaryItem>,
-    @SerialName("per_phenomenon_items") val perPhenomenonItems: List<PhenomenonSummaryItem>
+    @SerialName("max_count_items") val maxCountItems: List<ColorSummaryItem> = emptyList(),
+    @SerialName("per_phenomenon_items") val perPhenomenonItems: List<PhenomenonSummaryItem> = emptyList()
 )
 
 @Serializable
@@ -124,14 +124,14 @@ data class RainGeometry(
 
 @Serializable
 data class RainProperties(
-    val altitude: Int,
-    val name: String,
-    val country: String,
-    @SerialName("french_department") val frenchDepartment: String,
-    @SerialName("rain_product_available") val rainProductAvailable: Int,
-    val timezone: String,
-    val confidence: Int,
-    val forecast: List<RainForecast>
+    val altitude: Int = 0,
+    val name: String = "",
+    val country: String = "",
+    @SerialName("french_department") val frenchDepartment: String? = null,
+    @SerialName("rain_product_available") val rainProductAvailable: Int = 0,
+    val timezone: String = "Europe/Paris",
+    val confidence: Int = 0,
+    val forecast: List<RainForecast> = emptyList()
 )
 
 @Serializable

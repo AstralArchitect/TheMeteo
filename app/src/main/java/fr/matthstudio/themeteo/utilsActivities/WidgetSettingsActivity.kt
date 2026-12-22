@@ -101,6 +101,12 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle as JavaTextStyle
 import java.util.Locale
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import fr.matthstudio.themeteo.TheMeteo
 import fr.matthstudio.themeteo.utilClasses.roundToInt
 
 class WidgetSettingsActivity : ComponentActivity() {
@@ -123,11 +129,12 @@ class WidgetSettingsActivity : ComponentActivity() {
         setContent {
             val userSettings by AppStateManager.userSettings.collectAsState()
             val currentWmo by AppStateManager.currentWmoCode.collectAsState()
+            val isNight by AppStateManager.isNight.collectAsState()
 
             TheMeteoTheme(
                 themeMode = userSettings?.themeMode ?: ThemeMode.FIXED,
                 currentWmoCode = currentWmo,
-                isNight = false
+                isNight = isNight
             ) {
                 WidgetSettingsScreen(
                     appWidgetId = appWidgetId,
@@ -170,8 +177,8 @@ fun WidgetSettingsScreen(
 ) {
     val settingsState by AppStateManager.userSettings.collectAsState()
     val settings = settingsState ?: return
-    val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val appScope = (context.applicationContext as? TheMeteo)?.applicationScope ?: rememberCoroutineScope()
 
     var selectedTheme by remember { mutableStateOf(WidgetUtils.THEME_SYSTEM) }
     var transparency by remember { mutableIntStateOf(0) }
@@ -179,6 +186,18 @@ fun WidgetSettingsScreen(
     var isSummaryWidget by remember { mutableStateOf(appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) }
     var isCurrentWidget by remember { mutableStateOf(appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) }
     var isDailyWidget by remember { mutableStateOf(appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) }
+    var isBgLocationGranted by remember { mutableStateOf(isBackgroundLocationGranted(context)) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isBgLocationGranted = isBackgroundLocationGranted(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // Load current settings if they exist
     LaunchedEffect(appWidgetId) {
@@ -207,22 +226,42 @@ fun WidgetSettingsScreen(
     }
 
     fun triggerWidgetUpdate() {
-        scope.launch {
-            WeatherWidget().updateAll(context)
-            DailyWeatherWidget().updateAll(context)
-            TodayTomorrowWeatherWidget().updateAll(context)
+        WidgetUtils.updateAllWidgets(context)
+    }
+
+    fun persistAllAndFinish() {
+        val appContext = context.applicationContext
+        val locToSave = selectedLocation
+        val themeToSave = selectedTheme
+        val transpToSave = transparency
+        if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+            appScope.launch {
+                val glanceId = GlanceAppWidgetManager(appContext).getGlanceIdBy(appWidgetId)
+                updateAppWidgetState(appContext, glanceId) { prefs ->
+                    prefs[WidgetUtils.KEY_LOCATION] = WidgetUtils.serializeLocation(locToSave)
+                    prefs[WidgetUtils.KEY_COLOR_THEME] = themeToSave
+                    prefs[WidgetUtils.KEY_TRANSPARENCY] = transpToSave
+                }
+                WidgetUtils.updateWidgetById(appContext, glanceId)
+            }
         }
+        onBack()
+    }
+
+    BackHandler {
+        persistAllAndFinish()
     }
 
     fun saveLocationToWidget(location: LocationIdentifier) {
         selectedLocation = location
         if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-            scope.launch {
-                val glanceId = GlanceAppWidgetManager(context).getGlanceIdBy(appWidgetId)
-                updateAppWidgetState(context, glanceId) { prefs ->
+            val appContext = context.applicationContext
+            appScope.launch {
+                val glanceId = GlanceAppWidgetManager(appContext).getGlanceIdBy(appWidgetId)
+                updateAppWidgetState(appContext, glanceId) { prefs ->
                     prefs[WidgetUtils.KEY_LOCATION] = WidgetUtils.serializeLocation(location)
                 }
-                WidgetUtils.updateWidgetById(context, glanceId)
+                WidgetUtils.updateWidgetById(appContext, glanceId)
             }
         }
     }
@@ -230,12 +269,13 @@ fun WidgetSettingsScreen(
     fun saveThemeToWidget(theme: String) {
         selectedTheme = theme
         if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-            scope.launch {
-                val glanceId = GlanceAppWidgetManager(context).getGlanceIdBy(appWidgetId)
-                updateAppWidgetState(context, glanceId) { prefs ->
+            val appContext = context.applicationContext
+            appScope.launch {
+                val glanceId = GlanceAppWidgetManager(appContext).getGlanceIdBy(appWidgetId)
+                updateAppWidgetState(appContext, glanceId) { prefs ->
                     prefs[WidgetUtils.KEY_COLOR_THEME] = theme
                 }
-                WidgetUtils.updateWidgetById(context, glanceId)
+                WidgetUtils.updateWidgetById(appContext, glanceId)
             }
         }
     }
@@ -243,12 +283,13 @@ fun WidgetSettingsScreen(
     fun saveTransparencyToWidget(transp: Int) {
         transparency = transp
         if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-            scope.launch {
-                val glanceId = GlanceAppWidgetManager(context).getGlanceIdBy(appWidgetId)
-                updateAppWidgetState(context, glanceId) { prefs ->
+            val appContext = context.applicationContext
+            appScope.launch {
+                val glanceId = GlanceAppWidgetManager(appContext).getGlanceIdBy(appWidgetId)
+                updateAppWidgetState(appContext, glanceId) { prefs ->
                     prefs[WidgetUtils.KEY_TRANSPARENCY] = transp
                 }
-                WidgetUtils.updateWidgetById(context, glanceId)
+                WidgetUtils.updateWidgetById(appContext, glanceId)
             }
         } else {
             triggerWidgetUpdate()
@@ -260,13 +301,13 @@ fun WidgetSettingsScreen(
             TopAppBar(
                 title = { Text(stringResource(R.string.widget_settings)) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { persistAllAndFinish() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {
                     if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-                        IconButton(onClick = onBack) {
+                        IconButton(onClick = { persistAllAndFinish() }) {
                             Icon(Icons.Rounded.Check, contentDescription = "Done")
                         }
                     }
@@ -292,7 +333,6 @@ fun WidgetSettingsScreen(
 
             var locationDropdownExpanded by remember { mutableStateOf(false) }
             val savedLocations by AppStateManager.savedLocations.collectAsState()
-            val isBgLocationGranted = remember(context) { isBackgroundLocationGranted(context) }
 
             val currentLocationLabel = stringResource(R.string.current_location)
             val selectedLocationLabel = when (val loc = selectedLocation) {
@@ -411,7 +451,8 @@ fun WidgetSettingsScreen(
                             transparency = transparency,
                             theme = selectedTheme,
                             tempUnit = settings.temperatureUnit,
-                            windUnit = settings.windUnit
+                            windUnit = settings.windUnit,
+                            roundToInt = settings.roundToInt
                         )
                     }
                     if (isCurrentWidget) {
@@ -422,7 +463,8 @@ fun WidgetSettingsScreen(
                             isDaily = false,
                             theme = selectedTheme,
                             tempUnit = settings.temperatureUnit,
-                            windUnit = settings.windUnit
+                            windUnit = settings.windUnit,
+                            roundToInt = settings.roundToInt
                         )
                     }
                     if (isDailyWidget) {
@@ -433,7 +475,8 @@ fun WidgetSettingsScreen(
                             isDaily = true,
                             theme = selectedTheme,
                             tempUnit = settings.temperatureUnit,
-                            windUnit = settings.windUnit
+                            windUnit = settings.windUnit,
+                            roundToInt = settings.roundToInt
                         )
                     }
                 }
@@ -450,7 +493,10 @@ fun WidgetSettingsScreen(
             Slider(
                 value = transparency.toFloat(),
                 onValueChange = {
-                    saveTransparencyToWidget(it.toInt())
+                    transparency = it.toInt()
+                },
+                onValueChangeFinished = {
+                    saveTransparencyToWidget(transparency)
                 },
                 valueRange = 0f..100f,
                 steps = 10
@@ -507,7 +553,8 @@ fun WidgetPreviewCard(
     isDaily: Boolean,
     theme: String,
     tempUnit: TemperatureUnit = TemperatureUnit.CELSIUS,
-    windUnit: WindUnit = WindUnit.KPH
+    windUnit: WindUnit = WindUnit.KPH,
+    roundToInt: Boolean = true
 ) {
     val alpha = (100 - transparency) / 100f
 
@@ -657,13 +704,13 @@ fun WidgetPreviewCard(
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
                             Text(
-                                text = UnitConverter.formatTemperature(22f, tempUnit, roundToInt = true),
+                                text = UnitConverter.formatTemperature(22f, tempUnit, roundToInt = roundToInt),
                                 color = contentColor,
                                 fontSize = bigTextSize,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "${UnitConverter.formatTemperature(24f, tempUnit, roundToInt = true)} / ${UnitConverter.formatTemperature(15f, tempUnit, roundToInt = true)}",
+                                text = "${UnitConverter.formatTemperature(24f, tempUnit, roundToInt = roundToInt)} / ${UnitConverter.formatTemperature(15f, tempUnit, roundToInt = roundToInt)}",
                                 color = variantColor,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium
@@ -685,7 +732,7 @@ fun WidgetPreviewCard(
                         )
                         Spacer(modifier = Modifier.width(3.dp))
                         Text(
-                            text = UnitConverter.formatWind(12f, windUnit),
+                            text = UnitConverter.formatWind(12f, windUnit, roundToInt = roundToInt),
                             color = variantColor,
                             fontSize = 11.sp
                         )
@@ -746,8 +793,8 @@ fun WidgetPreviewCard(
                             else date.dayOfWeek.getDisplayName(JavaTextStyle.SHORT, locale)
                                 .replaceFirstChar { it.uppercase(locale) }
                             val dateText = date.format(dateFormatter)
-                            val maxTemp = UnitConverter.formatTemperature(sample.maxTempC, tempUnit, roundToInt = true, showUnitSymbol = false)
-                            val minTemp = UnitConverter.formatTemperature(sample.minTempC, tempUnit, roundToInt = true, showUnitSymbol = false)
+                            val maxTemp = UnitConverter.formatCompactTemperature(sample.maxTempC, tempUnit, roundToInt = roundToInt)
+                            val minTemp = UnitConverter.formatCompactTemperature(sample.minTempC, tempUnit, roundToInt = roundToInt)
                             val hasRain = sample.precipSum >= 0.1f || sample.precipProb >= 20
 
                             Row(
@@ -811,7 +858,7 @@ fun WidgetPreviewCard(
                                         )
                                         Spacer(modifier = Modifier.width(3.dp))
                                         Text(
-                                            text = UnitConverter.formatWind(sample.windSpeedMs, windUnit),
+                                            text = UnitConverter.formatWind(sample.windSpeedMs, windUnit, roundToInt = roundToInt),
                                             color = variantColor,
                                             fontSize = smallTextSize,
                                             maxLines = 1
@@ -868,7 +915,8 @@ fun TodayTomorrowPreviewCard(
     transparency: Int,
     theme: String,
     tempUnit: TemperatureUnit = TemperatureUnit.CELSIUS,
-    windUnit: WindUnit = WindUnit.KPH
+    windUnit: WindUnit = WindUnit.KPH,
+    roundToInt: Boolean = true
 ) {
     val alpha = (100 - transparency) / 100f
     val cardAlpha = (0.18f + 0.82f * alpha).coerceIn(0.18f, 1f)
@@ -928,9 +976,9 @@ fun TodayTomorrowPreviewCard(
     val minColor = Color(0xFF1976D2)
     val sunColor = Color(0xFFE65100)
 
-    val tMax = UnitConverter.formatTemperature(22f, tempUnit, roundToInt = true, showUnitSymbol = false)
-    val tMin = UnitConverter.formatTemperature(11f, tempUnit, roundToInt = true, showUnitSymbol = false)
-    val todayWindStr = UnitConverter.formatWind(4.2f.roundToInt().toFloat(), windUnit)
+    val tMax = UnitConverter.formatCompactTemperature(22f, tempUnit, roundToInt = roundToInt)
+    val tMin = UnitConverter.formatCompactTemperature(11f, tempUnit, roundToInt = roundToInt)
+    val todayWindStr = UnitConverter.formatWind(4.2f, windUnit, roundToInt = roundToInt)
 
     val tmrwDateStr = remember {
         val locale = Locale.getDefault()
@@ -938,9 +986,9 @@ fun TodayTomorrowPreviewCard(
             .format(DateTimeFormatter.ofPattern("EEE d", locale))
             .replaceFirstChar { it.uppercase(locale) }
     }
-    val tmrwMax = UnitConverter.formatTemperature(17f, tempUnit, roundToInt = true, showUnitSymbol = false)
-    val tmrwMin = UnitConverter.formatTemperature(9f, tempUnit, roundToInt = true, showUnitSymbol = false)
-    val tmrwWindStr = UnitConverter.formatWind(5.8f.roundToInt().toFloat(), windUnit)
+    val tmrwMax = UnitConverter.formatCompactTemperature(17f, tempUnit, roundToInt = roundToInt)
+    val tmrwMin = UnitConverter.formatCompactTemperature(9f, tempUnit, roundToInt = roundToInt)
+    val tmrwWindStr = UnitConverter.formatWind(5.8f, windUnit, roundToInt = roundToInt)
 
     val todaySlots = listOf(
         PreviewPeriodSlot(R.string.period_night, "00h–06h", SimpleWeatherWord.MOSTLY_CLEAR, true, 11f, 5, 0f, isActive = false),
@@ -1025,7 +1073,7 @@ fun TodayTomorrowPreviewCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 slots.forEach { slot ->
-                    val tempStr = UnitConverter.formatTemperature(slot.tempC, tempUnit, roundToInt = true, showUnitSymbol = false)
+                    val tempStr = UnitConverter.formatCompactTemperature(slot.tempC, tempUnit, roundToInt = roundToInt)
                     val hasSignificantRain = slot.rainMm >= 0.1f || slot.rainProb >= 30
                     val rainTint = if (hasSignificantRain) minColor else variantColor
                     val rainLabel = if (slot.rainMm >= 0.1f) {

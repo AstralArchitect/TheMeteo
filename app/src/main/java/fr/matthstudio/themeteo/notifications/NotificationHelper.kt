@@ -4,11 +4,13 @@ Copyright (C) 2026  AstralArchitect
  */
 package fr.matthstudio.themeteo.notifications
 
+import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -35,6 +37,16 @@ class NotificationHelper(private val context: Context) {
 
     init {
         createNotificationChannels()
+    }
+
+    fun canPostNotifications(): Boolean {
+        val managerEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        if (!managerEnabled) return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
     }
 
     private fun createNotificationChannels() {
@@ -69,18 +81,28 @@ class NotificationHelper(private val context: Context) {
         notificationManager.createNotificationChannel(rainChannel)
     }
 
-    fun showVigilanceNotification(title: String, message: String, level: Int, location: LocationIdentifier? = null) {
+    fun showVigilanceNotification(
+        title: String,
+        message: String,
+        level: Int,
+        location: LocationIdentifier? = null,
+        locationKey: String? = null
+    ): Boolean {
+        if (!canPostNotifications()) return false
+
         val isHigh = level > 2
         val channelId = if (isHigh) CHANNEL_VIGILANCE_HIGH else CHANNEL_VIGILANCE_YELLOW
         val priority = if (isHigh) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT
 
+        val serializedLoc = location?.let { WidgetUtils.serializeLocation(it) }
         val intent = Intent(context, LauncherActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-            if (location != null) {
-                putExtra("LOCATION", WidgetUtils.serializeLocation(location))
+            if (serializedLoc != null) {
+                putExtra("LOCATION", serializedLoc)
             }
         }
-        val requestCode = location?.hashCode() ?: 0
+        val tag = "vigilance_${locationKey ?: serializedLoc ?: "default"}"
+        val requestCode = tag.hashCode()
         val pendingIntent = PendingIntent.getActivity(
             context, requestCode, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -102,11 +124,12 @@ class NotificationHelper(private val context: Context) {
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
 
-        with(NotificationManagerCompat.from(context)) {
+        return with(NotificationManagerCompat.from(context)) {
             try {
-                notify(VIGILANCE_NOTIFICATION_ID, builder.build())
+                notify(tag, VIGILANCE_NOTIFICATION_ID, builder.build())
+                true
             } catch (e: SecurityException) {
-                // Permission not granted
+                false
             }
         }
     }
@@ -117,7 +140,9 @@ class NotificationHelper(private val context: Context) {
         locationKey: String? = null,
         location: LocationIdentifier? = null,
         timeoutAfterMs: Long = DEFAULT_RAIN_TIMEOUT_MS
-    ) {
+    ): Boolean {
+        if (!canPostNotifications()) return false
+
         val intent = Intent(context, LauncherActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
             val locExtra = when {
@@ -160,7 +185,7 @@ class NotificationHelper(private val context: Context) {
             .setContentIntent(pendingIntent)
             .setDeleteIntent(deletePendingIntent)
 
-        with(NotificationManagerCompat.from(context)) {
+        return with(NotificationManagerCompat.from(context)) {
             try {
                 if (locationKey != null) {
                     // Supprime une éventuelle ancienne notification sans tag
@@ -169,8 +194,9 @@ class NotificationHelper(private val context: Context) {
                 } else {
                     notify(RAIN_NOTIFICATION_ID, builder.build())
                 }
+                true
             } catch (e: SecurityException) {
-                // Permission not granted
+                false
             }
         }
     }

@@ -10,6 +10,7 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
@@ -116,6 +117,7 @@ import fr.matthstudio.themeteo.utilClasses.VigilanceInfos
 import fr.matthstudio.themeteo.utilClasses.toSmartString
 import java.time.LocalDate
 import java.time.OffsetDateTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import fr.matthstudio.themeteo.utilClasses.roundToInt
 
@@ -268,12 +270,12 @@ fun AirQualityDetailsDialog(viewModel: WeatherViewModel, onDismiss: () -> Unit) 
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth(
-                                                if (air.value != 0)
-                                                    (air.value.toFloat() / 100f).coerceIn(
+                                                if (air.value > 0)
+                                                    (air.value.toFloat() / air.scaleMax.coerceAtLeast(1).toFloat()).coerceIn(
                                                         0f,
                                                         1f
                                                     )
-                                                else 1f
+                                                else 0f
                                             )
                                             .fillMaxHeight()
                                             .clip(RoundedCornerShape(4.dp))
@@ -343,8 +345,8 @@ fun AirQualityDetailsDialog(viewModel: WeatherViewModel, onDismiss: () -> Unit) 
                             ) {
                                 listOfNotNull(
                                     Triple(currentDay.pollen.tree, stringResource(R.string.trees), Icons.Rounded.Nature),
-                                    Triple(currentDay.pollen.grass, stringResource(R.string.weed), Icons.Rounded.LocalFlorist),
-                                    Triple(currentDay.pollen.weed, stringResource(R.string.grasses), Icons.Rounded.Grass)
+                                    Triple(currentDay.pollen.grass, stringResource(R.string.grasses), Icons.Rounded.Grass),
+                                    Triple(currentDay.pollen.weed, stringResource(R.string.weed), Icons.Rounded.LocalFlorist)
                                 ).forEach { (type, name, icon) ->
                                     Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -610,16 +612,31 @@ fun SunMoonDetailsDialog(viewModel: WeatherViewModel, onDismiss: () -> Unit) {
 
 @Composable
 fun PolicyUpdateDialog(onAccept: () -> Unit) {
-    var isLoading by remember { mutableStateOf(true) }
-    var hasError by remember { mutableStateOf(false) }
-    var hasScrolledToBottom by remember { mutableStateOf(false) }
-    var refreshTrigger by remember { mutableIntStateOf(0) }
-
+    val userSettings by AppStateManager.userSettings.collectAsState()
     val resolvedPolicy by AppStateManager.resolvedPolicyInfo.collectAsState()
     val policyInfo = resolvedPolicy ?: return
 
-    var selectedTab by remember { mutableIntStateOf(0) }
+    val requiresGcu = remember(userSettings?.lastGcuUpdate, policyInfo.lastGcuUpdate) {
+        userSettings?.lastGcuUpdate != policyInfo.lastGcuUpdate
+    }
+    val requiresPrivacy = remember(userSettings?.lastPrivacyPolicyUpdate, policyInfo.lastPrivacyPolicyUpdate) {
+        userSettings?.lastPrivacyPolicyUpdate != policyInfo.lastPrivacyPolicyUpdate
+    }
+    val mustReadGcu = requiresGcu || !requiresPrivacy
+    val mustReadPrivacy = requiresPrivacy
+
+    var selectedTab by remember { mutableIntStateOf(if (mustReadGcu) 0 else 1) }
+    var isLoading by remember { mutableStateOf(true) }
+    var hasError by remember { mutableStateOf(false) }
+    var pageReady by remember { mutableStateOf(false) }
+    var gcuReadToBottom by remember { mutableStateOf(!mustReadGcu) }
+    var privacyReadToBottom by remember { mutableStateOf(!mustReadPrivacy) }
+    var refreshTrigger by remember { mutableIntStateOf(0) }
+    var loadedRequestKey by remember { mutableStateOf("") }
+
     val currentUrl = if (selectedTab == 0) policyInfo.gcuUrl else policyInfo.privacyPolicyUrl
+    val requestKey = "$selectedTab#$currentUrl#$refreshTrigger"
+    val currentTabRead = if (selectedTab == 0) gcuReadToBottom else privacyReadToBottom
 
     AlertDialog(
         onDismissRequest = { },
@@ -635,7 +652,6 @@ fun PolicyUpdateDialog(onAccept: () -> Unit) {
                         onClick = {
                             if (selectedTab != 0) {
                                 selectedTab = 0
-                                refreshTrigger++
                             }
                         },
                         text = { Text(stringResource(R.string.gcu_title), style = MaterialTheme.typography.labelMedium) }
@@ -645,7 +661,6 @@ fun PolicyUpdateDialog(onAccept: () -> Unit) {
                         onClick = {
                             if (selectedTab != 1) {
                                 selectedTab = 1
-                                refreshTrigger++
                             }
                         },
                         text = { Text(stringResource(R.string.privacy_policy_title), style = MaterialTheme.typography.labelMedium) }
@@ -658,20 +673,38 @@ fun PolicyUpdateDialog(onAccept: () -> Unit) {
                         .fillMaxWidth()
                         .height(360.dp)
                 ) {
+                    val currentTabState by remember(selectedTab) { mutableStateOf(selectedTab) }
                     AndroidView(
                         factory = { context ->
                             WebView(context).apply {
+                                var mainFrameError = false
+                                tag = currentTabState
                                 webViewClient = object : WebViewClient() {
                                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                         super.onPageStarted(view, url, favicon)
+                                        mainFrameError = false
                                         isLoading = true
                                         hasError = false
-                                        hasScrolledToBottom = false
+                                        pageReady = false
                                     }
 
                                     override fun onPageFinished(view: WebView?, url: String?) {
                                         super.onPageFinished(view, url)
+                                        if (url == null || url == "about:blank" || mainFrameError) {
+                                            isLoading = false
+                                            return
+                                        }
                                         isLoading = false
+                                        view?.postDelayed({
+                                            if (!mainFrameError && view.contentHeight > 0 && view.height > 0) {
+                                                pageReady = true
+                                                val contentPx = view.contentHeight * view.resources.displayMetrics.density
+                                                if (!view.canScrollVertically(1) && !view.canScrollVertically(-1) && contentPx <= view.height + 8f) {
+                                                    if ((view.tag as? Int) == 0) gcuReadToBottom = true
+                                                    else privacyReadToBottom = true
+                                                }
+                                            }
+                                        }, 350L)
                                     }
 
                                     override fun onReceivedError(
@@ -680,20 +713,52 @@ fun PolicyUpdateDialog(onAccept: () -> Unit) {
                                         error: WebResourceError?
                                     ) {
                                         super.onReceivedError(view, request, error)
-                                        isLoading = false
-                                        hasError = true
+                                        if (request?.isForMainFrame == true) {
+                                            mainFrameError = true
+                                            isLoading = false
+                                            hasError = true
+                                            pageReady = false
+                                        }
+                                    }
+
+                                    override fun onReceivedHttpError(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                        errorResponse: WebResourceResponse?
+                                    ) {
+                                        super.onReceivedHttpError(view, request, errorResponse)
+                                        if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 200) >= 400) {
+                                            mainFrameError = true
+                                            isLoading = false
+                                            hasError = true
+                                            pageReady = false
+                                        }
                                     }
                                 }
-                                setOnScrollChangeListener { v, scrollX, scrollY, oldScrollX, oldScrollY ->
-                                    if (!canScrollVertically(1)) {
-                                        hasScrolledToBottom = true
+                                setOnScrollChangeListener { v, _, scrollY, _, _ ->
+                                    if (pageReady && !isLoading && !hasError && v.height > 0 && (scrollY > 0 || !v.canScrollVertically(1))) {
+                                        val wv = v as? WebView
+                                        val atBottom = !v.canScrollVertically(1) ||
+                                            (wv != null && wv.contentHeight > 0 && scrollY + wv.height >= (wv.contentHeight * wv.resources.displayMetrics.density).toInt() - 12)
+                                        if (atBottom) {
+                                            if ((v.tag as? Int) == 0) gcuReadToBottom = true
+                                            else privacyReadToBottom = true
+                                        }
                                     }
                                 }
+                                loadedRequestKey = requestKey
                                 loadUrl(currentUrl)
                             }
                         },
                         update = { webView ->
-                            webView.loadUrl(currentUrl)
+                            webView.tag = selectedTab
+                            if (loadedRequestKey != requestKey) {
+                                loadedRequestKey = requestKey
+                                isLoading = true
+                                hasError = false
+                                pageReady = false
+                                webView.loadUrl(currentUrl)
+                            }
                         },
                         modifier = Modifier.fillMaxSize()
                     )
@@ -723,7 +788,7 @@ fun PolicyUpdateDialog(onAccept: () -> Unit) {
                     }
                 }
 
-                if (!hasScrolledToBottom && !isLoading && !hasError) {
+                if ((!currentTabRead || !gcuReadToBottom || !privacyReadToBottom) && !isLoading && !hasError) {
                     Text(
                         text = stringResource(R.string.gcu_scroll_to_bottom),
                         style = MaterialTheme.typography.labelSmall,
@@ -736,7 +801,7 @@ fun PolicyUpdateDialog(onAccept: () -> Unit) {
         confirmButton = {
             Button(
                 onClick = onAccept,
-                enabled = !isLoading && !hasError && hasScrolledToBottom
+                enabled = !isLoading && !hasError && gcuReadToBottom && privacyReadToBottom
             ) {
                 Text(stringResource(R.string.accept))
             }
@@ -751,8 +816,10 @@ fun PolicyUpdateDialog(onAccept: () -> Unit) {
 fun VigilanceDetailsDialog(vigilanceData: VigilanceInfos, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val visibleState = remember { MutableTransitionState(false).apply { targetState = true } }
-    val formatter = DateTimeFormatter.ofPattern("HH:mm")
-    val dayFormatter = DateTimeFormatter.ofPattern("dd/MM")
+    val formatter = remember { DateTimeFormatter.ofPattern("HH:mm") }
+    val dayFormatter = remember { DateTimeFormatter.ofPattern("dd/MM") }
+    val parisZone = remember { ZoneId.of("Europe/Paris") }
+    val todayParis = remember { LocalDate.now(parisZone) }
     val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
 
     Box(
@@ -841,8 +908,9 @@ fun VigilanceDetailsDialog(vigilanceData: VigilanceInfos, onDismiss: () -> Unit)
                                 Spacer(modifier = Modifier.height(8.dp))
 
                                 alert.steps.forEach { step ->
-                                    val start = OffsetDateTime.parse(step.beginTime)
-                                    val end = OffsetDateTime.parse(step.endTime)
+                                    val start = runCatching { OffsetDateTime.parse(step.beginTime).atZoneSameInstant(parisZone) }.getOrNull()
+                                    val end = runCatching { OffsetDateTime.parse(step.endTime).atZoneSameInstant(parisZone) }.getOrNull()
+                                    if (start == null || end == null) return@forEach
 
                                     val stepColor = when (step.colorId) {
                                         1 -> Color(0xFF4CAF50)
@@ -861,8 +929,8 @@ fun VigilanceDetailsDialog(vigilanceData: VigilanceInfos, onDismiss: () -> Unit)
                                             .background(stepColor, CircleShape))
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
-                                            text = "${start.format(formatter)} ${if (start.toLocalDate() != LocalDate.now()) "(${start.format(dayFormatter)})" else ""} - " +
-                                                    "${end.format(formatter)} ${if (end.toLocalDate() != LocalDate.now()) "(${end.format(dayFormatter)})" else ""}",
+                                            text = "${start.format(formatter)} ${if (start.toLocalDate() != todayParis) "(${start.format(dayFormatter)})" else ""} - " +
+                                                    "${end.format(formatter)} ${if (end.toLocalDate() != todayParis) "(${end.format(dayFormatter)})" else ""}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )

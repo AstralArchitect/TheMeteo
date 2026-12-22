@@ -84,10 +84,9 @@ data class PeriodInfo(
 )
 
 @Composable
-fun getPeriodInfo(time: LocalDateTime): PeriodInfo {
-    val userZone = ZoneId.systemDefault()
+fun getPeriodInfo(time: LocalDateTime, zoneId: ZoneId = ZoneId.systemDefault()): PeriodInfo {
     val localTime = try {
-        time.atZone(ZoneId.of("UTC")).withZoneSameInstant(userZone).toLocalDateTime()
+        time.atZone(ZoneId.of("UTC")).withZoneSameInstant(zoneId).toLocalDateTime()
     } catch (e: Exception) {
         time
     }
@@ -121,7 +120,7 @@ fun getWeatherWordDescription(word: SimpleWeatherWord): String {
         SimpleWeatherWord.VEILED -> stringResource(R.string.voil)
         SimpleWeatherWord.PARTLY_CLOUDY -> stringResource(R.string.sunny_spells)
         SimpleWeatherWord.MOSTLY_CLEAR -> stringResource(R.string.mostly_cloudy)
-        SimpleWeatherWord.SUNNY -> "Ensoleillé"
+        SimpleWeatherWord.SUNNY -> stringResource(R.string.clear)
     }
 }
 
@@ -143,6 +142,7 @@ fun LongTermDayPreview(
     val userSettingsState by AppStateManager.userSettings.collectAsState()
     val tempUnit = userSettingsState?.temperatureUnit ?: TemperatureUnit.CELSIUS
     val windUnit = userSettingsState?.windUnit ?: WindUnit.KPH
+    val roundToInt = userSettingsState?.roundToInt ?: true
     val isExpertMode = userSettingsState?.expertMode == true
 
     val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
@@ -151,13 +151,22 @@ fun LongTermDayPreview(
     val isDark = isSystemInDarkTheme()
     val selectedLocation by AppStateManager.selectedLocation.collectAsState()
     val currentGpsPosition by AppStateManager.currentGpsPosition.collectAsState()
-    val userZone = remember { ZoneId.systemDefault() }
-    val sunCalculator = remember(selectedLocation, currentGpsPosition, userZone) {
+    val locationZone = remember(selectedLocation, currentGpsPosition) {
         val coords = when (val loc = selectedLocation) {
             is LocationIdentifier.Saved -> Pair(loc.location.latitude, loc.location.longitude)
             is LocationIdentifier.CurrentUserLocation -> currentGpsPosition?.let { Pair(it.latitude, it.longitude) }
         }
-        coords?.let { (lat, lon) -> FullSunCalculator(lat, lon, userZone) }
+        coords?.let { (lat, lon) ->
+            fr.matthstudio.themeteo.TheMeteo.instance.container.weatherParser
+                .resolveLocationZoneIdCached(lat, lon)
+        } ?: ZoneId.systemDefault()
+    }
+    val sunCalculator = remember(selectedLocation, currentGpsPosition, locationZone) {
+        val coords = when (val loc = selectedLocation) {
+            is LocationIdentifier.Saved -> Pair(loc.location.latitude, loc.location.longitude)
+            is LocationIdentifier.CurrentUserLocation -> currentGpsPosition?.let { Pair(it.latitude, it.longitude) }
+        }
+        coords?.let { (lat, lon) -> FullSunCalculator(lat, lon, locationZone) }
     }
 
     Column(
@@ -169,6 +178,7 @@ fun LongTermDayPreview(
             allScenarios = scenarios,
             tempUnit = tempUnit,
             windUnit = windUnit,
+            roundToInt = roundToInt,
             isExpertMode = isExpertMode
         )
 
@@ -227,7 +237,7 @@ fun LongTermDayPreview(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     scenario.steps.forEach { step ->
-                        val periodInfo = getPeriodInfo(step.time)
+                        val periodInfo = getPeriodInfo(step.time, locationZone)
                         Surface(
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(8.dp),
@@ -258,11 +268,11 @@ fun LongTermDayPreview(
                 // --- LIGNE 1 : TEMPS SENSIBLE & CONDITIONS ---
                 DashboardRowSection(title = "Conditions", icon = Icons.Rounded.WbSunny) {
                     scenario.steps.forEach { step ->
-                        val wmoCode = if (step.wmoCode != 0) step.wmoCode else scenario.wmoCode
+                        val wmoCode = if (step.wmoCode >= 0) step.wmoCode else scenario.wmoCode
                         val weatherWord = weatherCodeToSimpleWord(wmoCode) ?: SimpleWeatherWord.SUNNY
-                        val localTime = remember(step.time, userZone) {
+                        val localTime = remember(step.time, locationZone) {
                             try {
-                                step.time.atZone(ZoneId.of("UTC")).withZoneSameInstant(userZone).toLocalDateTime()
+                                step.time.atZone(ZoneId.of("UTC")).withZoneSameInstant(locationZone).toLocalDateTime()
                             } catch (e: Exception) {
                                 step.time
                             }
@@ -270,7 +280,11 @@ fun LongTermDayPreview(
                         val isNight = remember(localTime, sunCalculator) {
                             if (sunCalculator != null) {
                                 val dailySun = sunCalculator.getDailySunData(localTime.toLocalDate())
-                                localTime.isBefore(dailySun.sunrise) || localTime.isAfter(dailySun.sunset)
+                                when {
+                                    dailySun.isPolarDay -> false
+                                    dailySun.isPolarNight -> true
+                                    else -> localTime.isBefore(dailySun.sunrise) || localTime.isAfter(dailySun.sunset)
+                                }
                             } else {
                                 localTime.hour !in 6..21
                             }
@@ -299,16 +313,21 @@ fun LongTermDayPreview(
 
                 // --- LIGNE 2 : TEMPÉRATURE & RESSENTI ---
                 DashboardRowSection(title = "Température", icon = Icons.Rounded.Thermostat) {
-                    val dayMinTemp = scenario.steps.minOfOrNull { UnitConverter.convertTemperature(it.tempP50, tempUnit).roundToInt() }
-                    val dayMaxTemp = scenario.steps.maxOfOrNull { UnitConverter.convertTemperature(it.tempP50, tempUnit).roundToInt() }
+                    val tempKey: (Float) -> Float = {
+                        val c = UnitConverter.convertTemperature(it, tempUnit)
+                        if (roundToInt) c.roundToInt().toFloat() else UnitConverter.snapToHalf(c)
+                    }
+                    val dayMinTemp = scenario.steps.minOfOrNull { tempKey(it.tempP50) }
+                    val dayMaxTemp = scenario.steps.maxOfOrNull { tempKey(it.tempP50) }
 
                     scenario.steps.forEach { step ->
-                        val tempP50 = UnitConverter.convertTemperature(step.tempP50, tempUnit).roundToInt()
-                        val appP50 = UnitConverter.convertTemperature(step.apparentTempP50, tempUnit).roundToInt()
-                        val tempP10 = UnitConverter.convertTemperature(step.tempP10, tempUnit).roundToInt()
-                        val tempP90 = UnitConverter.convertTemperature(step.tempP90, tempUnit).roundToInt()
+                        val tempVal = tempKey(step.tempP50)
+                        val tempP50Text = UnitConverter.formatCompactTemperature(step.tempP50, tempUnit, roundToInt)
+                        val appP50Text = UnitConverter.formatCompactTemperature(step.apparentTempP50, tempUnit, roundToInt)
+                        val tempP10Text = UnitConverter.formatCompactTemperature(step.tempP10, tempUnit, roundToInt)
+                        val tempP90Text = UnitConverter.formatCompactTemperature(step.tempP90, tempUnit, roundToInt)
 
-                        val tempColor = when (tempP50) {
+                        val tempColor = when (tempVal) {
                             dayMinTemp -> Color(0xFF2196F3)
                             dayMaxTemp -> Color.Red
                             else -> MaterialTheme.colorScheme.onSurface
@@ -319,19 +338,19 @@ fun LongTermDayPreview(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
-                                text = "$tempP50°",
+                                text = tempP50Text,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = tempColor
                             )
                             Text(
-                                text = "${stringResource(R.string.a_temperature_unit)} $appP50°",
+                                text = "${stringResource(R.string.a_temperature_unit)} $appP50Text",
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             if (isExpertMode) {
                                 Text(
-                                    text = "$tempP10°–$tempP90°",
+                                    text = "$tempP10Text–$tempP90Text",
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -403,10 +422,14 @@ fun LongTermDayPreview(
                 // --- LIGNE 4 : VENT & RAFALES ---
                 DashboardRowSection(title = "Vent", icon = Icons.Rounded.Air) {
                     scenario.steps.forEach { step ->
-                        val windP50 = UnitConverter.convertWind(step.windSpeedP50, windUnit).roundToInt()
-                        val windP10 = UnitConverter.convertWind(step.windSpeedP10, windUnit).roundToInt()
-                        val windP90 = UnitConverter.convertWind(step.windSpeedP90, windUnit).roundToInt()
-                        val gustP90 = UnitConverter.convertWind(step.windGustP90, windUnit).roundToInt()
+                        val fmtWind: (Float) -> String = { ms ->
+                            val c = UnitConverter.convertWind(ms, windUnit)
+                            if (roundToInt) c.roundToInt().let { if (it == 0) 0 else it }.toString() else UnitConverter.formatValue(c)
+                        }
+                        val windP50Text = fmtWind(step.windSpeedP50)
+                        val windP10Text = fmtWind(step.windSpeedP10)
+                        val windP90Text = fmtWind(step.windSpeedP90)
+                        val gustP90Text = fmtWind(step.windGustP90)
                         val speedUnitLabel = if (windUnit == WindUnit.KPH) "km/h" else "mph"
 
                         Column(
@@ -427,7 +450,7 @@ fun LongTermDayPreview(
                                     tint = MaterialTheme.colorScheme.primary
                                 )
                                 Text(
-                                    text = "$windP50",
+                                    text = windP50Text,
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface
@@ -439,13 +462,13 @@ fun LongTermDayPreview(
                                 )
                             }
                             ResponsiveText(
-                                text = "Raf. $gustP90$speedUnitLabel",
+                                text = "Raf. $gustP90Text$speedUnitLabel",
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             if (isExpertMode) {
                                 Text(
-                                    text = "$windP10–$windP90",
+                                    text = "$windP10Text–$windP90Text",
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -459,9 +482,12 @@ fun LongTermDayPreview(
 
                 DashboardRowSection(title = "Pression", icon = Icons.Rounded.Compress) {
                     scenario.steps.forEach { step ->
-                        val pressP50 = step.pressureP50.roundToInt()
-                        val pressP10 = step.pressureP10.roundToInt()
-                        val pressP90 = step.pressureP90.roundToInt()
+                        val fmtPress: (Float) -> String = { p ->
+                            if (roundToInt) p.roundToInt().toString() else UnitConverter.formatValue(p)
+                        }
+                        val pressP50 = fmtPress(step.pressureP50)
+                        val pressP10 = fmtPress(step.pressureP10)
+                        val pressP90 = fmtPress(step.pressureP90)
 
                         Column(
                             modifier = Modifier.weight(1f),
@@ -499,25 +525,20 @@ fun DashboardDaySummaryCard(
     tempUnit: TemperatureUnit,
     windUnit: WindUnit,
     isExpertMode: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    roundToInt: Boolean = true
 ) {
     val minTempP50 = scenario.steps.minOfOrNull { it.tempP50 } ?: 0f
     val maxTempP50 = scenario.steps.maxOfOrNull { it.tempP50 } ?: 0f
-    val convertedMin = UnitConverter.convertTemperature(minTempP50, tempUnit).roundToInt()
-    val convertedMax = UnitConverter.convertTemperature(maxTempP50, tempUnit).roundToInt()
-
-    val allMinP10 = allScenarios.flatMap { s -> s.steps.map { it.tempP10 } }.minOrNull() ?: 0f
-    val allMaxP90 = allScenarios.flatMap { s -> s.steps.map { it.tempP90 } }.maxOrNull() ?: 0f
-    val convertedMinP10 = UnitConverter.convertTemperature(allMinP10, tempUnit).roundToInt()
-    val convertedMaxP90 = UnitConverter.convertTemperature(allMaxP90, tempUnit).roundToInt()
+    val convertedMinText = UnitConverter.formatCompactTemperature(minTempP50, tempUnit, roundToInt)
+    val convertedMaxText = UnitConverter.formatCompactTemperature(maxTempP50, tempUnit, roundToInt)
 
     val totalPrecip = scenario.steps.sumOf { it.precipitation.toDouble() }.toFloat()
     val maxWind = scenario.steps.maxOfOrNull { it.windSpeedP50 } ?: 0f
     val maxGustP90 = scenario.steps.maxOfOrNull { it.windGustP90 } ?: 0f
 
-    val convertedWind = UnitConverter.convertWind(maxWind, windUnit).roundToInt()
-    val convertedGustP90 = UnitConverter.convertWind(maxGustP90, windUnit).roundToInt()
-    val speedUnitLabel = if (windUnit == WindUnit.KPH) "km/h" else "mph"
+    val convertedWindText = UnitConverter.formatWind(maxWind, windUnit, roundToInt)
+    val convertedGustP90Text = UnitConverter.formatWind(maxGustP90, windUnit, roundToInt)
 
     val mainWord = weatherCodeToSimpleWord(scenario.wmoCode) ?: SimpleWeatherWord.SUNNY
     val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
@@ -576,7 +597,7 @@ fun DashboardDaySummaryCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "$convertedMin°",
+                        text = convertedMinText,
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFF2196F3)
@@ -588,7 +609,7 @@ fun DashboardDaySummaryCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "$convertedMax°",
+                        text = convertedMaxText,
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = Color.Red
@@ -635,9 +656,9 @@ fun DashboardDaySummaryCard(
                     )
                     Text(
                         text = if (isExpertMode)
-                            "Vent max: $convertedWind $speedUnitLabel (raf. $convertedGustP90${speedUnitLabel})"
+                            "Vent max: $convertedWindText (raf. $convertedGustP90Text)"
                         else
-                            "Vent max: $convertedWind $speedUnitLabel",
+                            "Vent max: $convertedWindText",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface

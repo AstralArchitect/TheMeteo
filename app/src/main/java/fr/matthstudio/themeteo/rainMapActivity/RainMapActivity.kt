@@ -104,11 +104,12 @@ class RainMapActivity : ComponentActivity() {
         setContent {
             val userSettings by viewModel.userSettings.collectAsState()
             val currentWmo by viewModel.currentWmo.collectAsState()
+            val isNight by AppStateManager.isNight.collectAsState()
 
             TheMeteoTheme(
                 themeMode = userSettings?.themeMode ?: ThemeMode.FIXED,
                 currentWmoCode = currentWmo,
-                isNight = false
+                isNight = isNight
             ) {
                 RainMapScreen(viewModel, initialLat, initialLon)
             }
@@ -313,21 +314,29 @@ fun RainMapContent(
     }
 
     // Mise à jour de l'image sur la carte
-    LaunchedEffect(currentFrame?.time, currentFrame?.bitmap, mapView, bounds) {
+    DisposableEffect(mapView, maskOverlay, boundsOutlineOverlay) {
+        val map = mapView ?: return@DisposableEffect onDispose {}
+        onDispose {
+            map.overlays.remove(maskOverlay)
+            map.overlays.remove(boundsOutlineOverlay)
+        }
+    }
+
+    LaunchedEffect(currentFrame?.time, currentFrame?.bitmap, mapView, bounds, radarOverlay, maskOverlay, boundsOutlineOverlay) {
         val map = mapView ?: return@LaunchedEffect
         val bitmap = currentFrame?.bitmap ?: return@LaunchedEffect
 
         // 1. Configurer les calques radar, masque d'écran et contour
+        radarOverlay.setPosition(GeoPoint(bounds.north, bounds.west), GeoPoint(bounds.south, bounds.east))
+        radarOverlay.setTransparency(0.2f)
         if (!map.overlays.contains(radarOverlay)) {
-            radarOverlay.setPosition(GeoPoint(bounds.north, bounds.west), GeoPoint(bounds.south, bounds.east))
-            radarOverlay.setTransparency(0.2f) // Un peu de transparence pour voir la carte dessous
             map.overlays.add(0, radarOverlay)
         }
         if (!map.overlays.contains(maskOverlay)) {
-            map.overlays.add(1, maskOverlay)
+            map.overlays.add(1.coerceAtMost(map.overlays.size), maskOverlay)
         }
         if (!map.overlays.contains(boundsOutlineOverlay)) {
-            map.overlays.add(2, boundsOutlineOverlay)
+            map.overlays.add(2.coerceAtMost(map.overlays.size), boundsOutlineOverlay)
         }
 
         // 2. Appliquer la nouvelle image et rafraîchir
@@ -337,6 +346,26 @@ fun RainMapContent(
 
     Box(modifier = Modifier.fillMaxSize()) {
         val isDark = androidx.compose.foundation.isSystemInDarkTheme()
+        val baseTileSource = remember(isDark) {
+            object : OnlineTileSourceBase(
+                "CartoDB ${if (isDark) "Dark" else "Light"}",
+                1, 20, 256, ".png",
+                arrayOf("https://a.basemaps.cartocdn.com/${if (isDark) "dark_all" else "light_all"}/")
+            ) {
+                override fun getTileURLString(pMapTileIndex: Long): String {
+                    return baseUrl + MapTileIndex.getZoom(pMapTileIndex) + "/" +
+                        MapTileIndex.getX(pMapTileIndex) + "/" +
+                        MapTileIndex.getY(pMapTileIndex) + ".png" +
+                        "?key=${BuildConfig.CARTODB_API_KEY}"
+                }
+            }
+        }
+        LaunchedEffect(mapView, baseTileSource) {
+            mapView?.let { map ->
+                map.setTileSource(baseTileSource)
+                map.invalidate()
+            }
+        }
         // Map View
         AndroidView(
             modifier = Modifier.fillMaxSize(),
@@ -344,26 +373,12 @@ fun RainMapContent(
                 MapView(context).apply {
                     setMultiTouchControls(true)
                     zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
-                    
-                    // Base Map
-                    val baseSource = object : OnlineTileSourceBase(
-                        "CartoDB ${if(isDark) "Dark" else "Light"}",
-                        1, 20, 256, ".png",
-                        arrayOf("https://a.basemaps.cartocdn.com/${if (isDark) "dark_all" else "light_all"}/")
-                    ) {
-                        override fun getTileURLString(pMapTileIndex: Long): String {
-                            return baseUrl + MapTileIndex.getZoom(pMapTileIndex) + "/" +
-                                    MapTileIndex.getX(pMapTileIndex) + "/" +
-                                    MapTileIndex.getY(pMapTileIndex) + ".png" +
-                                    "?key=${BuildConfig.CARTODB_API_KEY}"
-                        }
-                    }
-                    setTileSource(baseSource)
-                    
+                    setTileSource(baseTileSource)
+
                     controller.setZoom(9.0)
                     controller.setCenter(GeoPoint(initialLat, initialLon))
                     minZoomLevel = 6.5
-                    
+
                     // Add User Marker
                     val marker = Marker(this)
                     marker.position = GeoPoint(initialLat, initialLon)
@@ -373,8 +388,12 @@ fun RainMapContent(
                     mapView = this
                 }
             },
-            onRelease = {
-                mapView = null
+            onRelease = { view ->
+                view.onPause()
+                view.onDetach()
+                if (mapView === view) {
+                    mapView = null
+                }
             }
         )
 
@@ -391,25 +410,21 @@ fun RainMapContent(
         )
 
         // Observe Global Location
-        val lifecycleOwner = LocalLifecycleOwner.current
-        
         LaunchedEffect(mapView) {
             val map = mapView ?: return@LaunchedEffect
-            lifecycleOwner.lifecycleScope.launch {
-                combine(
-                    AppStateManager.selectedLocation,
-                    AppStateManager.currentGpsPosition
-                ) { selected, gps ->
-                    when (selected) {
-                        is LocationIdentifier.Saved -> GeoPoint(selected.location.latitude, selected.location.longitude)
-                        is LocationIdentifier.CurrentUserLocation -> gps?.let { GeoPoint(it.latitude, it.longitude) }
-                    }
-                }.collect { geoPoint ->
-                    if (geoPoint != null) {
-                        userGeoPoint = geoPoint
-                        map.overlays.filterIsInstance<Marker>().firstOrNull()?.position = geoPoint
-                        map.invalidate()
-                    }
+            combine(
+                AppStateManager.selectedLocation,
+                AppStateManager.currentGpsPosition
+            ) { selected, gps ->
+                when (selected) {
+                    is LocationIdentifier.Saved -> GeoPoint(selected.location.latitude, selected.location.longitude)
+                    is LocationIdentifier.CurrentUserLocation -> gps?.let { GeoPoint(it.latitude, it.longitude) }
+                }
+            }.collect { geoPoint ->
+                if (geoPoint != null) {
+                    userGeoPoint = geoPoint
+                    map.overlays.filterIsInstance<Marker>().firstOrNull()?.position = geoPoint
+                    map.invalidate()
                 }
             }
         }
@@ -440,7 +455,7 @@ fun RainMapContent(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        val diffMin = (System.currentTimeMillis() - date.time) / 60000
+                        val diffMin = ((System.currentTimeMillis() - date.time) / 60000L).coerceAtLeast(0L)
                         val elapsedStr = if (diffMin >= 60) {
                             "${diffMin / 60}h${String.format(LocalLocale.current.platformLocale, "%02d", diffMin % 60)}"
                         } else {
@@ -522,13 +537,12 @@ fun RainMapContent(
     }
     
     // Lifecycle
-    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle, mapView) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> mapView?.onResume()
                 Lifecycle.Event.ON_PAUSE -> mapView?.onPause()
-                Lifecycle.Event.ON_DESTROY -> mapView?.onDetach()
                 else -> {}
             }
         }

@@ -46,7 +46,7 @@
     <string name="sunset">Coucher</string>
     <string name="sun">Soleil</string>
     <string name="sun_infos">Infos Solaires</string>
-    <string name="today_s_sunrise">Coucher du Soleil</string>
+    <string name="today_s_sunrise">Lever du Soleil</string>
     <string name="today">Auj.</string>
     <string name="tomorrow">Dem.</string>
     <string name="sunrise_no_value">Lever de Soleil</string>
@@ -377,4 +377,5 @@
     <string name="freezing_rain_ongoing">Pluie verglaçante en cours</string>
     <string name="freezing_rain_expected">Pluie verglaçante prévue</string>
     <string name="freezing_rain_at_format">Pluie verglaçante à %s</string>
+    <string name="max_min_24h">Prochaines 24h • Max : %1$s - Min : %2$s</string>
 </resources>

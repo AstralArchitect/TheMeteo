@@ -68,9 +68,11 @@ import fr.matthstudio.themeteo.forecastMainActivity.weatherCodeToSimpleWord
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
 import fr.matthstudio.themeteo.utilClasses.toPrecipString
 import fr.matthstudio.themeteo.utilsActivities.LauncherActivity
+import fr.matthstudio.themeteo.widget.WidgetUtils.withAlpha
 import kotlinx.coroutines.flow.first
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
@@ -108,11 +110,11 @@ data class DaySummaryVisualAssets(
 )
 
 private data class DaySummaryPalette(
-    val rootBg: Color,
-    val todayCardBg: Color,
-    val tomorrowCardBg: Color,
-    val periodBg: Color,
-    val activePeriodBg: Color,
+    val rootBg: ColorProvider,
+    val todayCardBg: ColorProvider,
+    val tomorrowCardBg: ColorProvider,
+    val periodBg: ColorProvider,
+    val activePeriodBg: ColorProvider,
     val textPrimary: ColorProvider,
     val textSecondary: ColorProvider,
     val rainTint: ColorProvider,
@@ -149,6 +151,12 @@ class TodayTomorrowWeatherWidget : GlanceAppWidget() {
             WindUnit.KPH
         }
 
+        val fallbackRoundToInt = try {
+            app.container.userSettingsRepository.roundToInt.first()
+        } catch (_: Exception) {
+            true
+        }
+
         val locJson = prefs[WidgetUtils.KEY_LOCATION]
         val selectedLocation = if (locJson != null) {
             WidgetUtils.deserializeLocation(locJson) ?: savedDefault
@@ -158,13 +166,15 @@ class TodayTomorrowWeatherWidget : GlanceAppWidget() {
 
         val manager = WidgetCacheManager(context)
         val data = manager.refreshIfNeeded(selectedLocation, includeMultiDay = true)
+        val zoneId = data?.timezone?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: ZoneId.systemDefault()
 
         val colorTheme = prefs[WidgetUtils.KEY_COLOR_THEME] ?: WidgetUtils.THEME_SYSTEM
         val transparency = prefs[WidgetUtils.KEY_TRANSPARENCY] ?: 0
         val tempUnit = AppStateManager.userSettings.value?.temperatureUnit ?: fallbackTempUnit
         val windUnit = AppStateManager.userSettings.value?.windUnit ?: fallbackWindUnit
+        val roundToInt = AppStateManager.userSettings.value?.roundToInt ?: fallbackRoundToInt
 
-        val bundle = buildBundle(data)
+        val bundle = buildBundle(data, zoneId)
         val assets = preDecodeVisualAssets(context, bundle)
 
         provideContent {
@@ -173,7 +183,7 @@ class TodayTomorrowWeatherWidget : GlanceAppWidget() {
             val liveTransparency = currentPrefs[WidgetUtils.KEY_TRANSPARENCY] ?: transparency
 
             val currentCityNameState by AppStateManager.currentCityName.collectAsState(initial = null)
-            val cityName = data?.cityName ?: currentCityNameState
+            val cityName = data?.cityName ?: if (selectedLocation is LocationIdentifier.CurrentUserLocation) currentCityNameState else null
             val locationName = when (selectedLocation) {
                 is LocationIdentifier.CurrentUserLocation -> {
                     if (!cityName.isNullOrBlank()) "$cityName • GPS"
@@ -185,6 +195,7 @@ class TodayTomorrowWeatherWidget : GlanceAppWidget() {
             val userSettings by AppStateManager.userSettings.collectAsState()
             val liveTempUnit = userSettings?.temperatureUnit ?: tempUnit
             val liveWindUnit = userSettings?.windUnit ?: windUnit
+            val liveRoundToInt = userSettings?.roundToInt ?: roundToInt
 
             GlanceTheme {
                 TodayTomorrowWidgetContent(
@@ -192,6 +203,7 @@ class TodayTomorrowWeatherWidget : GlanceAppWidget() {
                     assets = assets,
                     tempUnit = liveTempUnit,
                     windUnit = liveWindUnit,
+                    roundToInt = liveRoundToInt,
                     locationName = locationName,
                     selectedLocation = selectedLocation,
                     transparency = liveTransparency,
@@ -275,7 +287,7 @@ class TodayTomorrowWeatherWidget : GlanceAppWidget() {
             cityName = "Paris",
         )
 
-        val bundle = buildBundle(sampleData)
+        val bundle = buildBundle(sampleData, ZoneId.systemDefault())
         val assets = preDecodeVisualAssets(context, bundle)
 
         provideContent {
@@ -285,6 +297,7 @@ class TodayTomorrowWeatherWidget : GlanceAppWidget() {
                     assets = assets,
                     tempUnit = TemperatureUnit.CELSIUS,
                     windUnit = WindUnit.KPH,
+                    roundToInt = true,
                     locationName = "Paris",
                     selectedLocation = LocationIdentifier.CurrentUserLocation,
                     transparency = 0,
@@ -305,10 +318,10 @@ class TodayTomorrowWeatherWidget : GlanceAppWidget() {
         AppWidgetManager.getInstance(context).updateAppWidget(appWidgetId, fallback)
     }
 
-    private fun buildBundle(data: WidgetWeatherData?): TodayTomorrowBundle {
-        val today = LocalDate.now()
+    private fun buildBundle(data: WidgetWeatherData?, zoneId: ZoneId = ZoneId.systemDefault()): TodayTomorrowBundle {
+        val today = LocalDate.now(zoneId)
         val tomorrow = today.plusDays(1)
-        val nowHour = LocalDateTime.now().hour
+        val nowHour = LocalDateTime.now(zoneId).hour
         val locale = Locale.getDefault()
         val dateFmt = DateTimeFormatter.ofPattern("EEE d", locale)
 
@@ -392,8 +405,9 @@ class TodayTomorrowWeatherWidget : GlanceAppWidget() {
                 window.sumOf { it.precipitation.toDouble() }.toFloat()
             }
             val significantWmo = window
-                .filter { it.wmoCode >= 40 }
-                .maxOfOrNull { it.wmoCode }
+                .maxByOrNull { WidgetUtils.wmoSeverityRank(it.wmoCode) }
+                ?.takeIf { WidgetUtils.wmoSeverityRank(it.wmoCode) > WidgetUtils.wmoSeverityRank(anchorStep.wmoCode) }
+                ?.wmoCode
                 ?: anchorStep.wmoCode
 
             DayPeriodSummary(
@@ -458,14 +472,14 @@ class TodayTomorrowWeatherWidget : GlanceAppWidget() {
         val alpha = (100 - transparency) / 100f
         val cardAlpha = (0.18f + 0.82f * alpha).coerceIn(0.18f, 1f)
 
-        val rawBg = when (theme) {
-            WidgetUtils.THEME_BLUE -> Color(0xFFE3F2FD)
-            WidgetUtils.THEME_GREEN -> Color(0xFFE8F5E9)
-            WidgetUtils.THEME_WARM -> Color(0xFFFFF3E0)
-            WidgetUtils.THEME_DARK -> Color(0xFF16161A)
-            WidgetUtils.THEME_LIGHT -> Color(0xFFF9FAEF)
-            WidgetUtils.THEME_SYSTEM_INVERTED -> GlanceTheme.colors.onSurface.getColor(context)
-            else -> GlanceTheme.colors.widgetBackground.getColor(context)
+        val rootBg = when (theme) {
+            WidgetUtils.THEME_BLUE -> ColorProvider(Color(0xFFE3F2FD).copy(alpha = alpha))
+            WidgetUtils.THEME_GREEN -> ColorProvider(Color(0xFFE8F5E9).copy(alpha = alpha))
+            WidgetUtils.THEME_WARM -> ColorProvider(Color(0xFFFFF3E0).copy(alpha = alpha))
+            WidgetUtils.THEME_DARK -> ColorProvider(Color(0xFF16161A).copy(alpha = alpha))
+            WidgetUtils.THEME_LIGHT -> ColorProvider(Color(0xFFF9FAEF).copy(alpha = alpha))
+            WidgetUtils.THEME_SYSTEM_INVERTED -> GlanceTheme.colors.onSurface.withAlpha(context, alpha)
+            else -> GlanceTheme.colors.widgetBackground.withAlpha(context, alpha)
         }
 
         val textPrimary = when (theme) {
@@ -491,45 +505,45 @@ class TodayTomorrowWeatherWidget : GlanceAppWidget() {
         }
 
         val todayCardBg = when (theme) {
-            WidgetUtils.THEME_DARK -> Color(0xFF252836).copy(alpha = cardAlpha)
-            WidgetUtils.THEME_LIGHT -> Color(0xFFEBF1FA).copy(alpha = cardAlpha)
-            WidgetUtils.THEME_BLUE -> Color(0xFFC8E4FC).copy(alpha = cardAlpha)
-            WidgetUtils.THEME_GREEN -> Color(0xFFD2EDD4).copy(alpha = cardAlpha)
-            WidgetUtils.THEME_WARM -> Color(0xFFFFE5C2).copy(alpha = cardAlpha)
-            WidgetUtils.THEME_SYSTEM_INVERTED -> GlanceTheme.colors.primaryContainer.getColor(context).copy(alpha = 0.28f)
-            else -> GlanceTheme.colors.primaryContainer.getColor(context).copy(alpha = (0.50f * cardAlpha).coerceAtLeast(0.25f))
+            WidgetUtils.THEME_DARK -> ColorProvider(Color(0xFF252836).copy(alpha = cardAlpha))
+            WidgetUtils.THEME_LIGHT -> ColorProvider(Color(0xFFEBF1FA).copy(alpha = cardAlpha))
+            WidgetUtils.THEME_BLUE -> ColorProvider(Color(0xFFC8E4FC).copy(alpha = cardAlpha))
+            WidgetUtils.THEME_GREEN -> ColorProvider(Color(0xFFD2EDD4).copy(alpha = cardAlpha))
+            WidgetUtils.THEME_WARM -> ColorProvider(Color(0xFFFFE5C2).copy(alpha = cardAlpha))
+            WidgetUtils.THEME_SYSTEM_INVERTED -> GlanceTheme.colors.primaryContainer.withAlpha(context, 0.28f)
+            else -> GlanceTheme.colors.primaryContainer.withAlpha(context, (0.50f * cardAlpha).coerceAtLeast(0.25f))
         }
 
         val tomorrowCardBg = when (theme) {
-            WidgetUtils.THEME_DARK -> Color(0xFF22242C).copy(alpha = cardAlpha)
-            WidgetUtils.THEME_LIGHT -> Color.White.copy(alpha = cardAlpha)
+            WidgetUtils.THEME_DARK -> ColorProvider(Color(0xFF22242C).copy(alpha = cardAlpha))
+            WidgetUtils.THEME_LIGHT -> ColorProvider(Color.White.copy(alpha = cardAlpha))
             WidgetUtils.THEME_BLUE, WidgetUtils.THEME_GREEN, WidgetUtils.THEME_WARM -> {
-                if (transparency < 50) Color.White.copy(alpha = (0.78f * cardAlpha).coerceAtLeast(0.45f))
-                else Color.Black.copy(alpha = 0.28f)
+                if (transparency < 50) ColorProvider(Color.White.copy(alpha = (0.78f * cardAlpha).coerceAtLeast(0.45f)))
+                else ColorProvider(Color.Black.copy(alpha = 0.28f))
             }
-            WidgetUtils.THEME_SYSTEM_INVERTED -> GlanceTheme.colors.surface.getColor(context).copy(alpha = 0.20f)
-            else -> GlanceTheme.colors.secondaryContainer.getColor(context).copy(alpha = (0.68f * cardAlpha).coerceAtLeast(0.30f))
+            WidgetUtils.THEME_SYSTEM_INVERTED -> GlanceTheme.colors.surface.withAlpha(context, 0.20f)
+            else -> GlanceTheme.colors.secondaryContainer.withAlpha(context, (0.68f * cardAlpha).coerceAtLeast(0.30f))
         }
 
         val periodBg = when (theme) {
-            WidgetUtils.THEME_DARK -> Color(0xFF2E313E).copy(alpha = cardAlpha)
-            WidgetUtils.THEME_LIGHT -> Color(0xFFF4F6FA).copy(alpha = cardAlpha)
+            WidgetUtils.THEME_DARK -> ColorProvider(Color(0xFF2E313E).copy(alpha = cardAlpha))
+            WidgetUtils.THEME_LIGHT -> ColorProvider(Color(0xFFF4F6FA).copy(alpha = cardAlpha))
             WidgetUtils.THEME_BLUE, WidgetUtils.THEME_GREEN, WidgetUtils.THEME_WARM -> {
-                if (transparency < 50) Color.White.copy(alpha = 0.65f)
-                else Color.White.copy(alpha = 0.13f)
+                if (transparency < 50) ColorProvider(Color.White.copy(alpha = 0.65f))
+                else ColorProvider(Color.White.copy(alpha = 0.13f))
             }
-            WidgetUtils.THEME_SYSTEM_INVERTED -> GlanceTheme.colors.surface.getColor(context).copy(alpha = 0.16f)
-            else -> GlanceTheme.colors.surface.getColor(context).copy(alpha = (0.62f * cardAlpha).coerceAtLeast(0.22f))
+            WidgetUtils.THEME_SYSTEM_INVERTED -> GlanceTheme.colors.surface.withAlpha(context, 0.16f)
+            else -> GlanceTheme.colors.surface.withAlpha(context, (0.62f * cardAlpha).coerceAtLeast(0.22f))
         }
 
         val activePeriodBg = when (theme) {
-            WidgetUtils.THEME_DARK -> Color(0xFF39415A).copy(alpha = cardAlpha)
-            WidgetUtils.THEME_LIGHT -> Color.White.copy(alpha = cardAlpha)
-            WidgetUtils.THEME_BLUE -> Color(0xFF90CAF9).copy(alpha = 0.50f * cardAlpha)
-            WidgetUtils.THEME_GREEN -> Color(0xFFA5D6A7).copy(alpha = 0.50f * cardAlpha)
-            WidgetUtils.THEME_WARM -> Color(0xFFFFCC80).copy(alpha = 0.55f * cardAlpha)
-            WidgetUtils.THEME_SYSTEM_INVERTED -> GlanceTheme.colors.primaryContainer.getColor(context).copy(alpha = 0.42f)
-            else -> GlanceTheme.colors.surface.getColor(context).copy(alpha = (0.90f * cardAlpha).coerceAtLeast(0.36f))
+            WidgetUtils.THEME_DARK -> ColorProvider(Color(0xFF39415A).copy(alpha = cardAlpha))
+            WidgetUtils.THEME_LIGHT -> ColorProvider(Color.White.copy(alpha = cardAlpha))
+            WidgetUtils.THEME_BLUE -> ColorProvider(Color(0xFF90CAF9).copy(alpha = 0.50f * cardAlpha))
+            WidgetUtils.THEME_GREEN -> ColorProvider(Color(0xFFA5D6A7).copy(alpha = 0.50f * cardAlpha))
+            WidgetUtils.THEME_WARM -> ColorProvider(Color(0xFFFFCC80).copy(alpha = 0.55f * cardAlpha))
+            WidgetUtils.THEME_SYSTEM_INVERTED -> GlanceTheme.colors.primaryContainer.withAlpha(context, 0.42f)
+            else -> GlanceTheme.colors.surface.withAlpha(context, (0.90f * cardAlpha).coerceAtLeast(0.36f))
         }
 
         val rainTint = androidx.glance.color.ColorProvider(Color(0xFF1976D2), Color(0xFF64B5F6))
@@ -538,7 +552,7 @@ class TodayTomorrowWeatherWidget : GlanceAppWidget() {
         val sunTint = androidx.glance.color.ColorProvider(Color(0xFFE65100), Color(0xFFFFB74D))
 
         return DaySummaryPalette(
-            rootBg = rawBg.copy(alpha = alpha),
+            rootBg = rootBg,
             todayCardBg = todayCardBg,
             tomorrowCardBg = tomorrowCardBg,
             periodBg = periodBg,
@@ -558,6 +572,7 @@ class TodayTomorrowWeatherWidget : GlanceAppWidget() {
         assets: DaySummaryVisualAssets,
         tempUnit: TemperatureUnit,
         windUnit: WindUnit,
+        roundToInt: Boolean,
         locationName: String,
         selectedLocation: LocationIdentifier,
         transparency: Int,
@@ -602,15 +617,19 @@ class TodayTomorrowWeatherWidget : GlanceAppWidget() {
 
         val todayDaily = bundle.today.daily
         val tomorrowDaily = bundle.tomorrow.daily
-        val todayMaxInt = todayDaily?.maxTemperature?.let { UnitConverter.convertTemperature(it, tempUnit).roundToInt() }
-        val tomorrowMaxInt = tomorrowDaily?.maxTemperature?.let { UnitConverter.convertTemperature(it, tempUnit).roundToInt() }
-        val todayMinInt = todayDaily?.minTemperature?.let { UnitConverter.convertTemperature(it, tempUnit).roundToInt() }
-        val tomorrowMinInt = tomorrowDaily?.minTemperature?.let { UnitConverter.convertTemperature(it, tempUnit).roundToInt() }
+        fun compareVal(c: Float?): Float? = c?.let {
+            val conv = UnitConverter.convertTemperature(it, tempUnit)
+            if (roundToInt) conv.roundToInt().toFloat() else UnitConverter.snapToHalf(conv)
+        }
+        val todayMaxVal = compareVal(todayDaily?.maxTemperature)
+        val tomorrowMaxVal = compareVal(tomorrowDaily?.maxTemperature)
+        val todayMinVal = compareVal(todayDaily?.minTemperature)
+        val tomorrowMinVal = compareVal(tomorrowDaily?.minTemperature)
 
-        val highlightTodayMax = todayMaxInt != null && tomorrowMaxInt != null && todayMaxInt > tomorrowMaxInt
-        val highlightTomorrowMax = todayMaxInt != null && tomorrowMaxInt != null && tomorrowMaxInt > todayMaxInt
-        val highlightTodayMin = todayMinInt != null && tomorrowMinInt != null && todayMinInt < tomorrowMinInt
-        val highlightTomorrowMin = todayMinInt != null && tomorrowMinInt != null && tomorrowMinInt < todayMinInt
+        val highlightTodayMax = todayMaxVal != null && tomorrowMaxVal != null && todayMaxVal > tomorrowMaxVal
+        val highlightTomorrowMax = todayMaxVal != null && tomorrowMaxVal != null && tomorrowMaxVal > todayMaxVal
+        val highlightTodayMin = todayMinVal != null && tomorrowMinVal != null && todayMinVal < tomorrowMinVal
+        val highlightTomorrowMin = todayMinVal != null && tomorrowMinVal != null && tomorrowMinVal < todayMinVal
 
         Box(
             modifier = GlanceModifier
@@ -662,6 +681,7 @@ class TodayTomorrowWeatherWidget : GlanceAppWidget() {
                     palette = palette,
                     tempUnit = tempUnit,
                     windUnit = windUnit,
+                    roundToInt = roundToInt,
                     periodIconSize = periodIconSize,
                     isCompactHeight = isCompactHeight,
                     isCompactWidth = isCompactWidth,
@@ -684,6 +704,7 @@ class TodayTomorrowWeatherWidget : GlanceAppWidget() {
                     palette = palette,
                     tempUnit = tempUnit,
                     windUnit = windUnit,
+                    roundToInt = roundToInt,
                     periodIconSize = periodIconSize,
                     isCompactHeight = isCompactHeight,
                     isCompactWidth = isCompactWidth,
@@ -697,7 +718,7 @@ class TodayTomorrowWeatherWidget : GlanceAppWidget() {
     private fun DaySummaryCard(
         title: String,
         day: DaySummaryBundle,
-        cardBg: Color,
+        cardBg: ColorProvider,
         dayIcon: ImageProvider?,
         highlightMax: Boolean,
         highlightMin: Boolean,
@@ -705,6 +726,7 @@ class TodayTomorrowWeatherWidget : GlanceAppWidget() {
         palette: DaySummaryPalette,
         tempUnit: TemperatureUnit,
         windUnit: WindUnit,
+        roundToInt: Boolean,
         periodIconSize: Dp,
         isCompactHeight: Boolean,
         isCompactWidth: Boolean,
@@ -713,8 +735,8 @@ class TodayTomorrowWeatherWidget : GlanceAppWidget() {
         val context = LocalContext.current
         val daily = day.daily
 
-        val maxTemp = UnitConverter.formatTemperature(daily?.maxTemperature, tempUnit, roundToInt = true, showUnitSymbol = false)
-        val minTemp = UnitConverter.formatTemperature(daily?.minTemperature, tempUnit, roundToInt = true, showUnitSymbol = false)
+        val maxTemp = UnitConverter.formatCompactTemperature(daily?.maxTemperature, tempUnit, roundToInt = roundToInt)
+        val minTemp = UnitConverter.formatCompactTemperature(daily?.minTemperature, tempUnit, roundToInt = roundToInt)
         val skyLabel = WidgetUtils.simpleWeatherWordToLabel(context, weatherCodeToSimpleWord(daily?.wmoCode))
         val rainMmVal = daily?.precipitationSum ?: 0f
         val rainProb = daily?.precipitationProbability ?: 0
@@ -723,7 +745,7 @@ class TodayTomorrowWeatherWidget : GlanceAppWidget() {
         } else {
             "$rainProb%"
         }
-        val windText = UnitConverter.formatWind((daily?.maxWindSpeed ?: 0f).roundToInt().toFloat(), windUnit)
+        val windText = UnitConverter.formatWind(daily?.maxWindSpeed ?: 0f, windUnit, roundToInt = roundToInt)
         val hasSunTimes = !daily?.sunrise.isNullOrBlank() && daily.sunset.isNotBlank()
 
         Column(
@@ -855,8 +877,8 @@ class TodayTomorrowWeatherWidget : GlanceAppWidget() {
                         if (index > 0) {
                             Spacer(modifier = GlanceModifier.width(4.dp))
                         }
-                        val slotTemp = UnitConverter.formatTemperature(
-                            slot.temperature, tempUnit, roundToInt = true, showUnitSymbol = false
+                        val slotTemp = UnitConverter.formatCompactTemperature(
+                            slot.temperature, tempUnit, roundToInt = roundToInt
                         )
                         val slotWord = weatherCodeToSimpleWord(slot.wmoCode) ?: SimpleWeatherWord.SUNNY
                         val slotIcon = assets.periodIcons[slotWord to slot.isNight]

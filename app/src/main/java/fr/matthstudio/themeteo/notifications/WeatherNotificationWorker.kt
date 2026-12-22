@@ -23,6 +23,7 @@ import fr.matthstudio.themeteo.ShortTermStepUI
 import fr.matthstudio.themeteo.TheMeteo
 import fr.matthstudio.themeteo.data.AlertStateRepository
 import fr.matthstudio.themeteo.data.GpsCoordinates
+import fr.matthstudio.themeteo.data.VigilanceAlertState
 import fr.matthstudio.themeteo.forecastMainActivity.PrecipitationAlertPhase
 import fr.matthstudio.themeteo.forecastMainActivity.resolvePrecipitationAlertPhase
 import java.time.Duration
@@ -51,24 +52,45 @@ class WeatherNotificationWorker(
 
     override suspend fun doWork(): Result {
         val isFollowUp = inputData.getBoolean(KEY_IS_FOLLOW_UP, false)
-        Log.d("WeatherWorker", "Starting background weather check (isFollowUp=$isFollowUp)")
+        val isRainWakeUp = inputData.getBoolean(KEY_IS_RAIN_WAKEUP, false)
+        val nowMs = System.currentTimeMillis()
+        Log.d("WeatherWorker", "Starting background weather check (isFollowUp=$isFollowUp, isRainWakeUp=$isRainWakeUp)")
 
         val userSettings = app.container.userSettingsRepository
         val enableVigilance = userSettings.enableVigilanceNotifications.first()
         val enableRain = userSettings.enableRainNotifications.first()
+        val alertState = app.container.alertStateRepository
+
+        alertState.clearExpiredRainDismissals(nowMs, DISMISS_COOLDOWN_MS)
 
         if (!enableRain) {
             notificationHelper.cancelAllRainNotifications()
             cancelFollowUpWork(applicationContext)
+            cancelWakeUpWork(applicationContext)
         }
 
         if (!enableVigilance && !enableRain) {
-            Log.d("WeatherWorker", "All weather notifications disabled; skipping network checks")
+            Log.d("WeatherWorker", "All weather notifications disabled; cancelling work")
+            cancelWork(applicationContext)
             return Result.success()
         }
 
+        val rainSleeping = isRainSleeping(applicationContext, nowMs)
+        if (isRainWakeUp && !rainSleeping) {
+            ensureWorkScheduled(applicationContext, enableRain = enableRain, enableVigilance = enableVigilance)
+        }
+
+        if (rainSleeping && enableRain) {
+            cancelFollowUpWork(applicationContext)
+            if (!enableVigilance) {
+                Log.d("WeatherWorker", "Rain worker is sleeping until ${getRainSleepUntilMs(applicationContext)}; skipping run")
+                return Result.success()
+            } else {
+                updateWorkInterval(applicationContext, 60L)
+            }
+        }
+
         val userLocations = app.container.userLocationsRepository
-        val alertState = app.container.alertStateRepository
 
         // Résout la position GPS à la demande si la permission est accordée
         val currentGpsCoords: GpsCoordinates? = if (app.container.locationProvider.checkLocationPermission()) {
@@ -93,8 +115,7 @@ class WeatherNotificationWorker(
         // En suivi ciblé pluie (follow-up), on ne télécharge que la pluie.
         // En exécution périodique, on vérifie aussi la vigilance au moins toutes les ~55 min
         // même lorsque l'intervalle pluie est passé à 15 min.
-        if (!isFollowUp && enableVigilance) {
-            val nowMs = System.currentTimeMillis()
+        if (!isFollowUp && !isRainWakeUp && enableVigilance) {
             val lastVigilanceCheck = getLastVigilanceCheckTime(applicationContext)
             val intervalMinutes = getScheduledIntervalMinutes(applicationContext)
             if (intervalMinutes >= 60L || (nowMs - lastVigilanceCheck >= VIGILANCE_MIN_INTERVAL_MS)) {
@@ -102,7 +123,7 @@ class WeatherNotificationWorker(
                 setLastVigilanceCheckTime(applicationContext, nowMs)
             }
         }
-        if (enableRain) {
+        if (enableRain && !rainSleeping) {
             checkRain(defaultLocation, currentGpsCoords, alertState)
         }
 
@@ -126,49 +147,86 @@ class WeatherNotificationWorker(
         currentGpsCoords: GpsCoordinates?,
         alertStateRepository: AlertStateRepository
     ) {
-        val lastLevels = alertStateRepository.lastVigilanceLevels.first()
-        val seenCoordKeys = HashSet<Pair<Int, Int>>()
+        val lastStates = alertStateRepository.lastVigilanceStates.first()
+        val parisZone = ZoneId.of("Europe/Paris")
+        val timeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 
+        val grouped = LinkedHashMap<Pair<Int, Int>, MutableList<Pair<LocationIdentifier, GpsCoordinates>>>()
         for (location in locations) {
             val coords = resolveCoords(location, currentGpsCoords) ?: continue
-            if (!seenCoordKeys.add(roundedKey(coords))) continue
+            grouped.getOrPut(roundedKey(coords)) { mutableListOf() }.add(location to coords)
+        }
 
-            val locName = when (location) {
-                is LocationIdentifier.CurrentUserLocation -> applicationContext.getString(R.string.current_location)
-                is LocationIdentifier.Saved -> location.location.name
-            }
+        val stateUpdates = LinkedHashMap<String, VigilanceAlertState>()
 
+        for ((_, groupEntries) in grouped) {
+            val (primaryLocation, coords) = groupEntries.first()
             // Utilise le cache partagé (1 seul téléchargement national pour toutes les villes françaises)
             val vigilance = weatherService.getVigilanceForLocation(coords.latitude, coords.longitude) ?: continue
-            val locationKey = Json.encodeToString(location)
-            val lastLevel = lastLevels[locationKey] ?: 1
+            val currentPhenomena = vigilance.alerts.associate { it.phenomenonId to it.maxColorId }
+            val nextState = VigilanceAlertState(
+                departmentCode = vigilance.departmentCode,
+                maxColorId = vigilance.maxColorId,
+                phenomenonLevels = currentPhenomena
+            )
 
-            if (vigilance.maxColorId > lastLevel && vigilance.maxColorId >= 1) {
-                val mainAlert = vigilance.alerts.maxByOrNull { it.maxColorId }
-                val phenomenonName = applicationContext.getString(mapPhenomenonIdToName(mainAlert?.phenomenonId ?: ""))
-                val title = "${getVigilanceLevelName(vigilance.maxColorId, true).replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }} : ${phenomenonName.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }}"
+            for ((location, _) in groupEntries) {
+                val locationKey = Json.encodeToString(location)
+                val prev = lastStates[locationKey]
+                val deptChanged = prev != null && prev.departmentCode.isNotEmpty() && prev.departmentCode != vigilance.departmentCode
+                val baselineMax = if (prev == null || deptChanged) 1 else prev.maxColorId
+                val baselinePhenomena = if (prev == null || deptChanged) emptyMap() else prev.phenomenonLevels
 
-                val relevantStep = mainAlert?.steps?.firstOrNull { it.colorId == vigilance.maxColorId }
-                    ?: mainAlert?.steps?.firstOrNull()
-
-                val text = if (relevantStep != null) {
-                    try {
-                        val formatter = DateTimeFormatter.ofPattern("HH:mm")
-                        val start = OffsetDateTime.parse(relevantStep.beginTime).format(formatter)
-                        val end = OffsetDateTime.parse(relevantStep.endTime).format(formatter)
-                        applicationContext.getString(R.string.vigilance_duration, start, end, locName)
-                    } catch (e: Exception) {
-                        ""
+                val escalatedAlert = vigilance.alerts
+                    .filter { alert ->
+                        alert.maxColorId >= 2 && alert.maxColorId > (baselinePhenomena[alert.phenomenonId] ?: 1)
                     }
-                } else ""
+                    .maxByOrNull { it.maxColorId }
+                val shouldNotify = vigilance.maxColorId >= 2 && (vigilance.maxColorId > baselineMax || escalatedAlert != null)
 
-                notificationHelper.showVigilanceNotification(title, text, vigilance.maxColorId, location)
-                alertStateRepository.updateVigilanceLevel(locationKey, vigilance.maxColorId)
-            } else if (vigilance.maxColorId < lastLevel) {
-                // Update state if level decreased
-                alertStateRepository.updateVigilanceLevel(locationKey, vigilance.maxColorId)
+                if (shouldNotify) {
+                    val mainAlert = escalatedAlert ?: vigilance.alerts.maxByOrNull { it.maxColorId }
+                    val notifyLevel = mainAlert?.maxColorId ?: vigilance.maxColorId
+                    val locName = when (location) {
+                        is LocationIdentifier.CurrentUserLocation -> applicationContext.getString(R.string.current_location)
+                        is LocationIdentifier.Saved -> location.location.name
+                    }
+                    val phenomenonName = applicationContext.getString(mapPhenomenonIdToName(mainAlert?.phenomenonId ?: ""))
+                    val title = "${getVigilanceLevelName(notifyLevel, true).replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }} : ${phenomenonName.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }}"
+
+                    val relevantStep = mainAlert?.steps?.firstOrNull { it.colorId == notifyLevel }
+                        ?: mainAlert?.steps?.firstOrNull()
+
+                    val text = if (relevantStep != null) {
+                        try {
+                            val start = OffsetDateTime.parse(relevantStep.beginTime).atZoneSameInstant(parisZone).format(timeFormatter)
+                            val end = OffsetDateTime.parse(relevantStep.endTime).atZoneSameInstant(parisZone).format(timeFormatter)
+                            applicationContext.getString(R.string.vigilance_duration, start, end, locName)
+                        } catch (e: Exception) {
+                            ""
+                        }
+                    } else ""
+
+                    val posted = notificationHelper.showVigilanceNotification(
+                        title = title,
+                        message = text,
+                        level = notifyLevel,
+                        location = location,
+                        locationKey = locationKey
+                    )
+                    if (posted) {
+                        stateUpdates[locationKey] = nextState
+                    }
+                } else if (prev == null || deptChanged || prev.maxColorId != nextState.maxColorId || prev.phenomenonLevels != nextState.phenomenonLevels) {
+                    stateUpdates[locationKey] = nextState
+                }
             }
+            // Keep reference clear if primaryLocation wasn't used directly beyond groupEntries
+            @Suppress("UNUSED_EXPRESSION")
+            primaryLocation
         }
+
+        alertStateRepository.updateVigilanceStates(stateUpdates)
     }
 
     private suspend fun checkRain(
@@ -185,15 +243,19 @@ class WeatherNotificationWorker(
         val lastNotifications = alertStateRepository.lastRainNotifications.first()
         val lastDismissals = alertStateRepository.lastRainDismissals.first()
         val nowMs = System.currentTimeMillis()
-        val zoneId = ZoneId.systemDefault()
-        val nowZdt = ZonedDateTime.now(zoneId)
         val nowUtc = LocalDateTime.now(ZoneOffset.UTC)
         val currentHourUtc = nowUtc.withMinute(0).withSecond(0).withNano(0)
 
         var isRainSoonInAnyLocation = false
         var minFollowUpDelayMs: Long? = null
         val activeNotifiedLocationKeys = HashSet<String>()
-        val seenCoordKeys = HashSet<Pair<Int, Int>>()
+
+        // Deduplicate network fetches by rounded coordinates while preserving all matching target keys
+        val groupedTargets = LinkedHashMap<Pair<Int, Int>, MutableList<Pair<LocationIdentifier, GpsCoordinates>>>()
+        for (location in targets) {
+            val coords = resolveCoords(location, currentGpsCoords) ?: continue
+            groupedTargets.getOrPut(roundedKey(coords)) { mutableListOf() }.add(location to coords)
+        }
 
         fun considerFollowUp(delayMs: Long) {
             val clamped = delayMs.coerceAtLeast(MIN_FOLLOW_UP_DELAY_MS)
@@ -203,22 +265,24 @@ class WeatherNotificationWorker(
             }
         }
 
-        for (location in targets) {
-            val coords = resolveCoords(location, currentGpsCoords) ?: continue
-            if (!seenCoordKeys.add(roundedKey(coords))) continue
+        for ((_, groupEntries) in groupedTargets) {
+            val (location, coords) = groupEntries.first()
+            val groupKeys = groupEntries.map { Json.encodeToString(it.first) }
+            val locationKey = groupKeys.first()
 
-            val locationKey = Json.encodeToString(location)
-            val lastNotifTime = lastNotifications[locationKey] ?: 0L
-            val lastDismissTime = lastDismissals[locationKey] ?: 0L
-
-            // Si l'utilisateur a supprimé la notification après l'avoir reçue, délai de 6h à partir du dismiss.
-            // Sinon, autorise le rafraîchissement à chaque exécution (anti-doublon minimal d'1 min).
-            val isDismissedAfterNotif = lastDismissTime > lastNotifTime
-            val canSendNotification = if (isDismissedAfterNotif) {
-                nowMs - lastDismissTime >= DISMISS_COOLDOWN_MS
-            } else {
-                nowMs - lastNotifTime >= UPDATE_MIN_INTERVAL_MS
+            val canSendNotification = groupKeys.any { key ->
+                val lastNotifTime = lastNotifications[key] ?: 0L
+                val lastDismissTime = lastDismissals[key] ?: 0L
+                val isDismissedAfterNotif = lastDismissTime > lastNotifTime
+                if (isDismissedAfterNotif) {
+                    nowMs - lastDismissTime >= DISMISS_COOLDOWN_MS
+                } else {
+                    nowMs - lastNotifTime >= UPDATE_MIN_INTERVAL_MS
+                }
             }
+
+            val zoneId = weatherParser.resolveLocationZoneId(coords.latitude, coords.longitude)
+            val nowZdt = ZonedDateTime.now(zoneId)
 
             val locationStr = if (location is LocationIdentifier.Saved) {
                 location.location.name
@@ -293,14 +357,16 @@ class WeatherNotificationWorker(
                         val phase = resolvePrecipitationAlertPhase(findNearestStepUtc(shortForecast?.steps, currentHourUtc))
                         val (titleRes, ongoingRes, _) = phaseStrings(phase)
                         val message = "${applicationContext.getString(ongoingRes)} ($locationStr)"
-                        notificationHelper.showRainNotification(
+                        val posted = notificationHelper.showRainNotification(
                             title = applicationContext.getString(titleRes),
                             message = message,
                             locationKey = locationKey,
                             location = location,
                             timeoutAfterMs = timeoutMs
                         )
-                        alertStateRepository.updateRainNotificationTime(locationKey, nowMs)
+                        if (posted) {
+                            alertStateRepository.updateRainNotificationTimes(groupKeys, nowMs)
+                        }
                     }
 
                     // Planifie une revérification à la fin prévue (ou 15 min max) pour nettoyer/mettre à jour
@@ -329,14 +395,16 @@ class WeatherNotificationWorker(
                         val (titleRes, _, atFormatRes) = phaseStrings(phase)
                         val timeStr = String.format("%02d:%02d", nextFutureMfRain.first.hour, nextFutureMfRain.first.minute)
                         val message = applicationContext.getString(atFormatRes, "$timeStr ($locationStr)")
-                        notificationHelper.showRainNotification(
+                        val posted = notificationHelper.showRainNotification(
                             title = applicationContext.getString(titleRes),
                             message = message,
                             locationKey = locationKey,
                             location = location,
                             timeoutAfterMs = timeoutMs
                         )
-                        alertStateRepository.updateRainNotificationTime(locationKey, nowMs)
+                        if (posted) {
+                            alertStateRepository.updateRainNotificationTimes(groupKeys, nowMs)
+                        }
                     }
 
                     // Revérifie à l'heure prévue (plafonné à 15 min) pour basculer vers "Pluie en cours" ou annuler
@@ -360,14 +428,16 @@ class WeatherNotificationWorker(
                             val phase = resolvePrecipitationAlertPhase(currentStep)
                             val (titleRes, ongoingRes, _) = phaseStrings(phase)
                             val message = "${applicationContext.getString(ongoingRes)} ($locationStr)"
-                            notificationHelper.showRainNotification(
+                            val posted = notificationHelper.showRainNotification(
                                 title = applicationContext.getString(titleRes),
                                 message = message,
                                 locationKey = locationKey,
                                 location = location,
                                 timeoutAfterMs = ONGOING_RAIN_TIMEOUT_MS
                             )
-                            alertStateRepository.updateRainNotificationTime(locationKey, nowMs)
+                            if (posted) {
+                                alertStateRepository.updateRainNotificationTimes(groupKeys, nowMs)
+                            }
                         }
 
                         considerFollowUp(15 * 60 * 1000L)
@@ -382,7 +452,7 @@ class WeatherNotificationWorker(
                 }
 
                 val nextRainStep = shortForecast.steps.firstOrNull { step ->
-                    step.time.isAfter(minStepUtc) &&
+                    step.time.plusHours(1).isAfter(minStepUtc) &&
                         step.time.isBefore(nowUtc.plusHours(6)) &&
                         step.precipitation > 0.1f
                 }
@@ -390,9 +460,12 @@ class WeatherNotificationWorker(
                 if (nextRainStep != null) {
                     activeNotifiedLocationKeys.add(locationKey)
 
-                    val localTime = nextRainStep.time.atZone(ZoneOffset.UTC)
+                    val stepStartZdt = nextRainStep.time.atZone(ZoneOffset.UTC)
                         .withZoneSameInstant(zoneId)
-                    val msUntilRain = Duration.between(nowZdt, localTime).toMillis()
+                    val minStepZdt = minStepUtc.atZone(ZoneOffset.UTC)
+                        .withZoneSameInstant(zoneId)
+                    val localTime = if (stepStartZdt.isBefore(minStepZdt)) minStepZdt else stepStartZdt
+                    val msUntilRain = Duration.between(nowZdt, localTime).toMillis().coerceAtLeast(0L)
 
                     // Bascule en mode 15 min dès que la pluie approche à moins de 2h
                     // pour affiner avec le radar Météo-France avant qu'elle n'arrive.
@@ -409,14 +482,16 @@ class WeatherNotificationWorker(
                         val (titleRes, _, atFormatRes) = phaseStrings(phase)
                         val timeStr = String.format("%02d:%02d", localTime.hour, localTime.minute)
                         val message = applicationContext.getString(atFormatRes, "$timeStr ($locationStr)")
-                        notificationHelper.showRainNotification(
+                        val posted = notificationHelper.showRainNotification(
                             title = applicationContext.getString(titleRes),
                             message = message,
                             locationKey = locationKey,
                             location = location,
                             timeoutAfterMs = timeoutMs
                         )
-                        alertStateRepository.updateRainNotificationTime(locationKey, nowMs)
+                        if (posted) {
+                            alertStateRepository.updateRainNotificationTimes(groupKeys, nowMs)
+                        }
                     }
 
                     // Planifie une revérification juste quand la pluie entre dans la fenêtre 1h Météo-France
@@ -457,12 +532,15 @@ class WeatherNotificationWorker(
     companion object {
         const val WORK_NAME = "WeatherAlertWork"
         private const val WORK_NAME_RAIN_FOLLOWUP = "WeatherRainFollowUpWork"
+        private const val WORK_NAME_RAIN_WAKEUP = "WeatherRainWakeUpWork"
         private const val KEY_IS_FOLLOW_UP = "is_follow_up"
+        private const val KEY_IS_RAIN_WAKEUP = "is_rain_wakeup"
         private const val PREFS_NAME = "weather_worker_prefs"
         private const val KEY_INTERVAL_MINUTES = "interval_minutes"
         private const val KEY_LAST_VIGILANCE_CHECK_MS = "last_vigilance_check_ms"
+        private const val KEY_RAIN_SLEEP_UNTIL_MS = "rain_sleep_until_ms"
 
-        private const val DISMISS_COOLDOWN_MS = 6 * 60 * 60 * 1000L
+        const val DISMISS_COOLDOWN_MS = 6 * 60 * 60 * 1000L
         private const val UPDATE_MIN_INTERVAL_MS = 60 * 1000L
         private const val ONGOING_RAIN_TIMEOUT_MS = 30 * 60 * 1000L
         private const val MIN_FOLLOW_UP_DELAY_MS = 5 * 60 * 1000L
@@ -480,6 +558,50 @@ class WeatherNotificationWorker(
             return currentScheduledIntervalMinutes
         }
 
+        fun getRainSleepUntilMs(context: Context): Long {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return prefs.getLong(KEY_RAIN_SLEEP_UNTIL_MS, 0L)
+        }
+
+        fun isRainSleeping(context: Context, nowMs: Long = System.currentTimeMillis()): Boolean {
+            val sleepUntil = getRainSleepUntilMs(context)
+            if (sleepUntil <= 0L) return false
+            if (sleepUntil <= nowMs) {
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .remove(KEY_RAIN_SLEEP_UNTIL_MS)
+                    .apply()
+                return false
+            }
+            return true
+        }
+
+        suspend fun enterRainSleep(context: Context, sleepUntilMs: Long) {
+            val app = context.applicationContext as? TheMeteo ?: return
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit().putLong(KEY_RAIN_SLEEP_UNTIL_MS, sleepUntilMs).apply()
+
+            cancelFollowUpWork(context)
+
+            val enableVigilance = app.container.userSettingsRepository.enableVigilanceNotifications.first()
+            val enableRain = app.container.userSettingsRepository.enableRainNotifications.first()
+
+            if (!enableVigilance) {
+                try {
+                    WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
+                } catch (e: Throwable) {
+                    Log.e("WeatherWorker", "Failed cancelling periodic work for rain sleep: ${e.message}")
+                }
+                currentScheduledIntervalMinutes = -1L
+                if (enableRain) {
+                    val delayMs = (sleepUntilMs - System.currentTimeMillis()).coerceAtLeast(60_000L)
+                    scheduleRainWakeUp(context, delayMs, ExistingWorkPolicy.REPLACE)
+                }
+            } else {
+                updateWorkInterval(context, 60L)
+            }
+        }
+
         private fun getLastVigilanceCheckTime(context: Context): Long {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             return prefs.getLong(KEY_LAST_VIGILANCE_CHECK_MS, 0L)
@@ -490,7 +612,49 @@ class WeatherNotificationWorker(
             prefs.edit().putLong(KEY_LAST_VIGILANCE_CHECK_MS, timestampMs).apply()
         }
 
-        fun ensureWorkScheduled(context: Context) {
+        fun ensureWorkScheduled(
+            context: Context,
+            enableRain: Boolean = true,
+            enableVigilance: Boolean = true
+        ) {
+            if (!enableRain && !enableVigilance) {
+                cancelWork(context)
+                return
+            }
+
+            if (!enableRain && enableVigilance) {
+                cancelFollowUpWork(context)
+                cancelWakeUpWork(context)
+                if (getScheduledIntervalMinutes(context) < 60L) {
+                    updateWorkInterval(context, 60L)
+                } else {
+                    enqueuePeriodicWork(context, 60L, ExistingPeriodicWorkPolicy.KEEP)
+                }
+                return
+            }
+
+            if (isRainSleeping(context)) {
+                cancelFollowUpWork(context)
+                if (!enableVigilance) {
+                    try {
+                        WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
+                    } catch (e: Throwable) {
+                        Log.e("WeatherWorker", "Failed cancelling periodic work while rain sleeping: ${e.message}")
+                    }
+                    currentScheduledIntervalMinutes = -1L
+                    val remainingMs = (getRainSleepUntilMs(context) - System.currentTimeMillis()).coerceAtLeast(60_000L)
+                    scheduleRainWakeUp(context, remainingMs, ExistingWorkPolicy.KEEP)
+                } else {
+                    if (getScheduledIntervalMinutes(context) < 60L) {
+                        updateWorkInterval(context, 60L)
+                    } else {
+                        enqueuePeriodicWork(context, 60L, ExistingPeriodicWorkPolicy.KEEP)
+                    }
+                }
+                return
+            }
+
+            cancelWakeUpWork(context)
             val intervalMinutes = getScheduledIntervalMinutes(context)
             enqueuePeriodicWork(context, intervalMinutes, ExistingPeriodicWorkPolicy.KEEP)
         }
@@ -500,6 +664,7 @@ class WeatherNotificationWorker(
                 val wm = WorkManager.getInstance(context)
                 wm.cancelUniqueWork(WORK_NAME)
                 wm.cancelUniqueWork(WORK_NAME_RAIN_FOLLOWUP)
+                wm.cancelUniqueWork(WORK_NAME_RAIN_WAKEUP)
                 currentScheduledIntervalMinutes = -1L
                 NotificationHelper(context).cancelAllRainNotifications()
             } catch (e: Throwable) {
@@ -517,6 +682,41 @@ class WeatherNotificationWorker(
 
             enqueuePeriodicWork(context, intervalMinutes, ExistingPeriodicWorkPolicy.UPDATE)
             Log.d("WeatherWorker", "Intervalle dynamique WorkManager changé à $intervalMinutes minutes")
+        }
+
+        private fun scheduleRainWakeUp(
+            context: Context,
+            delayMs: Long,
+            policy: ExistingWorkPolicy
+        ) {
+            try {
+                val constraints = Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .build()
+
+                val wakeUpRequest = OneTimeWorkRequestBuilder<WeatherNotificationWorker>()
+                    .setInitialDelay(delayMs.coerceAtLeast(60_000L), TimeUnit.MILLISECONDS)
+                    .setConstraints(constraints)
+                    .setInputData(workDataOf(KEY_IS_RAIN_WAKEUP to true))
+                    .build()
+
+                WorkManager.getInstance(context).enqueueUniqueWork(
+                    WORK_NAME_RAIN_WAKEUP,
+                    policy,
+                    wakeUpRequest
+                )
+                Log.d("WeatherWorker", "Réveil pluie planifié dans ${delayMs / 60_000} min")
+            } catch (e: Throwable) {
+                Log.e("WeatherWorker", "Failed scheduling rain wakeup work: ${e.message}")
+            }
+        }
+
+        private fun cancelWakeUpWork(context: Context) {
+            try {
+                WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME_RAIN_WAKEUP)
+            } catch (e: Throwable) {
+                Log.e("WeatherWorker", "Failed cancelling wakeup work: ${e.message}")
+            }
         }
 
         private fun scheduleRainFollowUp(context: Context, delayMs: Long) {

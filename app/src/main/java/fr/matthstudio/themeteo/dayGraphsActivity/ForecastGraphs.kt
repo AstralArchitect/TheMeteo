@@ -89,13 +89,14 @@ enum class GraphType {
     UV_INDEX, VISIBILITY
 }
 
-fun calculateDewPoint(temperature: Float, humidity: Int?): Int {
-    if (humidity == null) return temperature.toInt()
+fun calculateDewPoint(temperature: Float, humidity: Int?): Float? {
+    if (humidity == null || humidity <= 0 || !temperature.isFinite()) return null
     val rh = humidity.coerceIn(1, 100).toFloat()
     val a = 17.27f
     val b = 237.7f
     val alpha = ((a * temperature) / (b + temperature)) + ln(rh / 100f)
-    return ((b * alpha) / (a - alpha)).toInt()
+    val dp = (b * alpha) / (a - alpha)
+    return if (dp.isFinite()) dp else null
 }
 
 internal fun effectiveSnowfall(
@@ -200,17 +201,26 @@ private fun computeWeightedWindDirection(steps: List<ShortTermStepUI>): Float {
 }
 
 private fun aggregateTwoHourSteps(rawSteps: List<ShortTermStepUI>): List<ShortTermStepUI> {
+    if (rawSteps.isEmpty()) return emptyList()
+    val tempMean = rawSteps.map { it.temperature.toDouble() }.average()
+    val appTempMean = rawSteps.map { it.apparentTemperature.toDouble() }.average()
     return rawSteps.chunked(2).map { chunk ->
         val first = chunk.first()
         if (chunk.size == 1) {
             first
         } else {
+            val extremeTemp = chunk.maxByOrNull { abs(it.temperature.toDouble() - tempMean) }?.temperature ?: first.temperature
+            val extremeAppTemp = chunk.maxByOrNull { abs(it.apparentTemperature.toDouble() - appTempMean) }?.apparentTemperature ?: first.apparentTemperature
             first.copy(
+                temperature = extremeTemp,
+                apparentTemperature = extremeAppTemp,
                 windSpeed = chunk.maxOf { it.windSpeed },
                 windGust = chunk.maxOf { it.windGust },
                 windDirection = computeWeightedWindDirection(chunk),
                 precipitation = chunk.sumOf { it.precipitation.toDouble() }.toFloat(),
-                snowfall = chunk.sumOf { it.snowfall.toDouble() }.toFloat()
+                snowfall = chunk.sumOf { it.snowfall.toDouble() }.toFloat(),
+                precipitationProbability = chunk.mapNotNull { it.precipitationProbability }.maxOrNull(),
+                humidity = chunk.mapNotNull { it.humidity }.takeIf { it.isNotEmpty() }?.average()?.roundToInt()
             )
         }
     }
@@ -257,6 +267,8 @@ fun GenericGraphGlobal(
         var q90Forecast: List<Number>? = null
         val times: List<String>
 
+        val isTemperatureGraph = graphType == GraphType.TEMP || graphType == GraphType.A_TEMP || graphType == GraphType.DEW_POINT
+
         if (shortTermData != null) {
             times = shortTermData.map { it.time.format(DateTimeFormatter.ofPattern("HH")) + if (!compactHourFormat) "h" else "" }
             forecast = when (graphType) {
@@ -264,7 +276,7 @@ fun GenericGraphGlobal(
                 GraphType.A_TEMP -> shortTermData.map { UnitConverter.convertTemperature(it.apparentTemperature, temperatureUnit) }
                 GraphType.DEW_POINT -> shortTermData.map { f ->
                     val dp = calculateDewPoint(f.temperature, f.humidity)
-                    UnitConverter.convertTemperature(dp, temperatureUnit)
+                    if (dp != null) UnitConverter.convertTemperature(dp, temperatureUnit) else Float.NaN
                 }
                 GraphType.PRECIPITATION_PROB -> shortTermData.map { it.precipitationProbability ?: 0 }
                 GraphType.PRECIPITATION -> {
@@ -296,9 +308,9 @@ fun GenericGraphGlobal(
                 GraphType.A_TEMP -> mediumData.map { UnitConverter.convertTemperature(it.apparentTempP50, temperatureUnit) }
                 GraphType.DEW_POINT -> mediumData.map { f ->
                     val dp = calculateDewPoint(f.tempP50, f.humidityP50)
-                    UnitConverter.convertTemperature(dp, temperatureUnit)
+                    if (dp != null) UnitConverter.convertTemperature(dp, temperatureUnit) else Float.NaN
                 }
-                GraphType.PRECIPITATION_PROB -> mediumData.map { it.precipitationProbability }
+                GraphType.PRECIPITATION_PROB -> mediumData.map { it.precipitationProbability.coerceAtLeast(0) }
                 GraphType.PRECIPITATION -> mediumData.map { it.totalPrecipitation }
                 GraphType.RAIN -> mediumData.map { effectiveLiquidRain(it.totalPrecipitation, it.snowPrecipitation, it.tempP50, it.tempP90, it.wmoCode) }
                 GraphType.SNOWFALL -> mediumData.map { effectiveSnowfall(it.totalPrecipitation, it.snowPrecipitation, it.tempP50, it.tempP90, it.wmoCode) }
@@ -314,19 +326,21 @@ fun GenericGraphGlobal(
             }
         }
 
-        if (forecast.isEmpty()) return@Box
+        if (forecast.isEmpty() || forecast.none { it.toDouble().isFinite() }) return@Box
 
         val isBarChart = graphType == GraphType.PRECIPITATION || graphType == GraphType.RAIN || graphType == GraphType.SNOWFALL
 
         val hasCondPrecip = condForecast != null && condForecast.indices.any { i ->
-            condForecast[i].toFloat() > forecast[i].toFloat() + 0.02f
+            val cv = condForecast[i].toFloat()
+            val mv = forecast[i].toFloat()
+            cv.isFinite() && mv.isFinite() && cv > mv + 0.02f
         }
         val isQ90DistinctList: List<Boolean> = if (isExpertMode && q90Forecast != null) {
             q90Forecast.indices.map { i ->
                 val mainVal = forecast[i].toFloat()
                 val condVal = if (hasCondPrecip) condForecast.getOrNull(i)?.toFloat() ?: mainVal else mainVal
                 val q90Val = q90Forecast[i].toFloat()
-                q90Val >= 0.02f && q90Val > maxOf(mainVal, condVal) + 0.02f
+                q90Val.isFinite() && mainVal.isFinite() && q90Val >= 0.02f && q90Val > maxOf(mainVal, condVal) + 0.02f
             }
         } else {
             emptyList()
@@ -353,26 +367,44 @@ fun GenericGraphGlobal(
                 (if (isBarChart && hasCondPrecip) 14.dp else 0.dp) +
                 (if (isBarChart && hasQ90Precip) 16.dp else 0.dp)).toPx()
 
-            var maxValue = forecast.maxOf { if (roundToInt) it.toDouble().roundToInt().toDouble() else it.toDouble() }
+            fun plotValue(n: Number): Double {
+                val raw = n.toDouble()
+                if (!raw.isFinite()) return Double.NaN
+                return when {
+                    roundToInt -> raw.roundToInt().toDouble()
+                    isTemperatureGraph -> UnitConverter.snapToHalf(raw.toFloat()).toDouble()
+                    else -> raw
+                }
+            }
+
+            val finitePlots = forecast.map { plotValue(it) }.filter { it.isFinite() }
+            var maxValue = finitePlots.maxOrNull() ?: 1.0
             if (hasCondPrecip) {
-                maxValue = maxOf(maxValue, condForecast.maxOf { if (roundToInt) it.toDouble().roundToInt().toDouble() else it.toDouble() })
+                condForecast.map { plotValue(it) }.filter { it.isFinite() }.maxOrNull()?.let {
+                    maxValue = maxOf(maxValue, it)
+                }
             }
             if (hasQ90Precip && q90Forecast != null) {
                 val maxDistinctQ90 = q90Forecast.indices
                     .filter { isQ90DistinctList.getOrElse(it) { false } }
-                    .maxOfOrNull { idx ->
-                        val pt = q90Forecast[idx]
-                        if (roundToInt) pt.toDouble().roundToInt().toDouble() else pt.toDouble()
+                    .mapNotNull { idx ->
+                        val v = plotValue(q90Forecast[idx])
+                        if (v.isFinite()) v else null
                     }
+                    .maxOrNull()
                 if (maxDistinctQ90 != null) {
                     maxValue = maxOf(maxValue, maxDistinctQ90)
                 }
             }
-            var minValue = forecast.minOf { if (roundToInt) it.toDouble().roundToInt().toDouble() else it.toDouble() }
+            var minValue = finitePlots.minOrNull() ?: 0.0
 
             if (valueRange != null) {
                 maxValue = maxValue.coerceAtLeast(valueRange.endInclusive.toDouble())
                 minValue = minValue.coerceAtMost(valueRange.start.toDouble())
+            } else if (!isBarChart && abs(maxValue - minValue) < 1e-4) {
+                // Keep constant line centered vertically instead of pinned to bottom axis
+                minValue -= 1.0
+                maxValue += 1.0
             }
 
             val canvasWidth = size.width
@@ -604,38 +636,50 @@ fun GenericGraphGlobal(
             } else {
                 val linePath = Path()
                 val gradientPath = Path()
+                val dotPoints = mutableListOf<Triple<Int, Float, Float>>()
 
-                val firstX = xPadding
-                val firstY = size.height - yPaddingBottom - (((if (roundToInt) forecast.first().toDouble().roundToInt().toDouble() else forecast.first().toDouble()) - minValue) * yScale)
-                linePath.moveTo(firstX, firstY.toFloat())
-                gradientPath.moveTo(firstX, size.height)
-                gradientPath.lineTo(firstX, firstY.toFloat())
-
+                var inSegment = false
+                var lastValidX = xPadding
                 forecast.forEachIndexed { i, point ->
+                    val valDouble = plotValue(point)
+                    if (!valDouble.isFinite()) {
+                        inSegment = false
+                        return@forEachIndexed
+                    }
                     val x = xPadding + (i * xStep)
-                    val y = size.height - yPaddingBottom - (((if (roundToInt) point.toDouble().roundToInt().toDouble() else point.toDouble()) - minValue) * yScale)
-                    linePath.lineTo(x, y.toFloat())
-                    gradientPath.lineTo(x, y.toFloat())
+                    val y = (size.height - yPaddingBottom - ((valDouble - minValue) * yScale)).toFloat()
+                    if (!inSegment) {
+                        linePath.moveTo(x, y)
+                        gradientPath.moveTo(x, size.height)
+                        gradientPath.lineTo(x, y)
+                        inSegment = true
+                    } else {
+                        linePath.lineTo(x, y)
+                        gradientPath.lineTo(x, y)
+                    }
+                    lastValidX = x
+                    dotPoints.add(Triple(i, x, y))
                 }
 
-                val lastX = xPadding + ((forecast.size - 1) * xStep)
-                gradientPath.lineTo(lastX, size.height)
-                gradientPath.close()
+                if (dotPoints.isNotEmpty()) {
+                    gradientPath.lineTo(lastValidX, size.height)
+                    gradientPath.close()
 
-                drawPath(
-                    path = gradientPath,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            graphColor.copy(alpha = 0.35f),
-                            graphColor.copy(alpha = 0.0f)
-                        ),
-                        startY = 0f,
-                        endY = size.height
+                    drawPath(
+                        path = gradientPath,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                graphColor.copy(alpha = 0.35f),
+                                graphColor.copy(alpha = 0.0f)
+                            ),
+                            startY = 0f,
+                            endY = size.height
+                        )
                     )
-                )
 
-                // Courbe principale (ligne continue)
-                drawPath(linePath, graphColor, style = Stroke(width = 2.6.dp.toPx()))
+                    // Courbe principale (ligne continue)
+                    drawPath(linePath, graphColor, style = Stroke(width = 2.6.dp.toPx()))
+                }
 
                 val valuePaint = Paint().apply {
                     textAlign = Paint.Align.CENTER
@@ -655,17 +699,24 @@ fun GenericGraphGlobal(
 
                 forecast.forEachIndexed { i, mainPoint ->
                     val x = xPadding + (i * xStep)
-                    val mainValDouble = if (roundToInt) mainPoint.toDouble().roundToInt().toDouble() else mainPoint.toDouble()
-                    val yMain = size.height - yPaddingBottom - ((mainValDouble - minValue) * yScale)
+                    val mainValDouble = plotValue(mainPoint)
+                    if (mainValDouble.isFinite()) {
+                        val yMain = (size.height - yPaddingBottom - ((mainValDouble - minValue) * yScale)).toFloat()
 
-                    drawCircle(Color.White, radius = dotRadius, center = Offset(x, yMain.toFloat()))
+                        drawCircle(Color.White, radius = dotRadius, center = Offset(x, yMain))
 
-                    drawContext.canvas.nativeCanvas.drawText(
-                        if (roundToInt) mainPoint.toDouble().roundToInt().toString() else mainPoint.toSmartString(),
-                        x,
-                        (yMain.toFloat() - valueOffset).coerceAtLeast(valueTopFloor),
-                        valuePaint
-                    )
+                        val label = when {
+                            roundToInt -> mainValDouble.roundToInt().let { if (it == 0) 0 else it }.toString()
+                            isTemperatureGraph -> UnitConverter.formatHalfStepValue(mainPoint.toFloat())
+                            else -> mainPoint.toSmartString()
+                        }
+                        drawContext.canvas.nativeCanvas.drawText(
+                            label,
+                            x,
+                            (yMain - valueOffset).coerceAtLeast(valueTopFloor),
+                            valuePaint
+                        )
+                    }
 
                     drawContext.canvas.nativeCanvas.drawText(
                         times[i],
@@ -679,7 +730,7 @@ fun GenericGraphGlobal(
     }
 
     if (graphType == GraphType.WIND_SPEED && shortTermData != null) {
-        WindVectors(shortTermData, windUnit, scrollState, contentWidth, false, totalSteps)
+        WindVectors(shortTermData, windUnit, scrollState, contentWidth, false, totalSteps, roundToInt)
     }
 }
 
@@ -724,7 +775,7 @@ fun BackgroundGrid(
                 )
             }
 
-            if (time.hour == 0 && i > 0) {
+            if (i > 0 && time.toLocalDate() != times[i - 1].toLocalDate()) {
                 val separatorX = drawX - xStep / 2
                 drawLine(
                     color = daySeparatorColor,
@@ -761,7 +812,8 @@ fun WindVectors(
     scrollState: ScrollState = rememberScrollState(),
     contentWidth: Dp = 1250.dp,
     sparseMode: Boolean = false,
-    originalSize: Int = 24
+    originalSize: Int = 24,
+    roundToInt: Boolean = false
 ) {
     val density = LocalDensity.current
     val xPaddingDp = 20.dp
@@ -788,13 +840,13 @@ fun WindVectors(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         val windGusts = allVarsReading.windGust
+                        val convertedGust = UnitConverter.convertWind(windGusts, windUnit)
                         Text(
-                            text = UnitConverter.formatValue(
-                                UnitConverter.convertWind(
-                                    windGusts,
-                                    windUnit
-                                )
-                            ),
+                            text = if (roundToInt) {
+                                if (convertedGust.isFinite()) convertedGust.roundToInt().let { if (it == 0) 0 else it }.toString() else "--"
+                            } else {
+                                UnitConverter.formatValue(convertedGust)
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onBackground,
                             modifier = Modifier.padding(bottom = 1.dp)
@@ -841,12 +893,18 @@ fun WeatherIconGraphGlobal(
     val sunData by AppStateManager.sunData.collectAsState()
     val selectedLocation by AppStateManager.selectedLocation.collectAsState()
     val currentGpsPosition by AppStateManager.currentGpsPosition.collectAsState()
-    val fallbackSunCalculator = remember(selectedLocation, currentGpsPosition) {
+    val fallbackSunCalculator = remember(selectedLocation, currentGpsPosition, sunData?.zoneId) {
         val coords = when (val loc = selectedLocation) {
             is LocationIdentifier.Saved -> Pair(loc.location.latitude, loc.location.longitude)
             is LocationIdentifier.CurrentUserLocation -> currentGpsPosition?.let { Pair(it.latitude, it.longitude) }
         }
-        coords?.let { (lat, lon) -> FullSunCalculator(lat, lon) }
+        coords?.let { (lat, lon) ->
+            val zoneId = fr.matthstudio.themeteo.TheMeteo.instance.container.weatherParser
+                .resolveLocationZoneIdCached(lat, lon)
+                ?: sunData?.zoneId
+                ?: ZoneId.systemDefault()
+            FullSunCalculator(lat, lon, zoneId)
+        }
     }
 
     if (hourlyList.isNullOrEmpty()) return
@@ -875,15 +933,14 @@ fun WeatherIconGraphGlobal(
                 val weatherWord = weatherCodeToSimpleWord(wmoCode)
 
                 val stepDate = stepTime.toLocalDate()
-                val dailySun = sunData?.takeIf { it.zoneId == ZoneId.systemDefault() }?.dailyData?.find { it.date == stepDate }
-                    ?: fallbackSunCalculator?.let { calc ->
-                        fallbackDailySunMap.getOrPut(stepDate) { calc.getDailySunData(stepDate) }
-                    }
-                val isNightStep = if (dailySun != null) {
-                    stepTime.isBefore(dailySun.sunrise) || stepTime.isAfter(dailySun.sunset)
-                } else {
-                    val hour = stepTime.hour
-                    hour !in 7..<21
+                val dailySun = fallbackSunCalculator?.let { calc ->
+                    fallbackDailySunMap.getOrPut(stepDate) { calc.getDailySunData(stepDate) }
+                } ?: sunData?.dailyData?.find { it.date == stepDate }
+                val isNightStep = when {
+                    dailySun == null -> stepTime.hour !in 7..<21
+                    dailySun.isPolarDay -> false
+                    dailySun.isPolarNight -> true
+                    else -> stepTime.isBefore(dailySun.sunrise) || stepTime.isAfter(dailySun.sunset)
                 }
 
                 Box(
@@ -947,7 +1004,8 @@ fun MediumTermTripleLineGraph(
     valueRange: ClosedFloatingPointRange<Float>? = null,
     scrollState: ScrollState = rememberScrollState(),
     contentWidth: Dp = 1250.dp,
-    contentHeight: Dp = 140.dp
+    contentHeight: Dp = 140.dp,
+    isTemperature: Boolean = false
 ) {
     val density = LocalDensity.current
     val isDark = isSystemInDarkTheme()
@@ -967,7 +1025,7 @@ fun MediumTermTripleLineGraph(
     val max = (if (isExpertMode) p90s.maxOrNull() else p50s.maxOrNull()) ?: 0f
 
     val minVal = valueRange?.start ?: (if (isExpertMode) p10s.minOrNull() else p50s.minOrNull()) ?: 0f
-    val maxVal = max(valueRange?.endInclusive ?: 0f, max)
+    val maxVal = if (valueRange != null) max(valueRange.endInclusive, max) else max
     val range = (maxVal - minVal).coerceAtLeast(1.5f)
 
     Box(
@@ -1119,8 +1177,8 @@ fun MediumTermTripleLineGraph(
 
                     val y90Text = (y90 - y90Offset).coerceAtLeast(topFloor)
                     var y50Text = y50 - y50Offset
-                    if (y50Text > y90Text - minYGap) {
-                        y50Text = y90Text - minYGap
+                    if (isExpertMode && y50Text < y90Text + minYGap) {
+                        y50Text = y90Text + minYGap
                     }
                     y50Text = y50Text.coerceAtLeast(topFloor)
                     var y10Text = y10 + y10Offset
@@ -1129,12 +1187,17 @@ fun MediumTermTripleLineGraph(
                     }
 
                     val roundToInt = userSettingsState?.roundToInt ?: true
-                    if (isExpertMode) {
-                        canvas.nativeCanvas.drawText(if (roundToInt) p90s[i].roundToInt().toString() else p90s[i].toSmartString(), x, y90Text, p90Paint)
+                    fun formatPoint(v: Float): String = when {
+                        roundToInt -> v.roundToInt().let { if (it == 0) 0 else it }.toString()
+                        isTemperature -> UnitConverter.formatHalfStepValue(v)
+                        else -> v.toSmartString()
                     }
-                    canvas.nativeCanvas.drawText(if (roundToInt) p50s[i].roundToInt().toString() else p50s[i].toSmartString(), x, y50Text, p50Paint)
                     if (isExpertMode) {
-                        canvas.nativeCanvas.drawText(if (roundToInt) p10s[i].roundToInt().toString() else p10s[i].toSmartString(), x, y10Text, p10Paint)
+                        canvas.nativeCanvas.drawText(formatPoint(p90s[i]), x, y90Text, p90Paint)
+                    }
+                    canvas.nativeCanvas.drawText(formatPoint(p50s[i]), x, y50Text, p50Paint)
+                    if (isExpertMode) {
+                        canvas.nativeCanvas.drawText(formatPoint(p10s[i]), x, y10Text, p10Paint)
                     }
 
                     val timeLabel = step.time.format(DateTimeFormatter.ofPattern("HH'h'"))

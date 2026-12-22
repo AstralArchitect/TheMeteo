@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.os.Bundle
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
@@ -52,7 +53,6 @@ import fr.matthstudio.themeteo.R
 import fr.matthstudio.themeteo.ResolvedPolicyInfo
 import fr.matthstudio.themeteo.TheMeteo
 import fr.matthstudio.themeteo.WeatherService
-import fr.matthstudio.themeteo.data.SavedLocation
 import fr.matthstudio.themeteo.data.ThemeMode
 import fr.matthstudio.themeteo.data.UserSettingsRepository
 import fr.matthstudio.themeteo.dayChoserActivity.DayChooserActivity
@@ -61,7 +61,6 @@ import fr.matthstudio.themeteo.ui.theme.TheMeteoTheme
 import fr.matthstudio.themeteo.widget.WidgetUtils
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 
 class LauncherActivity : ComponentActivity() {
 
@@ -72,7 +71,7 @@ class LauncherActivity : ComponentActivity() {
         if (locationExtra != null) {
             val location = WidgetUtils.deserializeLocation(locationExtra)
             if (location != null) {
-                AppStateManager.updateSelectedLocation(location)
+                AppStateManager.markExplicitLaunchLocation(location)
             }
         }
 
@@ -81,44 +80,22 @@ class LauncherActivity : ComponentActivity() {
         val userSettingsRepo = container.userSettingsRepository
 
         lifecycleScope.launch {
-            val weatherService = container.weatherService
-            val remotePolicy = weatherService.getPolicyUpdateInfo()
-            if (remotePolicy != null) {
-                if (remotePolicy.isUpdateRequired(BuildConfig.VERSION_CODE)) {
-                    val isAvailable = fr.matthstudio.themeteo.utilClasses.AppUpdateHelper.isPlayStoreUpdateAvailable(this@LauncherActivity)
-                    if (isAvailable) {
-                        AppStateManager.updateIsForcedUpdateRequired(true)
-                        showForcedUpdateScreen()
-                        return@launch
-                    } else {
-                        AppStateManager.updateIsForcedUpdateRequired(false)
-                    }
-                } else {
-                    AppStateManager.updateIsForcedUpdateRequired(false)
-                }
-                val resolved = remotePolicy.getPolicyForVersion(BuildConfig.VERSION_CODE)
-                if (resolved != null) {
-                    AppStateManager.updateResolvedPolicyInfo(resolved)
-                }
-            }
-
             val isGcuAccepted = userSettingsRepo.gcuAccepted.first()
             if (!isGcuAccepted) {
-                // Si c'est la première fois que l'utilisateur ouvre l'application, alors on met la position à Paris et on met Paris par défaut temporairement
-                val location = LocationIdentifier.Saved(
-                    SavedLocation(
-                        "Paris",
-                        48.8566,
-                        2.3,
-                        "France"
-                    )
-                )
-                container.userLocationsRepository.addLocation(location.location)
-                AppStateManager.updateSelectedLocation(location)
-                userSettingsRepo.updateDefaultLocation(location)
-                
+                // First launch: do NOT pre-insert Paris here. LocationPermissionHandler
+                // decides CurrentUserLocation vs Paris immediately after the user responds
+                // to the system location permission popup.
                 showOnboardingFlow(userSettingsRepo)
+                val remotePolicy = container.weatherService.getPolicyUpdateInfo()
+                if (remotePolicy != null) {
+                    val resolved = remotePolicy.getPolicyForVersion(BuildConfig.VERSION_CODE)
+                    if (resolved != null) {
+                        AppStateManager.updateResolvedPolicyInfo(resolved)
+                    }
+                }
             } else {
+                // Normal launch: do not block navigation waiting on remote policy network call.
+                // WeatherViewModel.checkPolicyUpdates() handles policy/forced-update checks asynchronously.
                 checkFirebaseConsent(userSettingsRepo)
             }
         }
@@ -127,8 +104,9 @@ class LauncherActivity : ComponentActivity() {
     private fun showForcedUpdateScreen() {
         setContent {
             val isForcedUpdateRequired by AppStateManager.isForcedUpdateRequired.collectAsState()
+            val isNight by AppStateManager.isNight.collectAsState()
             val scope = rememberCoroutineScope()
-            TheMeteoTheme(themeMode = ThemeMode.FIXED) {
+            TheMeteoTheme(themeMode = ThemeMode.FIXED, isNight = isNight) {
                 if (isForcedUpdateRequired) {
                     fr.matthstudio.themeteo.forecastMainActivity.ForcedUpdateDialog(
                         onUpdateClick = {
@@ -146,12 +124,13 @@ class LauncherActivity : ComponentActivity() {
         setContent {
             val settings by AppStateManager.userSettings.collectAsState()
             val currentWmo by AppStateManager.currentWmoCode.collectAsState()
+            val isNight by AppStateManager.isNight.collectAsState()
             var step by remember { mutableStateOf(OnboardingStep.GCU) }
 
             TheMeteoTheme(
                 themeMode = settings?.themeMode ?: ThemeMode.FIXED,
                 currentWmoCode = currentWmo,
-                isNight = false
+                isNight = isNight
             ) {
                 when (step) {
                     OnboardingStep.GCU -> {
@@ -201,23 +180,24 @@ class LauncherActivity : ComponentActivity() {
                 setContent {
                     val settings by AppStateManager.userSettings.collectAsState()
                     val currentWmo by AppStateManager.currentWmoCode.collectAsState()
+                    val isNight by AppStateManager.isNight.collectAsState()
 
                     TheMeteoTheme(
                         themeMode = settings?.themeMode ?: ThemeMode.FIXED,
                         currentWmoCode = currentWmo,
-                        isNight = false
+                        isNight = isNight
                     ) {
                         ConsentDialog(
                             onAccept = {
                                 lifecycleScope.launch {
                                     userSettingsRepo.updateFirebaseConsent("GRANTED")
-                                    navigateToNextScreen()
+                                    navigateToNextScreen(userSettingsRepo)
                                 }
                             },
                             onDecline = {
                                 lifecycleScope.launch {
                                     userSettingsRepo.updateFirebaseConsent("DENIED")
-                                    navigateToNextScreen()
+                                    navigateToNextScreen(userSettingsRepo)
                                 }
                             }
                         )
@@ -226,23 +206,24 @@ class LauncherActivity : ComponentActivity() {
                 return
             }
         }
-        navigateToNextScreen()
+        navigateToNextScreen(userSettingsRepo)
     }
 
-    private fun navigateToNextScreen() {
-        val userSettingsRepo = (this.application as TheMeteo).container.userSettingsRepository
-        val currentScreen = runBlocking { userSettingsRepo.defaultScreen.first() }
-            ?: fr.matthstudio.themeteo.DefaultScreen.FORECAST_MAIN
+    private suspend fun navigateToNextScreen(userSettingsRepo: UserSettingsRepository) {
+        val currentScreen = userSettingsRepo.defaultScreen.first()
+            ?: DefaultScreen.FORECAST_MAIN
 
         val locationExtra = intent?.getStringExtra("LOCATION")
 
         val nextIntent = if (currentScreen == DefaultScreen.DAY_CHOSER) {
             Intent(this, DayChooserActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 putExtra("LAUNCHER", true)
                 if (locationExtra != null) putExtra("LOCATION", locationExtra)
             }
         } else {
             Intent(this, ForecastMainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 putExtra("LAUNCHER", true)
                 if (locationExtra != null) putExtra("LOCATION", locationExtra)
             }
@@ -346,22 +327,75 @@ fun GcuDialog(
 ) {
     var isLoading by remember { mutableStateOf(true) }
     var hasError by remember { mutableStateOf(false) }
+    var pageReady by remember { mutableStateOf(false) }
     var hasScrolledToBottom by remember { mutableStateOf(false) }
     var refreshTrigger by remember { mutableIntStateOf(0) }
+    var loadedRequestKey by remember { mutableStateOf("") }
+    var isFetchingPolicy by remember { mutableStateOf(false) }
+    var policyFetchError by remember { mutableStateOf(false) }
 
     val resolvedPolicy by AppStateManager.resolvedPolicyInfo.collectAsState()
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(refreshTrigger, resolvedPolicy == null) {
         if (resolvedPolicy == null) {
+            isFetchingPolicy = true
+            policyFetchError = false
             val remote = weatherService?.getPolicyUpdateInfo()
             val resolved = remote?.getPolicyForVersion(BuildConfig.VERSION_CODE)
             if (resolved != null) {
                 AppStateManager.updateResolvedPolicyInfo(resolved)
+                policyFetchError = false
+            } else {
+                policyFetchError = true
             }
+            isFetchingPolicy = false
         }
     }
 
-    val policyInfo = resolvedPolicy ?: return
+    val policyInfo = resolvedPolicy
+    if (policyInfo == null) {
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text(stringResource(R.string.gcu_title)) },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isFetchingPolicy && !policyFetchError) {
+                        CircularProgressIndicator()
+                    } else {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                stringResource(R.string.gcu_content_error),
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(bottom = 12.dp)
+                            )
+                            Button(onClick = { refreshTrigger++ }) {
+                                Text(stringResource(R.string.retry))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {}, enabled = false) {
+                    Text(stringResource(R.string.accept))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDecline) {
+                    Text(stringResource(R.string.decline))
+                }
+            }
+        )
+        return
+    }
+
+    val currentUrl = policyInfo.gcuUrl
+    val requestKey = "$currentUrl#$refreshTrigger"
 
     AlertDialog(
         onDismissRequest = { },
@@ -376,43 +410,92 @@ fun GcuDialog(
                     AndroidView(
                         factory = { context ->
                             WebView(context).apply {
+                                var mainFrameError = false
                                 webViewClient = object : WebViewClient() {
                                     override fun onPageStarted(
                                         view: WebView?,
                                         url: String?,
-                                        favicon: android.graphics.Bitmap?
+                                        favicon: Bitmap?
                                     ) {
                                         super.onPageStarted(view, url, favicon)
+                                        mainFrameError = false
                                         isLoading = true
                                         hasError = false
+                                        pageReady = false
                                         hasScrolledToBottom = false
                                     }
 
                                     override fun onPageFinished(view: WebView?, url: String?) {
                                         super.onPageFinished(view, url)
+                                        if (url == null || url == "about:blank" || mainFrameError) {
+                                            isLoading = false
+                                            return
+                                        }
                                         isLoading = false
+                                        view?.postDelayed({
+                                            if (!mainFrameError && view.contentHeight > 0 && view.height > 0) {
+                                                pageReady = true
+                                                val contentPx = view.contentHeight * view.resources.displayMetrics.density
+                                                if (!view.canScrollVertically(1) && !view.canScrollVertically(-1) && contentPx <= view.height + 8f) {
+                                                    hasScrolledToBottom = true
+                                                }
+                                            }
+                                        }, 350L)
                                     }
 
                                     override fun onReceivedError(
                                         view: WebView?,
-                                        request: android.webkit.WebResourceRequest?,
-                                        error: android.webkit.WebResourceError?
+                                        request: WebResourceRequest?,
+                                        error: WebResourceError?
                                     ) {
                                         super.onReceivedError(view, request, error)
-                                        isLoading = false
-                                        hasError = true
+                                        if (request?.isForMainFrame == true) {
+                                            mainFrameError = true
+                                            isLoading = false
+                                            hasError = true
+                                            pageReady = false
+                                            hasScrolledToBottom = false
+                                        }
+                                    }
+
+                                    override fun onReceivedHttpError(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                        errorResponse: WebResourceResponse?
+                                    ) {
+                                        super.onReceivedHttpError(view, request, errorResponse)
+                                        if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 200) >= 400) {
+                                            mainFrameError = true
+                                            isLoading = false
+                                            hasError = true
+                                            pageReady = false
+                                            hasScrolledToBottom = false
+                                        }
                                     }
                                 }
-                                setOnScrollChangeListener { v, scrollX, scrollY, oldScrollX, oldScrollY ->
-                                    if (!canScrollVertically(1)) {
-                                        hasScrolledToBottom = true
+                                setOnScrollChangeListener { v, _, scrollY, _, _ ->
+                                    if (pageReady && !isLoading && !hasError && v.height > 0 && (scrollY > 0 || !v.canScrollVertically(1))) {
+                                        val wv = v as? WebView
+                                        val atBottom = !v.canScrollVertically(1) ||
+                                            (wv != null && wv.contentHeight > 0 && scrollY + wv.height >= (wv.contentHeight * wv.resources.displayMetrics.density).toInt() - 12)
+                                        if (atBottom) {
+                                            hasScrolledToBottom = true
+                                        }
                                     }
                                 }
-                                loadUrl(policyInfo.gcuUrl)
+                                loadedRequestKey = requestKey
+                                loadUrl(currentUrl)
                             }
                         },
                         update = { webView ->
-                            webView.loadUrl(policyInfo.gcuUrl)
+                            if (loadedRequestKey != requestKey) {
+                                loadedRequestKey = requestKey
+                                isLoading = true
+                                hasError = false
+                                pageReady = false
+                                hasScrolledToBottom = false
+                                webView.loadUrl(currentUrl)
+                            }
                         },
                         modifier = Modifier.fillMaxSize()
                     )
@@ -453,7 +536,7 @@ fun GcuDialog(
         confirmButton = {
             Button(
                 onClick = onAccept,
-                enabled = !isLoading && !hasError && hasScrolledToBottom
+                enabled = pageReady && !isLoading && !hasError && hasScrolledToBottom
             ) {
                 Text(stringResource(R.string.accept))
             }
@@ -474,20 +557,67 @@ fun PrivacyPolicyDialog(
     var isLoading by remember { mutableStateOf(true) }
     var hasError by remember { mutableStateOf(false) }
     var refreshTrigger by remember { mutableIntStateOf(0) }
+    var loadedRequestKey by remember { mutableStateOf("") }
+    var isFetchingPolicy by remember { mutableStateOf(false) }
+    var policyFetchError by remember { mutableStateOf(false) }
 
     val resolvedPolicy by AppStateManager.resolvedPolicyInfo.collectAsState()
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(refreshTrigger, resolvedPolicy == null) {
         if (resolvedPolicy == null) {
+            isFetchingPolicy = true
+            policyFetchError = false
             val remote = weatherService?.getPolicyUpdateInfo()
             val resolved = remote?.getPolicyForVersion(BuildConfig.VERSION_CODE)
             if (resolved != null) {
                 AppStateManager.updateResolvedPolicyInfo(resolved)
+                policyFetchError = false
+            } else {
+                policyFetchError = true
             }
+            isFetchingPolicy = false
         }
     }
 
-    val policyInfo = resolvedPolicy ?: return
+    val policyInfo = resolvedPolicy
+    if (policyInfo == null) {
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text(stringResource(R.string.privacy_policy_title)) },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isFetchingPolicy && !policyFetchError) {
+                        CircularProgressIndicator()
+                    } else {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                stringResource(R.string.gcu_content_error),
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(bottom = 12.dp)
+                            )
+                            Button(onClick = { refreshTrigger++ }) {
+                                Text(stringResource(R.string.retry))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {}, enabled = false) {
+                    Text(stringResource(R.string.continue_button))
+                }
+            }
+        )
+        return
+    }
+
+    val currentUrl = policyInfo.privacyPolicyUrl
+    val requestKey = "$currentUrl#$refreshTrigger"
 
     AlertDialog(
         onDismissRequest = { },
@@ -501,6 +631,7 @@ fun PrivacyPolicyDialog(
                 AndroidView(
                     factory = { context ->
                         WebView(context).apply {
+                            var mainFrameError = false
                             webViewClient = object : WebViewClient() {
                                 override fun onPageStarted(
                                     view: WebView?,
@@ -508,13 +639,16 @@ fun PrivacyPolicyDialog(
                                     favicon: Bitmap?
                                 ) {
                                     super.onPageStarted(view, url, favicon)
+                                    mainFrameError = false
                                     isLoading = true
                                     hasError = false
                                 }
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     super.onPageFinished(view, url)
-                                    isLoading = false
+                                    if (!mainFrameError && url != null && url != "about:blank") {
+                                        isLoading = false
+                                    }
                                 }
 
                                 override fun onReceivedError(
@@ -523,15 +657,37 @@ fun PrivacyPolicyDialog(
                                     error: WebResourceError?
                                 ) {
                                     super.onReceivedError(view, request, error)
-                                    isLoading = false
-                                    hasError = true
+                                    if (request?.isForMainFrame == true) {
+                                        mainFrameError = true
+                                        isLoading = false
+                                        hasError = true
+                                    }
+                                }
+
+                                override fun onReceivedHttpError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    errorResponse: WebResourceResponse?
+                                ) {
+                                    super.onReceivedHttpError(view, request, errorResponse)
+                                    if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 200) >= 400) {
+                                        mainFrameError = true
+                                        isLoading = false
+                                        hasError = true
+                                    }
                                 }
                             }
-                            loadUrl(policyInfo.privacyPolicyUrl)
+                            loadedRequestKey = requestKey
+                            loadUrl(currentUrl)
                         }
                     },
                     update = { webView ->
-                        webView.loadUrl(policyInfo.privacyPolicyUrl)
+                        if (loadedRequestKey != requestKey) {
+                            loadedRequestKey = requestKey
+                            isLoading = true
+                            hasError = false
+                            webView.loadUrl(currentUrl)
+                        }
                     },
                     modifier = Modifier.fillMaxSize()
                 )

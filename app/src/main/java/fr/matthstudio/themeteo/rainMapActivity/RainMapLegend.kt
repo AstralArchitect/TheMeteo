@@ -93,7 +93,7 @@ fun RainMapLegend(extended: Boolean, onChangeVisibility: () -> Unit, modifier: M
                             finalText += " to "
                             finalText += item.mm_max
                         }
-                        finalText += "mm"
+                        finalText += " mm/h"
                         Text(
                             text = finalText,
                             style = MaterialTheme.typography.labelSmall,

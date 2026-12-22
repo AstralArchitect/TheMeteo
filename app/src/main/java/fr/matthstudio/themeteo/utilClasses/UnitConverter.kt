@@ -31,9 +31,18 @@ object UnitConverter {
     fun convertTemperature(celsius: Int, to: TemperatureUnit): Int {
         return when (to) {
             TemperatureUnit.CELSIUS -> celsius
-            TemperatureUnit.FAHRENHEIT -> (celsius.toDouble() * 9.0 / 5.0).toInt() + 32
-            TemperatureUnit.KELVIN -> celsius + 273
+            TemperatureUnit.FAHRENHEIT -> (celsius.toDouble() * 9.0 / 5.0 + 32.0).roundToInt()
+            TemperatureUnit.KELVIN -> (celsius.toDouble() + 273.15).roundToInt()
         }
+    }
+
+    /**
+     * Arrondit au demi-degré le plus proche (0.5 ou entier), sans biais de -0.
+     */
+    fun snapToHalf(value: Float): Float {
+        if (!value.isFinite()) return value
+        val snapped = (value * 2f).roundToInt() / 2f
+        return if (kotlin.math.abs(snapped) < 0.25f) 0f else snapped
     }
 
     /**
@@ -48,12 +57,23 @@ object UnitConverter {
     }
 
     /**
-     * Retourne le symbole correspondant à l'unité de température avec le ° si nécéssaire
+     * Retourne le symbole correspondant à l'unité de température avec le ° si nécessaire (jamais pour K).
      */
     fun getSymbolWithDegree(unit: TemperatureUnit): String {
         return when (unit) {
             TemperatureUnit.CELSIUS -> "°C"
             TemperatureUnit.FAHRENHEIT -> "°F"
+            TemperatureUnit.KELVIN -> "K"
+        }
+    }
+
+    /**
+     * Retourne le symbole compact affiché juste après la valeur (° pour °C/°F, K sans ° pour Kelvin).
+     */
+    fun getCompactSymbol(unit: TemperatureUnit): String {
+        return when (unit) {
+            TemperatureUnit.CELSIUS -> "°"
+            TemperatureUnit.FAHRENHEIT -> "°"
             TemperatureUnit.KELVIN -> "K"
         }
     }
@@ -68,10 +88,10 @@ object UnitConverter {
                 roundingMode = RoundingMode.HALF_UP
             }
             val raw = value.toDouble()
-            if (raw.isNaN() || raw.isInfinite()) {
-                return df.format(raw)
+            if (!raw.isFinite()) {
+                return "--"
             }
-            val formatted = df.format(BigDecimal(value.toString()))
+            val formatted = df.format(BigDecimal.valueOf(raw))
             val minusZero = "${symbols.minusSign}0"
             if (formatted == minusZero) "0" else formatted
         } else {
@@ -80,7 +100,24 @@ object UnitConverter {
     }
 
     /**
+     * Formate une température déjà convertie en gardant la précision .5 ou l'entier.
+     */
+    fun formatHalfStepValue(value: Float): String {
+        if (!value.isFinite()) return "--"
+        val snapped = snapToHalf(value)
+        val roundedInt = snapped.roundToInt().let { if (it == 0) 0 else it }
+        return if (kotlin.math.abs(snapped - roundedInt) < 0.1f) {
+            roundedInt.toString()
+        } else {
+            val symbols = DecimalFormatSymbols.getInstance(Locale.getDefault())
+            DecimalFormat("0.0", symbols).format(snapped.toDouble())
+        }
+    }
+
+    /**
      * Convertit, arrondit éventuellement et formate une température avec son symbole.
+     * - Lorsque roundToInt est false : conserve le demi-degré (.5 ou entier).
+     * - Pour Kelvin : n'affiche jamais le symbole °, affiche K à la place.
      */
     fun formatTemperature(
         celsius: Float?,
@@ -89,18 +126,22 @@ object UnitConverter {
         showUnitSymbol: Boolean = true,
         showDegreeSymbol: Boolean = true
     ): String {
-        if (celsius == null) return "--"
-        
+        if (celsius == null || !celsius.isFinite()) return "--"
+
         val converted = convertTemperature(celsius, unit)
         val formatted = if (roundToInt) {
-            converted.roundToInt().toString()
+            converted.roundToInt().let { if (it == 0) 0 else it }.toString()
         } else {
-            formatValue(converted)
+            formatHalfStepValue(converted)
         }
 
-        val symbol = getSymbol(unit)
-
-        return if (showDegreeSymbol && symbol != "K") {
+        return if (unit == TemperatureUnit.KELVIN) {
+            when {
+                showUnitSymbol -> "$formatted K"
+                showDegreeSymbol -> "$formatted K"
+                else -> formatted
+            }
+        } else if (showDegreeSymbol) {
             if (showUnitSymbol) {
                 "$formatted°${getSymbol(unit)}"
             } else {
@@ -116,9 +157,25 @@ object UnitConverter {
     }
 
     /**
+     * Formate une température compacte : "20°" / "20,5°" pour °C/°F, "293 K" / "293,5 K" pour Kelvin.
+     */
+    fun formatCompactTemperature(
+        celsius: Float?,
+        unit: TemperatureUnit,
+        roundToInt: Boolean
+    ): String = formatTemperature(
+        celsius = celsius,
+        unit = unit,
+        roundToInt = roundToInt,
+        showUnitSymbol = false,
+        showDegreeSymbol = true
+    )
+
+    /**
      * Convertit une vitesse de vent de m/s vers l'unité cible (km/h ou mph).
      */
     fun convertWind(ms: Float, to: WindUnit): Float {
+        if (!ms.isFinite()) return Float.NaN
         val kph = ms * 3.6f
         return when (to) {
             WindUnit.KPH -> kph
@@ -127,11 +184,16 @@ object UnitConverter {
     }
 
     /**
-     * Formate une vitesse de vent (en m/s) avec son symbole.
+     * Formate une vitesse de vent (en m/s) avec son symbole en respectant roundToInt.
      */
-    fun formatWind(ms: Float, unit: WindUnit): String {
+    fun formatWind(ms: Float, unit: WindUnit, roundToInt: Boolean = false): String {
+        if (!ms.isFinite()) return "--"
         val converted = convertWind(ms, unit)
-        val formatted = formatValue(converted)
+        val formatted = if (roundToInt) {
+            converted.roundToInt().let { if (it == 0) 0 else it }.toString()
+        } else {
+            formatValue(converted)
+        }
         val symbol = when (unit) {
             WindUnit.KPH -> "km/h"
             WindUnit.MPH -> "mph"
@@ -143,6 +205,7 @@ object UnitConverter {
      * Convertit une direction en degrés (0-360°) en orientation cardinale (ex: S-O, N, E, etc.).
      */
     fun degreesToCardinal(degrees: Float): String {
+        if (!degrees.isFinite()) return "--"
         val normalized = (degrees % 360 + 360) % 360
         return when {
             normalized >= 337.5f || normalized < 22.5f -> "N"
@@ -170,6 +233,9 @@ fun Number.toSmartString(): String = UnitConverter.formatValue(this)
  */
 fun Number.toPrecipString(): String {
     val v = this.toDouble()
+    if (!v.isFinite()) {
+        return "--"
+    }
     if (v >= 0.02 && v < 0.1) {
         return "<${UnitConverter.formatValue(0.1)}"
     }

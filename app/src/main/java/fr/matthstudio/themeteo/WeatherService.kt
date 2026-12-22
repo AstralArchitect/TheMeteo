@@ -11,7 +11,7 @@ import fr.matthstudio.themeteo.data.CityNameDiskCache
 import fr.matthstudio.themeteo.data.LocalDateSerializer
 import fr.matthstudio.themeteo.data.LocalDateTimeSerializer
 import fr.matthstudio.themeteo.data.VigilanceDomainProvider
-import fr.matthstudio.themeteo.forecastMainActivity.toEventLocalDateTime
+import fr.matthstudio.themeteo.forecastMainActivity.toUtcLocalDateTime
 import fr.matthstudio.themeteo.proto.ExtendedForecastPointPayload
 import fr.matthstudio.themeteo.proto.ShortTermPointPayload
 import fr.matthstudio.themeteo.telemetry.TelemetryManager
@@ -633,7 +633,8 @@ class WeatherService(
         return timezoneDiskCache ?: synchronized(this) {
             timezoneDiskCache ?: CityNameDiskCache(
                 context.applicationContext,
-                fileName = "timezones_lru.json"
+                fileName = "timezones_lru.json",
+                includeLanguage = false
             ).also {
                 timezoneDiskCache = it
             }
@@ -1174,6 +1175,7 @@ class WeatherService(
             return if (cached == NO_DEPT_SENTINEL) null else cached
         }
 
+        var lookupSucceeded = true
         try {
             val domainCode = vigilanceDomainProvider.getVigilanceDomain(lat, lon)
             if (!domainCode.isNullOrBlank()) {
@@ -1184,6 +1186,7 @@ class WeatherService(
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
+            lookupSucceeded = false
             Log.e("WeatherService", "Erreur lors de la recherche spatiale du domaine de vigilance", e)
         }
 
@@ -1197,13 +1200,19 @@ class WeatherService(
                     departmentCodeCache[key] = formatted
                     Log.d("WeatherService", "Département trouvé via Météo-France Rain API : $formatted")
                     return formatted
+                } else if (rainData == null) {
+                    lookupSucceeded = false
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
+                lookupSucceeded = false
                 Log.e("WeatherService", "Erreur Météo-France Rain API", e)
             }
         }
 
+        if (lookupSucceeded) {
+            departmentCodeCache[key] = NO_DEPT_SENTINEL
+        }
         return null
     }
 
@@ -1737,7 +1746,7 @@ class WeatherService(
             val range = getRangeForMetadata(lon, lat, meta)
             val bytes = fetchRangeBytes(binUrl, range, bypassCache = attempt > 0)
             val response = ShortTermPointPayload.parseFrom(bytes)
-            val runUTC = meta.latestRunDatetimeUtc.toEventLocalDateTime(context)
+            val runUTC = meta.latestRunDatetimeUtc.toUtcLocalDateTime()
                 ?: throw IllegalStateException("Unable to get LocalDateTime from the metadata")
 
             FetchedBinaryForecast(response, runUTC, meta)
@@ -1803,7 +1812,7 @@ class WeatherService(
                     bypassCache = attempt > 0
                 )
                 val response = ExtendedForecastPointPayload.parseFrom(bytes)
-                val runUTC = meta.latestRunDatetimeUtc.toEventLocalDateTime(context)
+                val runUTC = meta.latestRunDatetimeUtc.toUtcLocalDateTime()
                     ?: throw IllegalStateException("Unable to get LocalDateTime from the metadata")
 
                 FetchedBinaryForecast(response, runUTC, meta)
@@ -1839,7 +1848,7 @@ class WeatherService(
                     bypassCache = attempt > 0
                 )
                 val response = ExtendedForecastPointPayload.parseFrom(bytes)
-                val runUTC = meta.latestRunDatetimeUtc.toEventLocalDateTime(context)
+                val runUTC = meta.latestRunDatetimeUtc.toUtcLocalDateTime()
                     ?: throw IllegalStateException("Unable to get LocalDateTime from the metadata")
 
                 FetchedBinaryForecast(response, runUTC, meta)

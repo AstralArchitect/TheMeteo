@@ -55,6 +55,12 @@ import fr.matthstudio.themeteo.data.UserSettingsRepository
 import fr.matthstudio.themeteo.data.GpsCoordinates
 import fr.matthstudio.themeteo.ui.PolicyViewerDialog
 import fr.matthstudio.themeteo.ui.theme.TheMeteoTheme
+import android.widget.Toast
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import fr.matthstudio.themeteo.notifications.NotificationHelper
+import fr.matthstudio.themeteo.widget.WidgetUtils
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.time.Duration.Companion.milliseconds
@@ -69,11 +75,12 @@ class SettingsActivity : ComponentActivity() {
         setContent {
             val userSettings by AppStateManager.userSettings.collectAsState()
             val currentWmo by AppStateManager.currentWmoCode.collectAsState()
+            val isNight by AppStateManager.isNight.collectAsState()
 
             TheMeteoTheme(
                 themeMode = userSettings?.themeMode ?: ThemeMode.FIXED,
                 currentWmoCode = currentWmo,
-                isNight = false
+                isNight = isNight
             ) {
                 SettingsScreen(userSettingsRepository = userSettingsRepository)
             }
@@ -103,6 +110,20 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val resolvedPolicy by AppStateManager.resolvedPolicyInfo.collectAsState()
+    val notificationHelper = remember(context) { NotificationHelper(context) }
+    var hasNotificationPermission by remember { mutableStateOf(notificationHelper.canPostNotifications()) }
+    var pendingNotificationToggle by remember { mutableStateOf<String?>(null) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotificationPermission = notificationHelper.canPostNotifications()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var showEnsembleDialog by remember { mutableStateOf(false) }
     var showCrashlyticsDialog by remember { mutableStateOf(false) }
@@ -120,6 +141,8 @@ fun SettingsScreen(
                 if (resolved != null) {
                     AppStateManager.updateResolvedPolicyInfo(resolved)
                     showTermsDialog = true
+                } else {
+                    Toast.makeText(context, "Impossible de charger le document hors ligne.", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -135,6 +158,8 @@ fun SettingsScreen(
                 if (resolved != null) {
                     AppStateManager.updateResolvedPolicyInfo(resolved)
                     showPrivacyDialog = true
+                } else {
+                    Toast.makeText(context, "Impossible de charger le document hors ligne.", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -143,25 +168,35 @@ fun SettingsScreen(
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
-        // Permission result handled
-    }
-
-    fun checkAndRequestNotificationPermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val status = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
-            if (status != PackageManager.PERMISSION_GRANTED) {
-                showNotificationPermissionDialog = true
+        hasNotificationPermission = notificationHelper.canPostNotifications()
+        if (isGranted && hasNotificationPermission) {
+            val target = pendingNotificationToggle
+            pendingNotificationToggle = null
+            scope.launch {
+                when (target) {
+                    "rain" -> userSettingsRepository.updateEnableRainNotifications(true)
+                    "vigilance" -> userSettingsRepository.updateEnableVigilanceNotifications(true)
+                }
             }
         } else {
-            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
-                showNotificationPermissionDialog = true
-            }
+            pendingNotificationToggle = null
+        }
+    }
+
+    fun checkAndRequestNotificationPermission(target: String) {
+        hasNotificationPermission = notificationHelper.canPostNotifications()
+        if (!hasNotificationPermission) {
+            pendingNotificationToggle = target
+            showNotificationPermissionDialog = true
         }
     }
 
     if (showNotificationPermissionDialog) {
         AlertDialog(
-            onDismissRequest = { showNotificationPermissionDialog = false },
+            onDismissRequest = {
+                showNotificationPermissionDialog = false
+                pendingNotificationToggle = null
+            },
             title = { Text(stringResource(R.string.notification_permission_title)) },
             text = { Text(stringResource(R.string.notification_permission_desc)) },
             confirmButton = {
@@ -181,7 +216,10 @@ fun SettingsScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showNotificationPermissionDialog = false }) {
+                TextButton(onClick = {
+                    showNotificationPermissionDialog = false
+                    pendingNotificationToggle = null
+                }) {
                     Text(stringResource(R.string.ensemble_warning_cancel))
                 }
             }
@@ -273,6 +311,7 @@ fun SettingsScreen(
                 onCheckedChange = { shouldRound ->
                     scope.launch {
                         userSettingsRepository.updateRoundToInt(shouldRound)
+                        WidgetUtils.updateAllWidgets(context)
                     }
                 }
             )
@@ -306,6 +345,7 @@ fun SettingsScreen(
                 onUnitSelected = { newUnit ->
                     scope.launch {
                         userSettingsRepository.updateTemperatureUnit(newUnit)
+                        WidgetUtils.updateAllWidgets(context)
                     }
                 }
             )
@@ -328,6 +368,7 @@ fun SettingsScreen(
                 onUnitSelected = { newUnit ->
                     scope.launch {
                         userSettingsRepository.updateWindUnit(newUnit)
+                        WidgetUtils.updateAllWidgets(context)
                     }
                 }
             )
@@ -337,47 +378,48 @@ fun SettingsScreen(
             DefaultScreenSetting(
                 isOn = userSettings.defaultScreen == DefaultScreen.FORECAST_MAIN,
                 onSettingChange = { isOn ->
+                    val newScreen = if (isOn) DefaultScreen.FORECAST_MAIN else DefaultScreen.DAY_CHOSER
+                    if (newScreen == userSettings.defaultScreen) return@DefaultScreenSetting
                     scope.launch {
-                        userSettingsRepository.updateDefaultActivity(if (isOn) DefaultScreen.FORECAST_MAIN else DefaultScreen.DAY_CHOSER)
-
-                        delay(500.milliseconds)
-                        
-                        val packageManager = activity?.packageManager
-                        val intent = packageManager?.getLaunchIntentForPackage(activity.packageName)
-                        val componentName = intent?.component
-                        val restartIntent = android.content.Intent.makeRestartActivityTask(componentName)
-                        activity?.startActivity(restartIntent)
-                        Runtime.getRuntime().exit(0)
+                        userSettingsRepository.updateDefaultActivity(newScreen)
+                        val restartIntent = android.content.Intent(context, LauncherActivity::class.java).apply {
+                            flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK
+                        }
+                        context.startActivity(restartIntent)
+                        activity?.finish()
                     }
                 }
             )
 
             Spacer(modifier = Modifier.height(24.dp))
 
-            FirebaseCrashlyticsSetting(
-                isChecked = userSettings.firebaseConsent == "GRANTED",
-                onCheckedChange = { granted ->
-                    if (granted) {
-                        showCrashlyticsDialog = true
-                    } else {
-                        scope.launch {
-                            userSettingsRepository.updateFirebaseConsent("DENIED")
+            if (BuildConfig.FIREBASE_ENABLED) {
+                FirebaseCrashlyticsSetting(
+                    isChecked = userSettings.firebaseConsent == "GRANTED",
+                    onCheckedChange = { granted ->
+                        if (granted) {
+                            showCrashlyticsDialog = true
+                        } else {
+                            scope.launch {
+                                userSettingsRepository.updateFirebaseConsent("DENIED")
+                            }
                         }
                     }
-                }
-            )
+                )
 
-            Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(24.dp))
+            }
 
             NotificationSetting(
                 title = stringResource(R.string.rain_notifications_title),
                 description = stringResource(R.string.rain_notifications_desc),
-                isChecked = userSettings.enableRainNotifications,
+                isChecked = userSettings.enableRainNotifications && hasNotificationPermission,
                 onCheckedChange = { enabled ->
-                    scope.launch {
-                        userSettingsRepository.updateEnableRainNotifications(enabled)
-                        if (enabled) {
-                            checkAndRequestNotificationPermission()
+                    if (enabled && !notificationHelper.canPostNotifications()) {
+                        checkAndRequestNotificationPermission("rain")
+                    } else {
+                        scope.launch {
+                            userSettingsRepository.updateEnableRainNotifications(enabled)
                         }
                     }
                 }
@@ -388,12 +430,13 @@ fun SettingsScreen(
             NotificationSetting(
                 title = stringResource(R.string.vigilance_notifications_title),
                 description = stringResource(R.string.vigilance_notifications_desc),
-                isChecked = userSettings.enableVigilanceNotifications,
+                isChecked = userSettings.enableVigilanceNotifications && hasNotificationPermission,
                 onCheckedChange = { enabled ->
-                    scope.launch {
-                        userSettingsRepository.updateEnableVigilanceNotifications(enabled)
-                        if (enabled) {
-                            checkAndRequestNotificationPermission()
+                    if (enabled && !notificationHelper.canPostNotifications()) {
+                        checkAndRequestNotificationPermission("vigilance")
+                    } else {
+                        scope.launch {
+                            userSettingsRepository.updateEnableVigilanceNotifications(enabled)
                         }
                     }
                 }

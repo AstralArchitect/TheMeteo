@@ -69,7 +69,7 @@ object WeatherModelRegistry {
         WeatherModel("gem_seamless", settingNameRaw = "GEM Seamless", sourceName = "GEM", isGlobal = true, predictionDays = 9, secondaryModelApiName = "ecmwf_ifs"),
         WeatherModel("gem_global", settingNameRaw = "GEM Global", sourceName = "GEM", isGlobal = true, predictionDays = 9, secondaryModelApiName = "gem_seamless"),
         WeatherModel("gem_regional", settingNameRaw = "GEM Regional", sourceName = "GEM", isGlobal = false, minLat = 40.0, maxLat = 60.0, minLon = -140.0, maxLon = -50.0, predictionDays = 4, secondaryModelApiName = "gem_seamless"),
-        WeatherModel("jma_gms", settingNameRaw = "JMA GSM", sourceName = "JMA", isGlobal = true, predictionDays = 10, secondaryModelApiName = "jma_seamless"),
+        WeatherModel("jma_gsm", settingNameRaw = "JMA GSM", sourceName = "JMA", isGlobal = true, predictionDays = 10, secondaryModelApiName = "jma_seamless"),
         WeatherModel("jma_msm", settingNameRaw = "JMA MSM", sourceName = "JMA", isGlobal = false, minLat = 20.0, maxLat = 50.0, minLon = 120.0, maxLon = 150.0, predictionDays = 3, secondaryModelApiName = "jma_seamless"),
         WeatherModel("jma_seamless", settingNameRaw = "JMA Seamless", sourceName = "JMA", isGlobal = true, predictionDays = 10, secondaryModelApiName = "ecmwf_ifs"),
 
@@ -82,8 +82,9 @@ object WeatherModelRegistry {
         WeatherModel("ukmo_global_ensemble_20km", settingNameRaw = "UKMO Ensemble Seamless", sourceName = "UKMO Ensemble", isGlobal = true, predictionDays = 7, isEnsemble = true),
     )
 
-    fun getModel(apiName: String, isEnsemble: Boolean = false) = 
-        models.find { it.apiName == apiName && it.isEnsemble == isEnsemble } ?: models[0]
+    fun getModel(apiName: String, isEnsemble: Boolean = false): WeatherModel =
+        models.find { it.apiName == apiName && it.isEnsemble == isEnsemble }
+            ?: if (isEnsemble) models.find { it.isEnsemble } ?: models[0] else models[0]
     
     fun getModelChain(modelName: String, isEnsemble: Boolean, enableExtension: Boolean): List<String> {
         val chain = mutableListOf<String>()

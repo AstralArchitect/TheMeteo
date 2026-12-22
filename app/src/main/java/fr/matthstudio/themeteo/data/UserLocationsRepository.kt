@@ -15,6 +15,8 @@ import kotlinx.parcelize.Parcelize
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
+import kotlin.math.abs
+
 @Parcelize
 @Serializable // Pour pouvoir le convertir en JSON et le stocker
 data class SavedLocation(
@@ -25,9 +27,13 @@ data class SavedLocation(
     val timezone: String? = null
 ) : Parcelable
 
+fun SavedLocation.sameCoordinatesAs(other: SavedLocation): Boolean =
+    abs(latitude - other.latitude) < 1e-4 && abs(longitude - other.longitude) < 1e-4
+
 class UserLocationsRepository(private val dataStore: DataStore<Preferences>) {
     // Clé pour stocker la liste en JSON
     private val LOCATIONS_KEY = stringPreferencesKey("saved_locations_json")
+    private val safeJson = Json { ignoreUnknownKeys = true }
 
     // Flow pour obtenir la liste des lieux en temps réel
     val savedLocations: Flow<List<SavedLocation>> = dataStore.data.map { preferences ->
@@ -35,7 +41,7 @@ class UserLocationsRepository(private val dataStore: DataStore<Preferences>) {
         if (jsonString != null) {
             // Utilisez un bloc try-catch pour la robustesse
             try {
-                Json.decodeFromString<List<SavedLocation>>(jsonString)
+                safeJson.decodeFromString<List<SavedLocation>>(jsonString)
             } catch (e: Exception) {
                 // En cas d'erreur de désérialisation, retournez une liste vide
                 emptyList()
@@ -45,66 +51,56 @@ class UserLocationsRepository(private val dataStore: DataStore<Preferences>) {
         }
     }
 
-    // Fonction pour ajouter un lieu
-    suspend fun addLocation(location: SavedLocation) {
-        dataStore.edit { preferences ->
-            // 1. Lire la liste actuelle
-            val currentListJson = preferences[LOCATIONS_KEY]
-            val currentList = if (currentListJson != null) {
-                try {
-                    Json.decodeFromString<List<SavedLocation>>(currentListJson)
-                } catch (e: Exception) {
-                    emptyList()
-                }
-            } else {
-                emptyList()
-            }
-
-            // 2. Vérifier si cette position exacte (lat/lon) est déjà enregistrée
-            // On compare les coordonnées plutôt que l'objet entier car le nom peut varier
-            val isDuplicateCoordinates = currentList.any {
-                it.latitude == location.latitude && it.longitude == location.longitude
-            }
-
-            if (!isDuplicateCoordinates) {
-                // 3. Gérer la collision de noms (ex: "Paris", "Paris 1", "Paris 2"...)
-                var finalName = location.name
-                var counter = 1
-
-                // Tant qu'il existe un lieu avec le même nom dans la liste
-                while (currentList.any { it.name.equals(finalName, ignoreCase = true) }) {
-                    finalName = "${location.name} $counter"
-                    counter++
-                }
-
-                // Créer la nouvelle localisation avec le nom unique
-                val locationToAdd = location.copy(name = finalName)
-
-                // 4. Ajouter et sauvegarder
-                val newList = currentList + locationToAdd
-                preferences[LOCATIONS_KEY] = Json.encodeToString(newList)
-            }
+    private fun decodeList(jsonString: String?): List<SavedLocation> {
+        if (jsonString == null) return emptyList()
+        return try {
+            safeJson.decodeFromString<List<SavedLocation>>(jsonString)
+        } catch (_: Exception) {
+            emptyList()
         }
     }
 
-    // Fonction pour supprimer un lieu
-    suspend fun removeLocation(location: SavedLocation) {
+    // Fonction pour ajouter un lieu et retourner l'entrée effectivement enregistrée (nom dédupliqué ou existante)
+    suspend fun addLocation(location: SavedLocation): SavedLocation {
+        var result: SavedLocation = location
         dataStore.edit { preferences ->
-            val currentListJson = preferences[LOCATIONS_KEY]
-            val currentList = if (currentListJson != null) {
-                try {
-                    Json.decodeFromString<List<SavedLocation>>(currentListJson)
-                } catch (e: Exception) {
-                    emptyList()
-                }
-            } else {
-                return@edit // Rien à faire si la liste est vide
+            val currentList = decodeList(preferences[LOCATIONS_KEY])
+
+            val existing = currentList.find { it.sameCoordinatesAs(location) }
+            if (existing != null) {
+                result = existing
+                return@edit
             }
 
-            // 1. Filtrer la liste pour supprimer l'élément
-            val newList = currentList.filterNot { it == location }
-            preferences[LOCATIONS_KEY] = Json.encodeToString(newList)
+            // Gérer la collision de noms (ex: "Paris", "Paris 1", "Paris 2"...)
+            val baseName = location.name.trim().ifBlank { "Lieu" }
+            var finalName = baseName
+            var counter = 1
+            while (currentList.any { it.name.equals(finalName, ignoreCase = true) }) {
+                finalName = "$baseName $counter"
+                counter++
+            }
+
+            val locationToAdd = location.copy(name = finalName)
+            result = locationToAdd
+            val newList = currentList + locationToAdd
+            preferences[LOCATIONS_KEY] = safeJson.encodeToString(newList)
         }
+        return result
+    }
+
+    // Fonction pour supprimer un lieu (tolérant aux mises à jour de fuseau horaire)
+    suspend fun removeLocation(location: SavedLocation): List<SavedLocation> {
+        var remaining: List<SavedLocation> = emptyList()
+        dataStore.edit { preferences ->
+            val currentListJson = preferences[LOCATIONS_KEY] ?: return@edit
+            val currentList = decodeList(currentListJson)
+
+            val newList = currentList.filterNot { it.sameCoordinatesAs(location) }
+            remaining = newList
+            preferences[LOCATIONS_KEY] = safeJson.encodeToString(newList)
+        }
+        return remaining
     }
 
     /**
@@ -112,31 +108,41 @@ class UserLocationsRepository(private val dataStore: DataStore<Preferences>) {
      */
     suspend fun reorderLocations(newList: List<SavedLocation>) {
         dataStore.edit { preferences ->
-            preferences[LOCATIONS_KEY] = Json.encodeToString(newList)
+            preferences[LOCATIONS_KEY] = safeJson.encodeToString(newList)
         }
     }
 
     /**
-     * Renomme une localisation existante.
+     * Renomme une localisation existante en évitant les noms vides ou doublons.
      */
-    suspend fun renameLocation(location: SavedLocation, newName: String) {
+    suspend fun renameLocation(location: SavedLocation, newName: String): SavedLocation? {
+        val trimmed = newName.trim()
+        if (trimmed.isBlank()) return null
+
+        var updated: SavedLocation? = null
         dataStore.edit { preferences ->
             val currentListJson = preferences[LOCATIONS_KEY] ?: return@edit
-            val currentList = try {
-                Json.decodeFromString<List<SavedLocation>>(currentListJson)
-            } catch (e: Exception) {
-                return@edit
+            val currentList = decodeList(currentListJson)
+
+            var finalName = trimmed
+            var counter = 1
+            while (currentList.any { !it.sameCoordinatesAs(location) && it.name.equals(finalName, ignoreCase = true) }) {
+                finalName = "$trimmed $counter"
+                counter++
             }
 
             val newList = currentList.map {
-                if (it.latitude == location.latitude && it.longitude == location.longitude) {
-                    it.copy(name = newName)
+                if (it.sameCoordinatesAs(location)) {
+                    it.copy(name = finalName).also { renamed -> updated = renamed }
                 } else {
                     it
                 }
             }
-            preferences[LOCATIONS_KEY] = Json.encodeToString(newList)
+            if (updated != null) {
+                preferences[LOCATIONS_KEY] = safeJson.encodeToString(newList)
+            }
         }
+        return updated
     }
 
     /**
@@ -145,15 +151,11 @@ class UserLocationsRepository(private val dataStore: DataStore<Preferences>) {
     suspend fun updateLocationTimezone(latitude: Double, longitude: Double, timezone: String) {
         dataStore.edit { preferences ->
             val currentListJson = preferences[LOCATIONS_KEY] ?: return@edit
-            val currentList = try {
-                Json.decodeFromString<List<SavedLocation>>(currentListJson)
-            } catch (e: Exception) {
-                return@edit
-            }
+            val currentList = decodeList(currentListJson)
 
             var changed = false
             val newList = currentList.map {
-                if (it.latitude == latitude && it.longitude == longitude && it.timezone != timezone) {
+                if (abs(it.latitude - latitude) < 1e-4 && abs(it.longitude - longitude) < 1e-4 && it.timezone != timezone) {
                     changed = true
                     it.copy(timezone = timezone)
                 } else {
@@ -161,7 +163,7 @@ class UserLocationsRepository(private val dataStore: DataStore<Preferences>) {
                 }
             }
             if (changed) {
-                preferences[LOCATIONS_KEY] = Json.encodeToString(newList)
+                preferences[LOCATIONS_KEY] = safeJson.encodeToString(newList)
             }
         }
     }

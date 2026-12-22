@@ -102,19 +102,27 @@ class DayChooserActivity : ComponentActivity() {
 
         // Instancier le viewModel
         val app = (this.application as TheMeteo)
-        weatherViewModel = WeatherViewModel(
-            weatherParser = app.container.weatherParser,
-            userLocationsRepository = app.container.userLocationsRepository,
-            userSettingsRepository = app.container.userSettingsRepository,
-            telemetryManager = app.container.telemetryManager
-        )
+        val factory = object : androidx.lifecycle.ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T {
+                return WeatherViewModel(
+                    weatherParser = app.container.weatherParser,
+                    userLocationsRepository = app.container.userLocationsRepository,
+                    userSettingsRepository = app.container.userSettingsRepository,
+                    telemetryManager = app.container.telemetryManager
+                ) as T
+            }
+        }
+        weatherViewModel = androidx.lifecycle.ViewModelProvider(this, factory)[WeatherViewModel::class.java]
         enableEdgeToEdge()
 
-        val locationExtra = intent.getStringExtra("LOCATION")
-        if (locationExtra != null) {
-            val location = WidgetUtils.deserializeLocation(locationExtra)
-            if (location != null) {
-                weatherViewModel.selectLocation(location)
+        if (savedInstanceState == null) {
+            val locationExtra = intent.getStringExtra("LOCATION")
+            if (locationExtra != null) {
+                val location = WidgetUtils.deserializeLocation(locationExtra)
+                if (location != null) {
+                    weatherViewModel.selectLocation(location)
+                }
             }
         }
         setContent {
@@ -152,6 +160,14 @@ class DayChooserActivity : ComponentActivity() {
 @Composable
 fun DayChooser(weatherViewModel: WeatherViewModel, isLauncherActivity: Boolean) {
     val context = LocalContext.current
+    val currentUserSettings by weatherViewModel.userSettings.collectAsState()
+    if (isLauncherActivity) {
+        fr.matthstudio.themeteo.forecastMainActivity.LocationPermissionHandler(
+            onRefreshLocation = { weatherViewModel.refreshLocation() },
+            backgroundLocationAsked = currentUserSettings.backgroundLocationAsked,
+            onMarkBackgroundLocationAsked = { weatherViewModel.markBackgroundLocationAsked() }
+        )
+    }
     // Collect the daily forecast and loading state from the ViewModel
     val dailyForecast by weatherViewModel.forecast.collectAsState()
 
@@ -330,11 +346,12 @@ fun DayChooser(weatherViewModel: WeatherViewModel, isLauncherActivity: Boolean) 
                     var i = 0
                     while (i < data.size) {
                         val current = data[i]
-                        if ((current.scenario?.percentage ?: 100) < 100) {
+                        val isLongTermSynoptic = !current.scenarios.isNullOrEmpty()
+                        if (isLongTermSynoptic) {
                             list.add(listOf(current))
                             i++
                         } else {
-                            if (i + 1 < data.size && (data[i + 1].scenario?.percentage ?: 100) == 100) {
+                            if (i + 1 < data.size && data[i + 1].scenarios.isNullOrEmpty()) {
                                 list.add(listOf(current, data[i + 1]))
                                 i += 2
                             } else {
@@ -410,8 +427,8 @@ fun DayChooser(weatherViewModel: WeatherViewModel, isLauncherActivity: Boolean) 
                                     )
                                 }
                             }
-                            // Add an empty space if the row has only one item that is deterministic
-                            if (rowItems.size == 1 && (rowItems.first().scenario?.percentage ?: 100) == 100) {
+                            // Add an empty space if the row has only one item that is not long-term synoptic
+                            if (rowItems.size == 1 && rowItems.first().scenarios.isNullOrEmpty()) {
                                 Spacer(modifier = Modifier.weight(1f))
                             }
                         }
@@ -502,7 +519,7 @@ fun SingleDailyForecastCard(
                                     color = if (isMainScenario && scenario.maxTemperature == maxOfAll) Color.Red else Color.Unspecified
                                 )
                             ) {
-                                append(UnitConverter.formatTemperature(scenario.maxTemperature, settings.temperatureUnit, true, showUnitSymbol = false))
+                                append(UnitConverter.formatCompactTemperature(scenario.maxTemperature, settings.temperatureUnit, settings.roundToInt))
                             }
                             append(" / ")
                             withStyle(
@@ -511,7 +528,7 @@ fun SingleDailyForecastCard(
                                     color = if (isMainScenario && scenario.minTemperature == minOfAll) Color(0xFF2196F3) else Color.Unspecified
                                 )
                             ) {
-                                append(UnitConverter.formatTemperature(scenario.minTemperature, settings.temperatureUnit, true, showUnitSymbol = false))
+                                append(UnitConverter.formatCompactTemperature(scenario.minTemperature, settings.temperatureUnit, settings.roundToInt))
                             }
                         }
 
@@ -584,7 +601,7 @@ fun SingleDailyForecastCard(
                             color = if (dayReading.maxTemperature == maxOfAll) Color.Red else Color.Unspecified
                         )
                     ) {
-                        append(UnitConverter.formatTemperature(dayReading.maxTemperature, settings.temperatureUnit, true, showUnitSymbol = false))
+                        append(UnitConverter.formatCompactTemperature(dayReading.maxTemperature, settings.temperatureUnit, settings.roundToInt))
                     }
                     append(" / ")
                     withStyle(
@@ -593,7 +610,7 @@ fun SingleDailyForecastCard(
                             color = if (dayReading.minTemperature == minOfAll) Color(0xFF2196F3) else Color.Unspecified
                         )
                     ) {
-                        append(UnitConverter.formatTemperature(dayReading.minTemperature, settings.temperatureUnit, true, showUnitSymbol = false))
+                        append(UnitConverter.formatCompactTemperature(dayReading.minTemperature, settings.temperatureUnit, settings.roundToInt))
                     }
                 }
                 val precipitationText = buildAnnotatedString {
@@ -615,7 +632,7 @@ fun SingleDailyForecastCard(
                             fontWeight = FontWeight.Bold
                         )
                     ) {
-                        append(UnitConverter.formatWind(dayReading.maxWindSpeed, settings.windUnit))
+                        append(UnitConverter.formatWind(dayReading.maxWindSpeed, settings.windUnit, settings.roundToInt))
                     }
                 }
 

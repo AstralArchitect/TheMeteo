@@ -30,25 +30,25 @@ fun round(value: Float): Float {
 }
 
 fun Double.roundToInt(): Int {
-    if (isNaN()) throw IllegalArgumentException("Cannot round NaN value.")
+    if (isNaN()) return 0
     if (this >= Int.MAX_VALUE.toDouble()) return Int.MAX_VALUE
     if (this <= Int.MIN_VALUE.toDouble()) return Int.MIN_VALUE
     return round(this).toInt()
 }
 
 fun Float.roundToInt(): Int {
-    if (isNaN()) throw IllegalArgumentException("Cannot round NaN value.")
+    if (isNaN()) return 0
     return toDouble().roundToInt()
 }
 
 fun Double.roundToLong(): Long {
-    if (isNaN()) throw IllegalArgumentException("Cannot round NaN value.")
+    if (isNaN()) return 0L
     if (this >= Long.MAX_VALUE.toDouble()) return Long.MAX_VALUE
     if (this <= Long.MIN_VALUE.toDouble()) return Long.MIN_VALUE
     return round(this).toLong()
 }
 
 fun Float.roundToLong(): Long {
-    if (isNaN()) throw IllegalArgumentException("Cannot round NaN value.")
+    if (isNaN()) return 0L
     return toDouble().roundToLong()
 }

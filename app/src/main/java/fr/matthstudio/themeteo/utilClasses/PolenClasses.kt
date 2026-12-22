@@ -45,7 +45,7 @@ data class PollenTypeInfo(
  * Informations sur une plante spécifique (ex: OLIVE, ALDER).
  */
 @Serializable
-class PlantInfo(
+data class PlantInfo(
     val code: String, // ex: "BIRCH"
     val displayName: String? = null,
     val inSeason: Boolean? = null,

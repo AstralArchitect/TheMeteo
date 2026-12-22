@@ -28,8 +28,15 @@ import fr.matthstudio.themeteo.R
 import fr.matthstudio.themeteo.TheMeteo
 import fr.matthstudio.themeteo.forecastMainActivity.SimpleWeatherWord
 import fr.matthstudio.themeteo.forecastMainActivity.getLottieIconPath
+import androidx.glance.appwidget.updateAll
+import androidx.glance.unit.ColorProvider
+import fr.matthstudio.themeteo.AppStateManager
+import fr.matthstudio.themeteo.utilClasses.FullSunCalculator
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import java.time.LocalDateTime
+import java.time.ZoneId
 
 object WidgetUtils {
 
@@ -273,6 +280,66 @@ object WidgetUtils {
         if (manager.getGlanceIds(WeatherWidget::class.java).contains(glanceId)) {
             WeatherWidget().update(context, glanceId)
         }
+    }
+
+    fun updateAllWidgets(context: Context) {
+        val app = context.applicationContext as? TheMeteo ?: return
+        app.applicationScope.launch {
+            try {
+                WeatherWidget().updateAll(app)
+                DailyWeatherWidget().updateAll(app)
+                TodayTomorrowWeatherWidget().updateAll(app)
+            } catch (e: Exception) {
+                Log.e("WidgetUtils", "Error updating all widgets", e)
+            }
+        }
+    }
+
+    @android.annotation.SuppressLint("RestrictedApi")
+    fun ColorProvider.withAlpha(context: Context, alpha: Float): ColorProvider {
+        val clamped = alpha.coerceIn(0f, 1f)
+        val dayConfig = android.content.res.Configuration(context.resources.configuration).apply {
+            uiMode = (uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                android.content.res.Configuration.UI_MODE_NIGHT_NO
+        }
+        val nightConfig = android.content.res.Configuration(context.resources.configuration).apply {
+            uiMode = (uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                android.content.res.Configuration.UI_MODE_NIGHT_YES
+        }
+        val dayColor = this.getColor(context.createConfigurationContext(dayConfig)).copy(alpha = clamped)
+        val nightColor = this.getColor(context.createConfigurationContext(nightConfig)).copy(alpha = clamped)
+        return androidx.glance.color.ColorProvider(day = dayColor, night = nightColor)
+    }
+
+    fun computeIsNightForLocation(latitude: Double?, longitude: Double?, timezone: String?): Boolean {
+        if (latitude == null || longitude == null) return AppStateManager.isNight.value
+        val zoneId = timezone?.let {
+            runCatching { ZoneId.of(it) }.getOrNull()
+        } ?: ZoneId.systemDefault()
+        return try {
+            val now = LocalDateTime.now(zoneId)
+            val dailySun = FullSunCalculator(latitude, longitude, zoneId).getDailySunData(now.toLocalDate())
+            when {
+                dailySun.isPolarDay -> false
+                dailySun.isPolarNight -> true
+                else -> now.isBefore(dailySun.sunrise) || now.isAfter(dailySun.sunset)
+            }
+        } catch (e: Exception) {
+            AppStateManager.isNight.value
+        }
+    }
+
+    fun wmoSeverityRank(wmo: Int): Int = when (wmo) {
+        in 95..99 -> 9 // Thunderstorms
+        66, 67, 75, 86 -> 8 // Freezing rain / heavy snow
+        63, 65, 73, 81, 82, 85 -> 7 // Moderate/heavy rain, snow, showers
+        68, 69, 71, 77, 83, 84 -> 6 // Sleet / light snow
+        61, 80 -> 5 // Light rain / light shower
+        in 51..57 -> 4 // Drizzle
+        45, 48 -> 3 // Fog
+        in 1..3 -> 2 // Clouds
+        0 -> 1 // Clear
+        else -> 0
     }
 }
 

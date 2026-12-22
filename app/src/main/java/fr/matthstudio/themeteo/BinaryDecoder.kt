@@ -561,14 +561,9 @@ object BinaryDecoder {
             ZoneId.of("UTC")
         )
 
-        val medSteps = payload.mediumTermStepsList.map { parseMediumTermStep(it, midnightUTC) }
-        val zoneId = ZoneId.systemDefault()
-        val midnightLocal = LocalDateTime.now(zoneId).toLocalDate().atStartOfDay()
-
-        val filteredMedSteps = medSteps.filter { step ->
-            val stepLocal = step.time.atZone(ZoneId.of("UTC")).withZoneSameInstant(zoneId).toLocalDateTime()
-            !stepLocal.isBefore(midnightLocal)
-        }.sortedBy { it.time }
+        val medSteps = payload.mediumTermStepsList
+            .map { parseMediumTermStep(it, midnightUTC) }
+            .sortedBy { it.time }
 
         val longTermDays = mutableListOf<DailySynopticForecastUI>()
         for (i in payload.longTermDaysList) {
@@ -582,7 +577,7 @@ object BinaryDecoder {
             latitude = payload.latitude,
             longitude = payload.longitude,
             runHour = runUTC,
-            mediumTermSteps = filteredMedSteps,
+            mediumTermSteps = medSteps,
             longTermDays = longTermDays,
             mediumTermDailyPrecipitation = if (version >= 4) emptyList() else payload.mediumTermDailyPrecipitationList
         )
