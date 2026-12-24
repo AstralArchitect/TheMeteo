@@ -89,6 +89,11 @@
             android:exported="false"
             android:label="RainMapActivity"
             android:theme="@style/AppTheme.Compose" />
+        <activity
+            android:name=".utilsActivities.ThemePreviewActivity"
+            android:exported="true"
+            android:label="@string/seasonal_themes_preview_title"
+            android:theme="@style/AppTheme.Compose" />
 
         <receiver android:name=".widget.WeatherWidgetReceiver"
             android:exported="true">

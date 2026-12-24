@@ -361,4 +361,8 @@
     <string name="tomorrow_full">Demain</string>
     <string name="feels_like_short">Ressenti</string>
     <string name="period_afternoon_short">Après-m.</string>
+
+    <!-- Aperçu des thèmes saisonniers -->
+    <string name="seasonal_themes_preview_title">Aperçu des thèmes festifs</string>
+    <string name="seasonal_themes_preview_desc">Tester les designs de fêtes (Noël, Halloween, Nouvel An…) avec les vrais composants de l\'application.</string>
 </resources>

@@ -387,4 +387,8 @@
     <string name="tomorrow_full">Tomorrow</string>
     <string name="feels_like_short">Feels like</string>
     <string name="period_afternoon_short">Aft.</string>
+
+    <!-- Seasonal Themes Preview -->
+    <string name="seasonal_themes_preview_title">Seasonal Themes Preview</string>
+    <string name="seasonal_themes_preview_desc">Test holiday designs (Christmas, Halloween, New Year, etc.) with real app components.</string>
 </resources>
