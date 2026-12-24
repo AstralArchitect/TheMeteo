@@ -92,7 +92,12 @@ import fr.matthstudio.themeteo.data.SynopticScenarioUI
 import fr.matthstudio.themeteo.data.WindUnit
 import fr.matthstudio.themeteo.dayChoserActivity.DayChooserActivity
 import fr.matthstudio.themeteo.dayGraphsActivity.DayGraphsActivity
+import fr.matthstudio.themeteo.dayGraphsActivity.GenericGraphGlobal
 import fr.matthstudio.themeteo.dayGraphsActivity.GraphType
+import fr.matthstudio.themeteo.dayGraphsActivity.WeatherIconGraphGlobal
+import fr.matthstudio.themeteo.ui.theme.LocalSeasonalTheme
+import fr.matthstudio.themeteo.ui.theme.SeasonalCardOverlay
+import fr.matthstudio.themeteo.ui.theme.seasonalCardBorder
 import fr.matthstudio.themeteo.utilClasses.AirQualityUI
 import fr.matthstudio.themeteo.utilClasses.FullSunData
 import fr.matthstudio.themeteo.utilClasses.PollenUI
@@ -295,18 +300,37 @@ fun BlurredBackground(state: SimpleWeatherWord?, isNight: Boolean = false) {
 
 @Composable
 fun HourlyForecastCard(hourlyForecast: WeatherDataState, context: Context, viewModel: WeatherViewModel) {
+    val userSettings by viewModel.userSettings.collectAsState()
+    val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
+
+    HourlyForecastCardContent(
+        hourlyForecast = hourlyForecast,
+        userSettings = userSettings,
+        isBatterySaverActive = isBatterySaverActive,
+        onCardClick = {
+            if (hourlyForecast is WeatherDataState.SuccessShortTermHourly) {
+                val intent = Intent(context, DayGraphsActivity::class.java).apply {
+                    putExtra("START_DATE_TIME", LocalDateTime.now().withMinute(0).withSecond(0).withNano(0))
+                }
+                context.startActivity(intent)
+            }
+        }
+    )
+}
+
+@Composable
+fun HourlyForecastCardContent(
+    hourlyForecast: WeatherDataState,
+    userSettings: UserSettings,
+    isBatterySaverActive: Boolean,
+    onCardClick: () -> Unit = {}
+) {
     var variable: ChosenVar by remember { mutableStateOf(ChosenVar.TEMPERATURE) }
     BentoCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = 16.dp)
-            .clickable(enabled = hourlyForecast is WeatherDataState.SuccessShortTermHourly, onClick = {
-                val intent = Intent(context, DayGraphsActivity::class.java).apply {
-                    putExtra("START_DATE_TIME", LocalDateTime.now().withMinute(0).withSecond(0).withNano(0))
-                    putExtra("IS_ROLLING_24H", true)
-                }
-                context.startActivity(intent)
-            })
+            .clickable(enabled = hourlyForecast is WeatherDataState.SuccessShortTermHourly, onClick = onCardClick)
     ) {
         Column(
             modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 0.dp)
@@ -392,44 +416,48 @@ fun HourlyForecastCard(hourlyForecast: WeatherDataState, context: Context, viewM
                 }
             }
 
-            val userSettings by viewModel.userSettings.collectAsState()
             val tempUnit = userSettings.temperatureUnit
             val windUnit = userSettings.windUnit
+            val roundToInt = userSettings.roundToInt
             when (variable) {
-                ChosenVar.TEMPERATURE -> GenericGraph(
-                    viewModel,
-                    tempUnit,
-                    windUnit,
-                    GraphType.TEMP,
-                    Color(0xFFFFF176),
+                ChosenVar.TEMPERATURE -> GenericGraphGlobal(
+                    fullForecast = hourlyForecast,
+                    roundToInt = roundToInt,
+                    temperatureUnit = tempUnit,
+                    windUnit = windUnit,
+                    graphType = GraphType.TEMP,
+                    graphColor = Color(0xFFFFF176),
                     scrollState = scrollState
                 )
 
-                ChosenVar.APPARENT_TEMPERATURE -> GenericGraph(
-                    viewModel,
-                    tempUnit,
-                    windUnit,
-                    GraphType.A_TEMP,
-                    Color(0xFFFFB300),
+                ChosenVar.APPARENT_TEMPERATURE -> GenericGraphGlobal(
+                    fullForecast = hourlyForecast,
+                    roundToInt = roundToInt,
+                    temperatureUnit = tempUnit,
+                    windUnit = windUnit,
+                    graphType = GraphType.A_TEMP,
+                    graphColor = Color(0xFFFFB300),
                     scrollState = scrollState
                 )
 
-                ChosenVar.PRECIPITATION -> GenericGraph(
-                    viewModel,
-                    tempUnit,
-                    windUnit,
-                    GraphType.PRECIPITATION,
-                    Color(0xFF039BE5),
+                ChosenVar.PRECIPITATION -> GenericGraphGlobal(
+                    fullForecast = hourlyForecast,
+                    roundToInt = false,
+                    temperatureUnit = tempUnit,
+                    windUnit = windUnit,
+                    graphType = GraphType.PRECIPITATION,
+                    graphColor = Color(0xFF039BE5),
                     valueRange = 0f..3f,
                     scrollState = scrollState
                 )
 
-                ChosenVar.WIND -> GenericGraph(
-                    viewModel,
-                    tempUnit,
-                    windUnit,
-                    GraphType.WIND_SPEED,
-                    Color(0xFF7CB342),
+                ChosenVar.WIND -> GenericGraphGlobal(
+                    fullForecast = hourlyForecast,
+                    roundToInt = roundToInt,
+                    temperatureUnit = tempUnit,
+                    windUnit = windUnit,
+                    graphType = GraphType.WIND_SPEED,
+                    graphColor = Color(0xFF7CB342),
                     scrollState = scrollState
                 )
             }
@@ -439,8 +467,14 @@ fun HourlyForecastCard(hourlyForecast: WeatherDataState, context: Context, viewM
                 scrollState = scrollState
             )
 
-            if (variable != ChosenVar.WIND)
-                WeatherIconGraph(viewModel, null, scrollState = scrollState, iconSize = 70.dp)
+            if (variable != ChosenVar.WIND) {
+                WeatherIconGraphGlobal(
+                    forecast = hourlyForecast,
+                    scrollState = scrollState,
+                    userSettings = userSettings,
+                    isBatterySaverActive = isBatterySaverActive
+                )
+            }
 
             Row(
                 modifier = Modifier
@@ -2166,14 +2200,21 @@ fun RainWithinHourCard(viewModel: WeatherViewModel) {
 
 @Composable
 fun BentoCard(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, content: @Composable () -> Unit) {
+    val seasonalTheme = LocalSeasonalTheme.current
     Surface(
         modifier = if (onClick != null) modifier.clickable { onClick() } else modifier,
         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.9f),
         shape = RoundedCornerShape(28.dp),
         tonalElevation = 12.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+        border = seasonalCardBorder(seasonalTheme, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
     ) {
-        content()
+        Box {
+            content()
+            SeasonalCardOverlay(
+                seasonalTheme = seasonalTheme,
+                modifier = Modifier.matchParentSize()
+            )
+        }
     }
 }
 

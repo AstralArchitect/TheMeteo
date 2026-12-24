@@ -104,6 +104,8 @@ import fr.matthstudio.themeteo.WeatherDataState
 import fr.matthstudio.themeteo.rainMapActivity.RadarPreviewData
 import fr.matthstudio.themeteo.rainMapActivity.RainMapActivity
 import fr.matthstudio.themeteo.data.BentoCardType
+import fr.matthstudio.themeteo.ui.theme.LocalSeasonalTheme
+import fr.matthstudio.themeteo.ui.theme.SeasonalTopGarland
 import fr.matthstudio.themeteo.ui.theme.TheMeteoTheme
 import fr.matthstudio.themeteo.utilClasses.MapUtils
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
@@ -517,6 +519,13 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                 .background(Color.Black.copy(alpha = 0.05f))
         )
 
+        SeasonalTopGarland(
+            seasonalTheme = LocalSeasonalTheme.current,
+            animate = !isBatterySaverActive,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+        )
+
         PullToRefreshBox(
             modifier = Modifier.fillMaxSize(),
             onRefresh = { viewModel.refresh(force = true) },
@@ -660,156 +669,37 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                     }
 
                     item {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 16.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            if (isLauncherActivity) {
-                                Row(
-                                    modifier = Modifier
-                                        .clickable { showLocationSheet = true },
-                                ) {
-                                    Icon(
-                                        Icons.Default.LocationOn,
-                                        contentDescription = null,
-                                        tint = Color.White
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = when (val loc = selectedLocation) {
-                                            is LocationIdentifier.CurrentUserLocation -> currentCityName ?: stringResource(
-                                                R.string.current_location
-                                            )
-
-                                            is LocationIdentifier.Saved -> loc.location.name
-                                        },
-                                        style = MaterialTheme.typography.titleLarge.copy(color = Color.White),
-                                    )
-                                    if (selectedLocation is LocationIdentifier.CurrentUserLocation) {
-                                        Spacer(Modifier.width(8.dp))
-                                        Surface(
-                                            modifier = Modifier.align(Alignment.CenterVertically),
-                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f),
-                                            shape = RoundedCornerShape(4.dp)
-                                        ) {
-                                            Text(
-                                                text = "GPS",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                                            )
-                                        }
-                                    }
-                                    Icon(
-                                        Icons.Default.ArrowDropDown,
-                                        contentDescription = null,
-                                        tint = Color.White
-                                    )
-                                }
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                if (hourlyForecast !is WeatherDataState.SuccessShortTermHourly)
-                                    return@Row
-
-                                val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
-
-                                LottieWeatherIcon(
-                                    iconPath = getLottieIconPath(
-                                        finalWeatherState.word ?: SimpleWeatherWord.SUNNY, isNight
-                                    ),
-                                    animate = (userSettings.enableAnimatedIcons == true) && !isBatterySaverActive,
-                                    modifier = Modifier.size(120.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                val steps = (hourlyForecast as WeatherDataState.SuccessShortTermHourly).data
-                                val locZone = viewModel.sunData.collectAsState().value?.zoneId ?: ZoneId.systemDefault()
-                                val now = LocalDateTime.now(locZone).withMinute(0).withSecond(0).withNano(0)
-                                val currentStep = steps.find { it.time.withMinute(0).withSecond(0).withNano(0) == now }
-                                    ?: steps.minByOrNull {
-                                        abs(
-                                            Duration.between(it.time, now).toMinutes()
-                                        )
-                                    }
-                                    ?: steps.firstOrNull() ?: return@Row
-
-                                val isCurrentMissing = currentStep.isMissingData
-                                val temperature = currentStep.temperature
-                                val tempUnit = userSettings.temperatureUnit
-                                val roundToInt = userSettings.roundToInt
-                                val tempConverted = UnitConverter.convertTemperature(temperature, tempUnit)
-                                val (intPart, decPart) = if (isCurrentMissing) {
-                                    "--" to ""
-                                } else if (roundToInt) {
-                                    val iv = tempConverted.roundToInt().let { if (it == 0) 0 else it }
-                                    iv.toString() to ""
-                                } else {
-                                    val snapped = UnitConverter.snapToHalf(tempConverted)
-                                    val isNeg = snapped < 0f
-                                    val absVal = abs(snapped)
-                                    val whole = floor(absVal + 1e-4f).toInt()
-                                    val hasHalf = abs(absVal - whole - 0.5f) < 0.25f
-                                    val sep = DecimalFormatSymbols.getInstance(Locale.getDefault()).decimalSeparator
-                                    val iPart = (if (isNeg) "-" else "") + whole.toString()
-                                    val dPart = if (hasHalf) "${sep}5" else ""
-                                    iPart to dPart
-                                }
-                                val unitSlotText = if (tempUnit == TemperatureUnit.KELVIN) {
-                                    if (decPart.isNotEmpty()) "$decPart K" else "K"
-                                } else {
-                                    if (decPart.isNotEmpty()) "$decPart°" else "°"
-                                }
-
-                                Row(
-                                    verticalAlignment = Alignment.Top
-                                ) {
-                                    Text(
-                                        text = intPart,
-                                        style = MaterialTheme.typography.displayLarge.copy(
-                                            fontSize = 104.sp,
-                                            fontWeight = FontWeight.Medium
-                                        ),
-                                        color = Color.White
-                                    )
-                                    if (!isCurrentMissing) {
-                                        Text(
-                                            text = unitSlotText,
-                                            style = MaterialTheme.typography.displayLarge.copy(
-                                                fontSize = if (decPart.isNotEmpty()) 48.sp else if (tempUnit == TemperatureUnit.KELVIN) 52.sp else 64.sp,
-                                                fontWeight = FontWeight.Medium
-                                            ),
-                                            color = Color.White,
-                                            modifier = Modifier.padding(top = 12.dp)
-                                        )
-                                    }
-                                }
-                            }
-                            Text(
-                                text = description,
-                                style = MaterialTheme.typography.titleLarge,
-                                color = Color.White.copy(alpha = 0.9f)
-                            )
-                            val validShortSteps = (hourlyForecast as? WeatherDataState.SuccessShortTermHourly)?.data?.filterNot { it.isMissingData }
-                            val max = validShortSteps?.maxOfOrNull { it.temperature }
-                            val min = validShortSteps?.minOfOrNull { it.temperature }
-                            max?.let { maxVal ->
-                                val tempUnit = userSettings.temperatureUnit
-                                val roundToInt = userSettings.roundToInt
-                                Text(
-                                    text = stringResource(
-                                        R.string.max_min_24h,
-                                        UnitConverter.formatTemperature(maxVal, tempUnit, roundToInt),
-                                        UnitConverter.formatTemperature(min, tempUnit, roundToInt)
-                                    ),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = Color.White.copy(alpha = 0.9f)
-                                )
-                            }
+                        val steps = (hourlyForecast as? WeatherDataState.SuccessShortTermHourly)?.data
+                        val validSteps = steps?.filterNot { it.isMissingData }
+                        val currentStep = validSteps?.let { list ->
+                            val now = LocalDateTime.now().withMinute(0).withSecond(0).withNano(0)
+                            list.find { it.time.withMinute(0).withSecond(0).withNano(0) == now }
+                                ?: list.minByOrNull { abs(Duration.between(it.time, now).toMinutes()) }
+                                ?: list.firstOrNull()
                         }
+                        val cityLabel = when (val loc = selectedLocation) {
+                            is LocationIdentifier.CurrentUserLocation -> currentCityName ?: stringResource(R.string.current_location)
+                            is LocationIdentifier.Saved -> loc.location.name
+                        }
+                        val maxTemp = validSteps?.maxOfOrNull { it.temperature }
+                        val minTemp = validSteps?.minOfOrNull { it.temperature }
+                        val isBatterySaver by AppStateManager.isBatterySaverActive.collectAsState()
+
+                        WeatherHeroSection(
+                            cityName = cityLabel,
+                            isGps = selectedLocation is LocationIdentifier.CurrentUserLocation,
+                            showLocationHeader = isLauncherActivity,
+                            onLocationClick = { showLocationSheet = true },
+                            weatherWord = finalWeatherState.word ?: SimpleWeatherWord.SUNNY,
+                            isNight = isNight,
+                            animateIcon = (userSettings?.enableAnimatedIcons == true) && !isBatterySaver,
+                            temperatureCelsius = currentStep?.temperature,
+                            minTempCelsius = minTemp,
+                            maxTempCelsius = maxTemp,
+                            description = description,
+                            temperatureUnit = userSettings?.temperatureUnit ?: TemperatureUnit.CELSIUS,
+                            roundToInt = userSettings?.roundToInt ?: true
+                        )
                     }
 
                     item {
@@ -1118,6 +1008,132 @@ fun RainMapPreviewCard(
                     color = Color.White.copy(alpha = 0.8f)
                 )
             }
+        }
+    }
+}
+
+@Composable
+fun WeatherHeroSection(
+    cityName: String,
+    isGps: Boolean,
+    showLocationHeader: Boolean,
+    onLocationClick: () -> Unit,
+    weatherWord: SimpleWeatherWord,
+    isNight: Boolean,
+    animateIcon: Boolean,
+    temperatureCelsius: Float?,
+    minTempCelsius: Float?,
+    maxTempCelsius: Float?,
+    description: String,
+    temperatureUnit: TemperatureUnit = TemperatureUnit.CELSIUS,
+    roundToInt: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(bottom = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        if (showLocationHeader) {
+            Row(
+                modifier = Modifier.clickable { onLocationClick() },
+            ) {
+                Icon(
+                    Icons.Default.LocationOn,
+                    contentDescription = null,
+                    tint = Color.White
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = cityName,
+                    style = MaterialTheme.typography.titleLarge.copy(color = Color.White),
+                )
+                if (isGps) {
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        modifier = Modifier.align(Alignment.CenterVertically),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f),
+                        shape = RoundedCornerShape(4.dp)
+                    ) {
+                        Text(
+                            text = "GPS",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+                Icon(
+                    Icons.Default.ArrowDropDown,
+                    contentDescription = null,
+                    tint = Color.White
+                )
+            }
+        }
+        if (temperatureCelsius != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                LottieWeatherIcon(
+                    iconPath = getLottieIconPath(weatherWord, isNight),
+                    animate = animateIcon,
+                    modifier = Modifier.size(120.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+
+                val tempConverted = UnitConverter.convertTemperature(temperatureCelsius, temperatureUnit)
+                val isInteger = abs(tempConverted - tempConverted.roundToInt()) < 0.1f
+                val intPart = if (isInteger) tempConverted.roundToInt().toString() else floor(tempConverted).toInt().toString()
+                val decPart = if (!isInteger) ",5" else ""
+
+                Row(
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Text(
+                        text = intPart,
+                        style = MaterialTheme.typography.displayLarge.copy(
+                            fontSize = 104.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = Color.White
+                    )
+                    Text(
+                        text = if (!isInteger) "${decPart}°" else "°",
+                        style = MaterialTheme.typography.displayLarge.copy(
+                            fontSize = if (!isInteger) 48.sp else 64.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = Color.White,
+                        modifier = Modifier.padding(top = 12.dp)
+                    )
+                }
+            }
+        }
+        Text(
+            text = description,
+            style = MaterialTheme.typography.titleLarge,
+            color = Color.White.copy(alpha = 0.9f)
+        )
+        maxTempCelsius?.let { max ->
+            Text(
+                text = "Max : ${
+                    UnitConverter.formatTemperature(
+                        max,
+                        temperatureUnit,
+                        roundToInt
+                    )
+                } - Min : ${
+                    UnitConverter.formatTemperature(
+                        minTempCelsius,
+                        temperatureUnit,
+                        roundToInt
+                    )
+                }",
+                style = MaterialTheme.typography.titleMedium,
+                color = Color.White.copy(alpha = 0.9f)
+            )
         }
     }
 }

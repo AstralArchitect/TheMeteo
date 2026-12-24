@@ -408,4 +408,8 @@
     <!-- Missing / uninitialized history data -->
     <string name="data_unavailable">Data unavailable</string>
     <string name="missing_history_banner">Some past hours have no available history (marked as \"--\" on the graphs).</string>
+
+    <!-- Seasonal Themes Preview -->
+    <string name="seasonal_themes_preview_title">Seasonal Themes Preview</string>
+    <string name="seasonal_themes_preview_desc">Test holiday designs (Christmas, Halloween, New Year, etc.) with real app components.</string>
 </resources>
