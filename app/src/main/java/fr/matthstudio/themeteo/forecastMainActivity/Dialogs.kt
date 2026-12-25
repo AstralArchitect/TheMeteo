@@ -120,6 +120,7 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import fr.matthstudio.themeteo.utilClasses.roundToInt
+import kotlin.time.Duration.Companion.milliseconds
 
 @Preview()
 @Composable
@@ -138,6 +139,21 @@ fun AirQualityDetailsDialog(viewModel: WeatherViewModel, onDismiss: () -> Unit) 
 
     val visibleState = remember { MutableTransitionState(false).apply { targetState = true } }
     val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
+
+    fun animateAndDismiss() {
+        visibleState.targetState = false
+    }
+
+    LaunchedEffect(visibleState.isIdle, visibleState.currentState, visibleState.targetState) {
+        if (visibleState.isIdle && !visibleState.currentState && !visibleState.targetState) {
+            onDismiss()
+        }
+    }
+
+    BackHandler(enabled = visibleState.targetState) {
+        animateAndDismiss()
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -146,7 +162,10 @@ fun AirQualityDetailsDialog(viewModel: WeatherViewModel, onDismiss: () -> Unit) 
                     alpha = 0.6f
                 )
             )
-            .clickable { onDismiss() },
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { animateAndDismiss() },
         contentAlignment = Alignment.Center
     ) {
         AnimatedVisibility(
@@ -478,7 +497,7 @@ fun AirQualityDetailsDialog(viewModel: WeatherViewModel, onDismiss: () -> Unit) 
                     }
 
                     Button(
-                        onClick = onDismiss,
+                        onClick = { animateAndDismiss() },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp)
                     ) {
@@ -497,7 +516,7 @@ fun SunMoonDetailsDialog(viewModel: WeatherViewModel, onDismiss: () -> Unit) {
     LaunchedEffect(Unit) {
         viewModel.recalculateSunMoonNow(onlyCurrentPosition = false)
         while (isActive) {
-            delay(1000L)
+            delay(1000L.milliseconds)
             viewModel.recalculateSunMoonNow(onlyCurrentPosition = true)
         }
     }
@@ -822,6 +841,20 @@ fun VigilanceDetailsDialog(vigilanceData: VigilanceInfos, onDismiss: () -> Unit)
     val todayParis = remember { LocalDate.now(parisZone) }
     val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
 
+    fun animateAndDismiss() {
+        visibleState.targetState = false
+    }
+
+    LaunchedEffect(visibleState.isIdle, visibleState.currentState, visibleState.targetState) {
+        if (visibleState.isIdle && !visibleState.currentState && !visibleState.targetState) {
+            onDismiss()
+        }
+    }
+
+    BackHandler(enabled = visibleState.targetState) {
+        animateAndDismiss()
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -830,7 +863,10 @@ fun VigilanceDetailsDialog(vigilanceData: VigilanceInfos, onDismiss: () -> Unit)
                     alpha = 0.6f
                 )
             )
-            .clickable { onDismiss() },
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { animateAndDismiss() },
         contentAlignment = Alignment.Center
     ) {
         AnimatedVisibility(
@@ -960,7 +996,7 @@ fun VigilanceDetailsDialog(vigilanceData: VigilanceInfos, onDismiss: () -> Unit)
                             }
                         }
 
-                        TextButton(onClick = onDismiss) {
+                        TextButton(onClick = { animateAndDismiss() }) {
                             Text(stringResource(R.string.close))
                         }
                     }

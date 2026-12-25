@@ -2095,7 +2095,7 @@ fun SunMoonCompass(viewModel: WeatherViewModel) {
                     )
                 }
 
-                // Current Sun Position (drawn only when above horizon)
+                // Current Sun Position
                 if (sunPos.elevation >= 0.0) {
                     drawAzimuthPointer(
                         center,
@@ -2103,6 +2103,16 @@ fun SunMoonCompass(viewModel: WeatherViewModel) {
                         sunPos.azimuth,
                         color = Color(0xFFFFD700),
                         iconRadius = 8.dp.toPx()
+                    )
+                } else {
+                    // Keep only the glow effect when under the horizon to see where the celestial body is
+                    drawAzimuthPointer(
+                        center,
+                        radius * cos(sunPos.elevation * (PI / 180.0)).toFloat(),
+                        sunPos.azimuth,
+                        color = Color(0xFFFFD700),
+                        iconRadius = 8.dp.toPx(),
+                        glowOnly = true
                     )
                 }
 
@@ -2114,6 +2124,15 @@ fun SunMoonCompass(viewModel: WeatherViewModel) {
                         moonPos.azimuth,
                         color = Color(0xFFB0C4DE),
                         iconRadius = 6.dp.toPx()
+                    )
+                } else {
+                    drawAzimuthPointer(
+                        center,
+                        radius * cos(moonPos.elevation * (PI / 180.0)).toFloat(),
+                        moonPos.azimuth,
+                        color = Color(0xFFB0C4DE),
+                        iconRadius = 6.dp.toPx(),
+                        glowOnly = true
                     )
                 }
             }
@@ -2207,7 +2226,8 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawAzimuthPointer(
     length: Float,
     azimuth: Double,
     color: Color,
-    iconRadius: Float
+    iconRadius: Float,
+    glowOnly: Boolean = false
 ) {
     val rad = (azimuth - 90) * (PI / 180.0)
     val pointerEnd = Offset(
@@ -2215,18 +2235,20 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawAzimuthPointer(
         center.y + length * sin(rad).toFloat()
     )
 
-    drawLine(
-        color = color,
-        start = center,
-        end = pointerEnd,
-        strokeWidth = 2.dp.toPx()
-    )
+    if (!glowOnly) {
+        drawLine(
+            color = color,
+            start = center,
+            end = pointerEnd,
+            strokeWidth = 2.dp.toPx()
+        )
 
-    drawCircle(
-        color = color,
-        radius = iconRadius,
-        center = pointerEnd
-    )
+        drawCircle(
+            color = color,
+            radius = iconRadius,
+            center = pointerEnd
+        )
+    }
 
     // Add glow
     drawCircle(

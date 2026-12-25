@@ -72,16 +72,16 @@ enum class SeasonalTheme(
             val day = date.dayOfMonth
             val easterDate = calculateEasterDate(date.year)
             return when {
-                // Noël : du 1er au 26 décembre (Avent jusqu'à la Saint-Étienne)
-                month == Month.DECEMBER && day in 1..26 -> CHRISTMAS
+                // Noël : du 6 au 28 décembre (Avent jusqu'à la Saint-Étienne)
+                month == Month.DECEMBER && day in 6..28 -> CHRISTMAS
                 // Nouvel An : du 31 décembre au 3 janvier
                 (month == Month.DECEMBER && day == 31) || (month == Month.JANUARY && day in 1..3) -> NEW_YEAR
                 // Saint-Valentin : du 12 au 15 février
                 month == Month.FEBRUARY && day in 12..15 -> VALENTINES
                 // Pâques : du Vendredi Saint (J-2) au Lundi de Pâques (J+1), calculé dynamiquement chaque année
                 !date.isBefore(easterDate.minusDays(2)) && !date.isAfter(easterDate.plusDays(1)) -> SPRING_EASTER
-                // Halloween : du 25 octobre au 1er novembre
-                (month == Month.OCTOBER && day in 25..31) || (month == Month.NOVEMBER && day == 1) -> HALLOWEEN
+                // Halloween : du 25 octobre au 3 novembre
+                (month == Month.OCTOBER && day in 25..31) || (month == Month.NOVEMBER && day in 1..3) -> HALLOWEEN
                 else -> NONE
             }
         }

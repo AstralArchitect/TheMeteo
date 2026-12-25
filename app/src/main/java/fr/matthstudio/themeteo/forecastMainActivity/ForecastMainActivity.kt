@@ -796,6 +796,23 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                     }
                 }
 
+            }
+        }
+
+        SeasonalTopGarland(
+            seasonalTheme = LocalSeasonalTheme.current,
+            animate = !isBatterySaverActive,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .zIndex(10f)
+        )
+
+        if (showAirQualityDialog || showVigilanceDialog || showSunMoonDialog) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(20f)
+            ) {
                 if (showAirQualityDialog) {
                     AirQualityDetailsDialog(viewModel, onDismiss = { showAirQualityDialog = false })
                 }
@@ -813,36 +830,28 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                 if (showSunMoonDialog) {
                     SunMoonDetailsDialog(viewModel, onDismiss = { showSunMoonDialog = false })
                 }
-
-                val shouldShowPolicyUpdateDialog by viewModel.shouldShowPolicyUpdateDialog.collectAsState()
-                if (shouldShowPolicyUpdateDialog) {
-                    PolicyUpdateDialog(
-                        onAccept = { viewModel.acceptPolicyUpdates() }
-                    )
-                }
-
-                val isForcedUpdateRequired by AppStateManager.isForcedUpdateRequired.collectAsState()
-                if (isForcedUpdateRequired) {
-                    val context = LocalContext.current
-                    val scope = rememberCoroutineScope()
-                    ForcedUpdateDialog(
-                        onUpdateClick = {
-                            scope.launch {
-                                AppUpdateHelper.promptUpdateIfAvailable(context)
-                            }
-                        }
-                    )
-                }
             }
         }
 
-        SeasonalTopGarland(
-            seasonalTheme = LocalSeasonalTheme.current,
-            animate = !isBatterySaverActive,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .zIndex(10f)
-        )
+        val shouldShowPolicyUpdateDialog by viewModel.shouldShowPolicyUpdateDialog.collectAsState()
+        if (shouldShowPolicyUpdateDialog) {
+            PolicyUpdateDialog(
+                onAccept = { viewModel.acceptPolicyUpdates() }
+            )
+        }
+
+        val isForcedUpdateRequired by AppStateManager.isForcedUpdateRequired.collectAsState()
+        if (isForcedUpdateRequired) {
+            val context = LocalContext.current
+            val scope = rememberCoroutineScope()
+            ForcedUpdateDialog(
+                onUpdateClick = {
+                    scope.launch {
+                        AppUpdateHelper.promptUpdateIfAvailable(context)
+                    }
+                }
+            )
+        }
     }
 }
 
