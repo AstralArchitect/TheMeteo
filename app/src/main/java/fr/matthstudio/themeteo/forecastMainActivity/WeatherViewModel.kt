@@ -146,66 +146,49 @@ class WeatherViewModel(
      */
     val isLocationPermissionGranted: StateFlow<Boolean> = AppStateManager.isLocationPermissionGranted
 
+    private val _optimisticBentoCardsOrder = MutableStateFlow<List<BentoCardType>?>(null)
+
     /**
-     * Expose l'ordre des cartes Bento.
+     * Expose l'ordre des cartes Bento avec mise à jour optimiste pour éviter
+     * tout clignotement entre le relâchement du drag et la persistance DataStore.
      */
-    val bentoCardsOrder: StateFlow<List<BentoCardType>> = userSettingsRepository.bentoCardsOrder.map { savedOrder: List<BentoCardType> ->
-        val currentEntries = BentoCardType.entries
-        val result = savedOrder.toMutableList()
-        
-        // Ajouter les cartes manquantes
-        val missing = currentEntries.filter { it !in result }
-        missing.forEach { missingCard ->
-            if (missingCard == BentoCardType.RAIN_RADAR) {
-                val sunIndex = result.indexOf(BentoCardType.SUN_DETAILS)
-                if (sunIndex != -1) result.add(sunIndex, missingCard) else result.add(missingCard)
-            } else if (missingCard == BentoCardType.RAIN_WITHIN_HOUR) {
-                val vigilanceIndex = result.indexOf(BentoCardType.VIGILANCE)
-                if (vigilanceIndex != -1) result.add(vigilanceIndex + 1, missingCard) else result.add(missingCard)
+    val bentoCardsOrder: StateFlow<List<BentoCardType>> = combine(
+        userSettingsRepository.bentoCardsOrder,
+        _optimisticBentoCardsOrder
+    ) { savedOrder, optimisticOrder ->
+        val isFoss = BuildConfig.BUILD_TYPE == "foss"
+        val normalizedSaved = BentoCardType.normalizeOrder(savedOrder, isFoss)
+        if (optimisticOrder != null) {
+            val normalizedOptimistic = BentoCardType.normalizeOrder(optimisticOrder, isFoss)
+            if (normalizedSaved == normalizedOptimistic) {
+                _optimisticBentoCardsOrder.compareAndSet(optimisticOrder, null)
+                normalizedSaved
             } else {
-                result.add(missingCard)
+                normalizedOptimistic
             }
+        } else {
+            normalizedSaved
         }
-
-        // Supprimer le radar en mode FOSS
-        if (BuildConfig.BUILD_TYPE == "foss") {
-            result.remove(BentoCardType.RAIN_RADAR)
-        }
-
-        // Forcer VIGILANCE à 0
-        val vIdx = result.indexOf(BentoCardType.VIGILANCE)
-        if (vIdx != 0 && vIdx != -1) {
-            result.removeAt(vIdx)
-            result.add(0, BentoCardType.VIGILANCE)
-        }
-
-        // Forcer RAIN_WITHIN_HOUR à 1 (juste après VIGILANCE)
-        val rIdx = result.indexOf(BentoCardType.RAIN_WITHIN_HOUR)
-        if (rIdx != 1 && rIdx != -1) {
-            result.removeAt(rIdx)
-            result.add(1, BentoCardType.RAIN_WITHIN_HOUR)
-        }
-
-        // Forcer ADDITIONAL_INFOS à la fin
-        val aIdx = result.indexOf(BentoCardType.ADDITIONAL_INFOS)
-        if (aIdx != -1 && aIdx != result.size - 1) {
-            result.removeAt(aIdx)
-            result.add(BentoCardType.ADDITIONAL_INFOS)
-        }
-
-        result.toList()
-    }.stateIn(
+    }.distinctUntilChanged().stateIn(
         viewModelScope,
         SharingStarted.Eagerly,
-        BentoCardType.entries
+        BentoCardType.normalizeOrder(BentoCardType.entries, BuildConfig.BUILD_TYPE == "foss")
     )
 
     /**
-     * Met à jour l'ordre des cartes Bento.
+     * Met à jour l'ordre des cartes Bento de manière optimiste puis persiste dans DataStore.
      */
     fun updateBentoCardsOrder(newOrder: List<BentoCardType>) {
+        val normalized = BentoCardType.normalizeOrder(newOrder, BuildConfig.BUILD_TYPE == "foss")
+        _optimisticBentoCardsOrder.value = normalized
         viewModelScope.launch {
-            userSettingsRepository.updateBentoCardsOrder(newOrder)
+            try {
+                userSettingsRepository.updateBentoCardsOrder(normalized)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                Log.e("WeatherViewModel", "Erreur lors de la sauvegarde de l'ordre des cartes", e)
+                _optimisticBentoCardsOrder.compareAndSet(normalized, null)
+            }
         }
     }
 

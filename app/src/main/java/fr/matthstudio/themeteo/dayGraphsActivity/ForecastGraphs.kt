@@ -416,6 +416,10 @@ fun GenericGraphGlobal(
             }
             var minValue = finitePlots.minOrNull() ?: 0.0
 
+            if (isBarChart) {
+                minValue = minValue.coerceAtMost(0.0)
+            }
+
             if (valueRange != null) {
                 maxValue = maxValue.coerceAtLeast(valueRange.endInclusive.toDouble())
                 minValue = minValue.coerceAtMost(valueRange.start.toDouble())
@@ -1108,12 +1112,13 @@ fun MediumTermTripleLineGraph(
                 .height(contentHeight)
         ) {
             val xPadding = 20.dp.toPx()
-            val yPadding = 28.dp.toPx()
+            val yPaddingTop = 26.dp.toPx()
+            val yPaddingBottom = (if (isExpertMode) 38.dp else 28.dp).toPx()
             val xStep = (size.width - 2 * xPadding) / (steps.size - 1).coerceAtLeast(1)
-            val yScale = (size.height - 2 * yPadding) / range
+            val yScale = (size.height - (yPaddingTop + yPaddingBottom)) / range
 
             fun getY(value: Float): Float {
-                return size.height - yPadding - ((value - minVal) * yScale)
+                return size.height - yPaddingBottom - ((value - minVal) * yScale)
             }
 
             val p90Path = Path()
@@ -1189,17 +1194,18 @@ fun MediumTermTripleLineGraph(
                 )
             }
 
-            val p50TextPx = 13.5.dp.toPx()
-            val sideTextPx = 10.dp.toPx()
-            val dateTextPx = 12.dp.toPx()
-            val minYGap = 11.dp.toPx()
-            val y90Offset = 4.dp.toPx()
+            val p50TextPx = 17.dp.toPx()
+            val sideTextPx = 13.dp.toPx()
+            val dateTextPx = 17.dp.toPx()
+            val minYGap = 15.dp.toPx()
+            val y90Offset = 5.dp.toPx()
             val y50Offset = 6.dp.toPx()
-            val y10Offset = 10.dp.toPx()
+            val y10Offset = 14.dp.toPx()
             val timeBaselineY = size.height - 6.dp.toPx()
             val dotRadiusP50 = 2.5.dp.toPx()
             val dotRadiusSide = 1.8.dp.toPx()
-            val topFloor = sideTextPx + 2.dp.toPx()
+            val sideTopFloor = sideTextPx + 2.dp.toPx()
+            val p50TopFloor = p50TextPx + 2.dp.toPx()
 
             drawIntoCanvas { canvas ->
                 val p50Paint = Paint().apply {
@@ -1244,12 +1250,12 @@ fun MediumTermTripleLineGraph(
                         drawCircle(p10Color, radius = dotRadiusSide, center = Offset(x, y10))
                     }
 
-                    val y90Text = (y90 - y90Offset).coerceAtLeast(topFloor)
+                    val y90Text = (y90 - y90Offset).coerceAtLeast(sideTopFloor)
                     var y50Text = y50 - y50Offset
                     if (isExpertMode && y50Text < y90Text + minYGap) {
                         y50Text = y90Text + minYGap
                     }
-                    y50Text = y50Text.coerceAtLeast(topFloor)
+                    y50Text = y50Text.coerceAtLeast(p50TopFloor)
                     var y10Text = y10 + y10Offset
                     if (y10Text < y50Text + minYGap) {
                         y10Text = y50Text + minYGap

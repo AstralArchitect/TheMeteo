@@ -26,8 +26,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,6 +42,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -62,6 +61,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -82,13 +82,13 @@ import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
@@ -262,7 +262,6 @@ fun BentoCardContent(
 @Composable
 fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: Boolean) {
     val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
     val hourlyForecast by viewModel.next24hForecast.collectAsState()
     val dailyForecast by viewModel.dailyForecast.collectAsState()
     val isNight by viewModel.isNight.collectAsState()
@@ -525,110 +524,39 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
             isRefreshing = isRefreshing
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                val lazyListState = androidx.compose.foundation.lazy.rememberLazyListState()
-                var draggedItemKey by remember { mutableStateOf<String?>(null) }
-                var isActivelyDragging by remember { mutableStateOf(false) }
-                var draggingOffset by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
-                val coroutineScope = rememberCoroutineScope()
-                val density = androidx.compose.ui.platform.LocalDensity.current.density
+                val lazyListState = rememberLazyListState()
                 var tempOrder by remember { mutableStateOf(bentoCardsOrder) }
-                val currentOrder by androidx.compose.runtime.rememberUpdatedState(tempOrder)
 
-                LaunchedEffect(bentoCardsOrder, isActivelyDragging) {
-                    if (!isActivelyDragging) {
+                val reorderState = rememberBentoReorderState(
+                    lazyListState = lazyListState,
+                    currentOrder = tempOrder,
+                    isCardDraggable = { cardType -> cardType.isReorderable(isRadarAvailable) },
+                    onMove = { fromIndex, toIndex ->
+                        tempOrder = BentoReorderEngine.moveCard(tempOrder, fromIndex, toIndex)
+                    },
+                    onCommit = {
+                        viewModel.updateBentoCardsOrder(tempOrder)
+                    },
+                    onRevert = {
+                        tempOrder = bentoCardsOrder
+                    }
+                )
+
+                LaunchedEffect(bentoCardsOrder, reorderState.isBusy) {
+                    if (!reorderState.isBusy) {
                         tempOrder = bentoCardsOrder
                     }
                 }
 
-                // Shared swap logic to be called on drag and auto-scroll
-                val checkAndSwap: () -> Unit = {
-                    val key = draggedItemKey
-                    if (key != null) {
-                        val layoutInfo = lazyListState.layoutInfo
-                        val visibleItems = layoutInfo.visibleItemsInfo
-                        val draggedItemInfo = visibleItems.find { it.key == key }
-                        
-                        if (draggedItemInfo != null) {
-                            val currentIndex = currentOrder.indexOfFirst { it.name == key }
-                            
-                            // Prevent double swaps and layout state de-syncs by verifying 
-                            // the visible layout order of draggable items matches our state.
-                            val visibleDraggableItems = visibleItems.filter { item -> currentOrder.any { it.name == item.key } }
-                            val visibleDraggableKeys = visibleDraggableItems.map { it.key }
-                            val currentOrderVisibleKeys = currentOrder.map { it.name }.filter { it in visibleDraggableKeys }
-                            
-                            if (visibleDraggableKeys == currentOrderVisibleKeys && currentIndex != -1) {
-
-                                val draggedItemCenter = draggedItemInfo.offset + draggedItemInfo.size / 2 + draggingOffset
-
-                                val targetItem = visibleItems.find { item ->
-                                    val targetIndex = currentOrder.indexOfFirst { it.name == item.key }
-                                    val isTargetDraggable = item.size > 0 &&
-                                            item.key != BentoCardType.VIGILANCE.name &&
-                                            item.key != BentoCardType.RAIN_WITHIN_HOUR.name &&
-                                            item.key != BentoCardType.ADDITIONAL_INFOS.name
-                                    item.key != key && targetIndex != -1 && isTargetDraggable &&
-                                            if (targetIndex > currentIndex) draggedItemCenter > item.offset + item.size / 2
-                                            else draggedItemCenter < item.offset + item.size / 2
-                                }
-
-                                if (targetItem != null) {
-                                    val targetIndex = currentOrder.indexOfFirst { it.name == targetItem.key }
-                                    if (targetIndex != -1) {
-                                        // Compensate for layout shift immediately, synchronously
-                                        draggingOffset += (draggedItemInfo.offset - targetItem.offset)
-                                        
-                                        tempOrder = currentOrder.toMutableList().apply {
-                                            add(targetIndex, removeAt(currentIndex))
-                                        }
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Auto-scroll logic when dragging near edges
-                LaunchedEffect(draggedItemKey, isActivelyDragging) {
-                    while (draggedItemKey != null && isActivelyDragging) {
-                        val layoutInfo = lazyListState.layoutInfo
-                        val draggedItemInfo = layoutInfo.visibleItemsInfo.find { it.key == draggedItemKey }
-
-                        if (draggedItemInfo != null) {
-                            val viewPortTop = layoutInfo.viewportStartOffset
-                            val viewPortBottom = layoutInfo.viewportEndOffset
-                            val draggedItemTop = draggedItemInfo.offset + draggingOffset
-                            val draggedItemBottom = draggedItemTop + draggedItemInfo.size
-
-                            val scrollThreshold = 60f * density
-                            var scrollAmount = 0f
-
-                            if (draggedItemTop < viewPortTop + scrollThreshold) {
-                                val diff = viewPortTop + scrollThreshold - draggedItemTop
-                                scrollAmount = -(diff / 8f).coerceIn(1f * density, 10f * density)
-                            } else if (draggedItemBottom > viewPortBottom - scrollThreshold) {
-                                val diff = draggedItemBottom - (viewPortBottom - scrollThreshold)
-                                scrollAmount = (diff / 8f).coerceIn(1f * density, 10f * density)
-                            }
-
-                            if (scrollAmount != 0f) {
-                                val consumed = lazyListState.scrollBy(scrollAmount)
-                                // CRITICAL: Keep item perfectly under finger during auto-scroll
-                                draggingOffset += consumed
-                                // Only update layout offsets, do NOT call checkAndSwap directly here.
-                                // We wait for the next frame's layout pass to avoid state de-syncs.
-                            }
-                        }
-                        androidx.compose.runtime.withFrameNanos { } // Loop perfectly synced with display refresh rate
-                    }
-                }
+                val moveUpLabel = stringResource(R.string.move_card_up)
+                val moveDownLabel = stringResource(R.string.move_card_down)
 
                 LazyColumn(
                     state = lazyListState,
                     modifier = Modifier
                         .fillMaxSize()
-                        .blur(dynamicBlur),
+                        .blur(dynamicBlur)
+                        .bentoDragReorder(reorderState),
                     contentPadding = PaddingValues(
                         top = 40.dp,
                         start = 16.dp,
@@ -702,14 +630,35 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                     }
 
                     items(tempOrder, key = { it.name }) { cardType ->
-                        val isDragged = draggedItemKey == cardType.name
-                        val scale by animateFloatAsState(if (isDragged) 1.03f else 1f, label = "scale")
-                        val elevation by animateDpAsState(if (isDragged) 12.dp else 0.dp, label = "elevation")
+                        val isDragged = reorderState.draggedKey == cardType.name
+                        val isActivelyDragged = isDragged && reorderState.isActivelyDragging
+                        val scale by animateFloatAsState(
+                            targetValue = if (isActivelyDragged) 1.03f else 1f,
+                            label = "scale"
+                        )
+                        val elevation by animateDpAsState(
+                            targetValue = if (isActivelyDragged) 12.dp else 0.dp,
+                            label = "elevation"
+                        )
 
-                        val isDraggable = cardType != BentoCardType.VIGILANCE &&
-                                cardType != BentoCardType.RAIN_WITHIN_HOUR &&
-                                cardType != BentoCardType.ADDITIONAL_INFOS &&
-                                (cardType != BentoCardType.RAIN_RADAR || isRadarAvailable)
+                        val isDraggable = cardType.isReorderable(isRadarAvailable)
+                        val cardIndex = tempOrder.indexOf(cardType)
+                        val moveUpTarget = if (isDraggable) {
+                            BentoReorderEngine.findAdjacentReorderIndex(
+                                order = tempOrder,
+                                currentIndex = cardIndex,
+                                direction = -1,
+                                isCardDraggable = { it.isReorderable(isRadarAvailable) }
+                            )
+                        } else null
+                        val moveDownTarget = if (isDraggable) {
+                            BentoReorderEngine.findAdjacentReorderIndex(
+                                order = tempOrder,
+                                currentIndex = cardIndex,
+                                direction = 1,
+                                isCardDraggable = { it.isReorderable(isRadarAvailable) }
+                            )
+                        } else null
 
                         Box(
                             modifier = Modifier
@@ -719,79 +668,65 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                                 .graphicsLayer {
                                     scaleX = scale
                                     scaleY = scale
-                                    shadowElevation = elevation.toPx()
                                     if (isDragged) {
-                                        translationY = draggingOffset
+                                        translationY = reorderState.translationYFor(cardType.name)
                                     }
                                 }
                                 .then(
                                     if (isDraggable) {
-                                        Modifier.pointerInput(Unit) {
-                                            detectDragGesturesAfterLongPress(
-                                                onDragStart = {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    draggingOffset = 0f
-                                                    draggedItemKey = cardType.name
-                                                    isActivelyDragging = true
-                                                },
-                                                onDrag = { change, dragAmount ->
-                                                    change.consume()
-                                                    draggingOffset += dragAmount.y
-                                                    checkAndSwap()
-                                                },
-                                                onDragEnd = {
-                                                    viewModel.updateBentoCardsOrder(tempOrder)
-                                                    isActivelyDragging = false
-                                                    val capturedKey = draggedItemKey
-                                                    coroutineScope.launch {
-                                                        androidx.compose.animation.core.animate(
-                                                            initialValue = draggingOffset,
-                                                            targetValue = 0f
-                                                        ) { value, _ ->
-                                                            if (draggedItemKey == capturedKey) {
-                                                                draggingOffset = value
-                                                            }
-                                                        }
-                                                        if (draggedItemKey == capturedKey) {
-                                                            draggedItemKey = null
-                                                        }
+                                        Modifier.semantics {
+                                            val actions = mutableListOf<CustomAccessibilityAction>()
+                                            if (moveUpTarget != null) {
+                                                actions.add(
+                                                    CustomAccessibilityAction(moveUpLabel) {
+                                                        val updated = BentoReorderEngine.moveCard(
+                                                            tempOrder,
+                                                            cardIndex,
+                                                            moveUpTarget
+                                                        )
+                                                        tempOrder = updated
+                                                        viewModel.updateBentoCardsOrder(updated)
+                                                        true
                                                     }
-                                                },
-                                                onDragCancel = {
-                                                    tempOrder = bentoCardsOrder // Revert
-                                                    isActivelyDragging = false
-                                                    val capturedKey = draggedItemKey
-                                                    coroutineScope.launch {
-                                                        androidx.compose.animation.core.animate(
-                                                            initialValue = draggingOffset,
-                                                            targetValue = 0f
-                                                        ) { value, _ ->
-                                                            if (draggedItemKey == capturedKey) {
-                                                                draggingOffset = value
-                                                            }
-                                                        }
-                                                        if (draggedItemKey == capturedKey) {
-                                                            draggedItemKey = null
-                                                        }
+                                                )
+                                            }
+                                            if (moveDownTarget != null) {
+                                                actions.add(
+                                                    CustomAccessibilityAction(moveDownLabel) {
+                                                        val updated = BentoReorderEngine.moveCard(
+                                                            tempOrder,
+                                                            cardIndex,
+                                                            moveDownTarget
+                                                        )
+                                                        tempOrder = updated
+                                                        viewModel.updateBentoCardsOrder(updated)
+                                                        true
                                                     }
-                                                }
-                                            )
+                                                )
+                                            }
+                                            if (actions.isNotEmpty()) {
+                                                customActions = actions
+                                            }
                                         }
-                                    } else Modifier
+                                    } else {
+                                        Modifier
+                                    }
                                 )
                         ) {
-                            BentoCardContent(
-                                cardType,
-                                viewModel,
-                                hourlyForecast,
-                                dailyForecast,
-                                latestRadarPreview,
-                                context,
-                                isLauncherActivity,
-                                { showSunMoonDialog = true },
-                                { showAirQualityDialog = true },
-                                { showVigilanceDialog = true }
-                            )
+                            CompositionLocalProvider(LocalBentoCardDragElevation provides elevation) {
+                                BentoCardContent(
+                                    cardType,
+                                    viewModel,
+                                    hourlyForecast,
+                                    dailyForecast,
+                                    latestRadarPreview,
+                                    context,
+                                    isLauncherActivity,
+                                    { showSunMoonDialog = true },
+                                    { showAirQualityDialog = true },
+                                    { showVigilanceDialog = true }
+                                )
+                            }
                         }
                     }
                 }

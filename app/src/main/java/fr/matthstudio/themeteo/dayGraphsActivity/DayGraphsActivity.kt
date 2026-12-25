@@ -159,8 +159,6 @@ class DayGraphsActivity : ComponentActivity() {
 fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initialScenarioIndex: Int = 0) {
 
     val forecast by viewModel.hourlyForecast.collectAsState()
-    val availableDaysState by viewModel.availableDays.collectAsState()
-    val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
     val scrollState = rememberScrollState()
     val userSettings by viewModel.userSettings.collectAsState()
     val settings = userSettings ?: return
@@ -171,12 +169,18 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
 
     val hasScrolled = remember { mutableStateOf(false) }
     val density = LocalDensity.current
-    val contentWidth = if (forecast is WeatherDataState.SuccessShortTermHourly) {
-        (forecast as WeatherDataState.SuccessShortTermHourly).data.size * 52.dp
-    } else if (forecast is WeatherDataState.SuccessMediumTermHourly) {
-        (forecast as WeatherDataState.SuccessMediumTermHourly).data.size * 65.dp
-    } else {
-        1250.dp
+    val contentWidth = when (forecast) {
+        is WeatherDataState.SuccessShortTermHourly -> {
+            (forecast as WeatherDataState.SuccessShortTermHourly).data.size * 52.dp
+        }
+
+        is WeatherDataState.SuccessMediumTermHourly -> {
+            (forecast as WeatherDataState.SuccessMediumTermHourly).data.size * 65.dp
+        }
+
+        else -> {
+            1250.dp
+        }
     }
 
     LaunchedEffect(currentStartDateTime) {
@@ -384,6 +388,7 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                                         graphType = GraphType.SNOWFALL,
                                         graphColor = Color(0xFFFFFFFF),
                                         scrollState = scrollState,
+                                        valueRange = 0f..3f,
                                         contentWidth = contentWidth
                                     )
                                     Spacer(modifier = Modifier.height(16.dp))
@@ -643,6 +648,7 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                                         windUnit = settings.windUnit,
                                         graphType = GraphType.SNOWFALL,
                                         graphColor = Color(0xFFFFFFFF),
+                                        valueRange = 0f..3f,
                                         scrollState = scrollState,
                                         contentWidth = contentWidth,
                                     )

@@ -419,4 +419,8 @@
     <string name="seasonal_greeting_new_year">Happy New Year!</string>
     <string name="seasonal_greeting_valentines">Happy Valentine\'s Day!</string>
     <string name="seasonal_greeting_spring_easter">Happy Easter!</string>
+
+    <!-- Bento card reordering accessibility actions -->
+    <string name="move_card_up">Move card up</string>
+    <string name="move_card_down">Move card down</string>
 </resources>

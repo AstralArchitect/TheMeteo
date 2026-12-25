@@ -56,6 +56,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -2201,13 +2202,17 @@ fun RainWithinHourCard(viewModel: WeatherViewModel) {
     }
 }
 
+val LocalBentoCardDragElevation = compositionLocalOf { 0.dp }
+
 @Composable
 fun BentoCard(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, content: @Composable () -> Unit) {
+    val dragElevation = LocalBentoCardDragElevation.current
     Surface(
         modifier = if (onClick != null) modifier.clickable { onClick() } else modifier,
         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.9f),
         shape = RoundedCornerShape(28.dp),
         tonalElevation = 12.dp,
+        shadowElevation = dragElevation,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
     ) {
         Box {

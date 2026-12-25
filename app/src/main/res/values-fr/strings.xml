@@ -393,4 +393,8 @@
     <string name="seasonal_greeting_new_year">Bonne année !</string>
     <string name="seasonal_greeting_valentines">Joyeuse Saint-Valentin !</string>
     <string name="seasonal_greeting_spring_easter">Joyeuses Pâques !</string>
+
+    <!-- Actions d'accessibilité pour la réorganisation des cartes Bento -->
+    <string name="move_card_up">Monter la carte</string>
+    <string name="move_card_down">Descendre la carte</string>
 </resources>
