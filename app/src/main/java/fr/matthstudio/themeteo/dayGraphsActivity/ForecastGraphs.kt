@@ -943,7 +943,7 @@ fun WeatherIconGraphGlobal(
     scrollState: ScrollState = rememberScrollState(),
     userSettings: UserSettings,
     isBatterySaverActive: Boolean,
-    contentWidth: Dp,
+    contentWidth: Dp = 1250.dp,
     iconSize: Dp? = null,
     showPairsOnly: Boolean = false
 ) {

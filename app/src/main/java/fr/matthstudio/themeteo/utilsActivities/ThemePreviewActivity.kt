@@ -226,13 +226,6 @@ private fun ThemePreviewScreen(
                         .background(Color.Black.copy(alpha = 0.05f))
                 )
 
-                // Guirlande / décoration festive supérieure (n'affecte pas le fond ni les boutons)
-                SeasonalTopGarland(
-                    seasonalTheme = selectedTheme,
-                    animate = true,
-                    modifier = Modifier.align(Alignment.TopCenter)
-                )
-
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
@@ -359,6 +352,15 @@ private fun ThemePreviewScreen(
                         )
                     }
                 }
+
+                // Guirlande / décoration festive supérieure toujours au-dessus du contenu
+                SeasonalTopGarland(
+                    seasonalTheme = selectedTheme,
+                    animate = true,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .zIndex(10f)
+                )
 
                 // Barre flottante de sélection des thèmes (repliable pour les captures d'écran)
                 AnimatedVisibility(

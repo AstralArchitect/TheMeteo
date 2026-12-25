@@ -519,13 +519,6 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                 .background(Color.Black.copy(alpha = 0.05f))
         )
 
-        SeasonalTopGarland(
-            seasonalTheme = LocalSeasonalTheme.current,
-            animate = !isBatterySaverActive,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-        )
-
         PullToRefreshBox(
             modifier = Modifier.fillMaxSize(),
             onRefresh = { viewModel.refresh(force = true) },
@@ -671,8 +664,9 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                     item {
                         val steps = (hourlyForecast as? WeatherDataState.SuccessShortTermHourly)?.data
                         val validSteps = steps?.filterNot { it.isMissingData }
-                        val currentStep = validSteps?.let { list ->
-                            val now = LocalDateTime.now().withMinute(0).withSecond(0).withNano(0)
+                        val locZone = viewModel.sunData.collectAsState().value?.zoneId ?: ZoneId.systemDefault()
+                        val currentStep = steps?.let { list ->
+                            val now = LocalDateTime.now(locZone).withMinute(0).withSecond(0).withNano(0)
                             list.find { it.time.withMinute(0).withSecond(0).withNano(0) == now }
                                 ?: list.minByOrNull { abs(Duration.between(it.time, now).toMinutes()) }
                                 ?: list.firstOrNull()
@@ -692,13 +686,14 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                             onLocationClick = { showLocationSheet = true },
                             weatherWord = finalWeatherState.word ?: SimpleWeatherWord.SUNNY,
                             isNight = isNight,
-                            animateIcon = (userSettings?.enableAnimatedIcons == true) && !isBatterySaver,
+                            animateIcon = userSettings.enableAnimatedIcons && !isBatterySaver,
                             temperatureCelsius = currentStep?.temperature,
+                            isCurrentMissing = currentStep?.isMissingData == true,
                             minTempCelsius = minTemp,
                             maxTempCelsius = maxTemp,
                             description = description,
-                            temperatureUnit = userSettings?.temperatureUnit ?: TemperatureUnit.CELSIUS,
-                            roundToInt = userSettings?.roundToInt ?: true
+                            temperatureUnit = userSettings.temperatureUnit,
+                            roundToInt = userSettings.roundToInt
                         )
                     }
 
@@ -840,6 +835,14 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                 }
             }
         }
+
+        SeasonalTopGarland(
+            seasonalTheme = LocalSeasonalTheme.current,
+            animate = !isBatterySaverActive,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .zIndex(10f)
+        )
     }
 }
 
@@ -1027,6 +1030,7 @@ fun WeatherHeroSection(
     description: String,
     temperatureUnit: TemperatureUnit = TemperatureUnit.CELSIUS,
     roundToInt: Boolean = true,
+    isCurrentMissing: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -1071,7 +1075,7 @@ fun WeatherHeroSection(
                 )
             }
         }
-        if (temperatureCelsius != null) {
+        if (temperatureCelsius != null || isCurrentMissing) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center
@@ -1083,10 +1087,30 @@ fun WeatherHeroSection(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
 
-                val tempConverted = UnitConverter.convertTemperature(temperatureCelsius, temperatureUnit)
-                val isInteger = abs(tempConverted - tempConverted.roundToInt()) < 0.1f
-                val intPart = if (isInteger) tempConverted.roundToInt().toString() else floor(tempConverted).toInt().toString()
-                val decPart = if (!isInteger) ",5" else ""
+                val (intPart, decPart) = if (isCurrentMissing || temperatureCelsius == null) {
+                    "--" to ""
+                } else {
+                    val tempConverted = UnitConverter.convertTemperature(temperatureCelsius, temperatureUnit)
+                    if (roundToInt) {
+                        val iv = tempConverted.roundToInt().let { if (it == 0) 0 else it }
+                        iv.toString() to ""
+                    } else {
+                        val snapped = UnitConverter.snapToHalf(tempConverted)
+                        val isNeg = snapped < 0f
+                        val absVal = abs(snapped)
+                        val whole = floor(absVal + 1e-4f).toInt()
+                        val hasHalf = abs(absVal - whole - 0.5f) < 0.25f
+                        val sep = DecimalFormatSymbols.getInstance(Locale.getDefault()).decimalSeparator
+                        val iPart = (if (isNeg) "-" else "") + whole.toString()
+                        val dPart = if (hasHalf) "${sep}5" else ""
+                        iPart to dPart
+                    }
+                }
+                val unitSlotText = if (temperatureUnit == TemperatureUnit.KELVIN) {
+                    if (decPart.isNotEmpty()) "$decPart K" else "K"
+                } else {
+                    if (decPart.isNotEmpty()) "$decPart°" else "°"
+                }
 
                 Row(
                     verticalAlignment = Alignment.Top
@@ -1099,15 +1123,17 @@ fun WeatherHeroSection(
                         ),
                         color = Color.White
                     )
-                    Text(
-                        text = if (!isInteger) "${decPart}°" else "°",
-                        style = MaterialTheme.typography.displayLarge.copy(
-                            fontSize = if (!isInteger) 48.sp else 64.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        color = Color.White,
-                        modifier = Modifier.padding(top = 12.dp)
-                    )
+                    if (!isCurrentMissing) {
+                        Text(
+                            text = unitSlotText,
+                            style = MaterialTheme.typography.displayLarge.copy(
+                                fontSize = if (decPart.isNotEmpty()) 48.sp else if (temperatureUnit == TemperatureUnit.KELVIN) 52.sp else 64.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = Color.White,
+                            modifier = Modifier.padding(top = 12.dp)
+                        )
+                    }
                 }
             }
         }
@@ -1118,19 +1144,11 @@ fun WeatherHeroSection(
         )
         maxTempCelsius?.let { max ->
             Text(
-                text = "Max : ${
-                    UnitConverter.formatTemperature(
-                        max,
-                        temperatureUnit,
-                        roundToInt
-                    )
-                } - Min : ${
-                    UnitConverter.formatTemperature(
-                        minTempCelsius,
-                        temperatureUnit,
-                        roundToInt
-                    )
-                }",
+                text = stringResource(
+                    R.string.max_min_24h,
+                    UnitConverter.formatTemperature(max, temperatureUnit, roundToInt),
+                    UnitConverter.formatTemperature(minTempCelsius, temperatureUnit, roundToInt)
+                ),
                 style = MaterialTheme.typography.titleMedium,
                 color = Color.White.copy(alpha = 0.9f)
             )

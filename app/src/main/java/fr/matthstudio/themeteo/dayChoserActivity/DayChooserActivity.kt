@@ -65,6 +65,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import fr.matthstudio.themeteo.AppStateManager
 import fr.matthstudio.themeteo.LocationIdentifier
 import fr.matthstudio.themeteo.R
@@ -82,6 +83,9 @@ import fr.matthstudio.themeteo.forecastMainActivity.ResponsiveText
 import fr.matthstudio.themeteo.forecastMainActivity.SimpleWeatherWord
 import fr.matthstudio.themeteo.forecastMainActivity.getLottieIconPath
 import fr.matthstudio.themeteo.forecastMainActivity.weatherCodeToSimpleWord
+import fr.matthstudio.themeteo.ui.theme.LocalSeasonalTheme
+import fr.matthstudio.themeteo.ui.theme.SeasonalCardOverlay
+import fr.matthstudio.themeteo.ui.theme.SeasonalTopGarland
 import fr.matthstudio.themeteo.ui.theme.TheMeteoTheme
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
 import fr.matthstudio.themeteo.utilsActivities.SettingsActivity
@@ -227,6 +231,7 @@ fun DayChooser(weatherViewModel: WeatherViewModel, isLauncherActivity: Boolean) 
     }
 
     val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
+    val seasonalTheme = LocalSeasonalTheme.current
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val screenHeightPx = constraints.maxHeight.toFloat()
@@ -371,40 +376,48 @@ fun DayChooser(weatherViewModel: WeatherViewModel, isLauncherActivity: Boolean) 
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = MaterialTheme.shapes.small
                             ) {
-                                Column(
-                                    modifier = Modifier
-                                        .clickable {
-                                            val intent = Intent(
-                                                context,
-                                                ForecastMainActivity::class.java
-                                            ).apply {
-                                                putExtra("LAUNCHER", false)
-                                            }
-                                            context.startActivity(intent)
-                                        }
-                                        .padding(8.dp)
-                                        .fillMaxWidth(),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    // Icon first and bigger
-                                    Icon(
-                                        imageVector = Icons.Rounded.AccessTime,
-                                        contentDescription = "Icône météo",
+                                Box {
+                                    Column(
                                         modifier = Modifier
-                                            .size(56.dp)
-                                            .padding(4.dp),
-                                        tint = Color.White
-                                    )
+                                            .clickable {
+                                                val intent = Intent(
+                                                    context,
+                                                    ForecastMainActivity::class.java
+                                                ).apply {
+                                                    putExtra("LAUNCHER", false)
+                                                }
+                                                context.startActivity(intent)
+                                            }
+                                            .padding(8.dp)
+                                            .fillMaxWidth(),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        // Icon first and bigger
+                                        Icon(
+                                            imageVector = Icons.Rounded.AccessTime,
+                                            contentDescription = "Icône météo",
+                                            modifier = Modifier
+                                                .size(56.dp)
+                                                .padding(4.dp),
+                                            tint = Color.White
+                                        )
 
-                                    Text(
-                                        text = stringResource(R.string.currently),
-                                        style = MaterialTheme.typography.labelLarge
-                                    )
+                                        Text(
+                                            text = stringResource(R.string.currently),
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
 
-                                    Text(
-                                        text = stringResource(R.string.goes_to_current_weather_page),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        Text(
+                                            text = stringResource(R.string.goes_to_current_weather_page),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    SeasonalCardOverlay(
+                                        seasonalTheme = seasonalTheme,
+                                        modifier = Modifier
+                                            .matchParentSize()
+                                            .zIndex(1f)
                                     )
                                 }
                             }
@@ -434,6 +447,14 @@ fun DayChooser(weatherViewModel: WeatherViewModel, isLauncherActivity: Boolean) 
                 }
             }
         }
+
+        SeasonalTopGarland(
+            seasonalTheme = seasonalTheme,
+            animate = !isBatterySaverActive,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .zIndex(10f)
+        )
     }
 }
 
@@ -463,6 +484,7 @@ fun SingleDailyForecastCard(
     val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
     val settings = userSettings
     val isDark = isSystemInDarkTheme()
+    val seasonalTheme = LocalSeasonalTheme.current
 
     val scenariosList = dayReading.scenarios ?: dayReading.scenario?.let { listOf(it) }
 
@@ -476,6 +498,7 @@ fun SingleDailyForecastCard(
                 MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
         )
     ) {
+        Box {
         Column(
             modifier = Modifier
                 .clickable {
@@ -671,6 +694,13 @@ fun SingleDailyForecastCard(
                     }
                 }
             }
+        }
+        SeasonalCardOverlay(
+            seasonalTheme = seasonalTheme,
+            modifier = Modifier
+                .matchParentSize()
+                .zIndex(1f)
+        )
         }
     }
 }

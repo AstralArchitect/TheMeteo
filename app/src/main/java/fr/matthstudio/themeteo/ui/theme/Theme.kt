@@ -490,7 +490,7 @@ fun TheMeteoTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     // Dynamic color is available on Android 12+
     dynamicColor: Boolean = true,
-    seasonalTheme: SeasonalTheme = SeasonalTheme.NONE,
+    seasonalTheme: SeasonalTheme = SeasonalTheme.detectForDate(),
     content: @Composable() () -> Unit
 ) {
   val colorScheme = when {

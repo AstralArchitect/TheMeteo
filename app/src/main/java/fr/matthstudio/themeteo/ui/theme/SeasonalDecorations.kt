@@ -12,10 +12,18 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -28,7 +36,11 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import fr.matthstudio.themeteo.R
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -63,15 +75,20 @@ fun SeasonalTopGarland(
 
     val twinkle = rememberTwinklePhase(animate)
 
-    Canvas(
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .height(92.dp)
     ) {
-        val w = size.width
-        val h = size.height
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(92.dp)
+        ) {
+            val w = size.width
+            val h = size.height
 
-        when (seasonalTheme) {
+            when (seasonalTheme) {
             SeasonalTheme.NONE -> Unit
 
             SeasonalTheme.CHRISTMAS -> {
@@ -121,8 +138,8 @@ fun SeasonalTopGarland(
                     )
                 }
 
-                // Petites boules de Noël suspendues (rouge & or)
-                listOf(0.18f, 0.50f, 0.82f).forEachIndexed { idx, t ->
+                // Petites boules de Noël suspendues (rouge & or) — pas au centre pour laisser la pancarte
+                listOf(0.18f, 0.82f).forEachIndexed { idx, t ->
                     val pt = quadBezierPoint(
                         Offset(-10f, wireYLeft + 4f),
                         Offset(w * 0.5f, sagY + 8f),
@@ -352,20 +369,109 @@ fun SeasonalTopGarland(
                 }
             }
         }
+        }
+
+        SeasonalGreetingSign(
+            seasonalTheme = seasonalTheme,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 41.dp)
+        )
     }
 }
 
+private data class SeasonalSignStyle(
+    val textResId: Int,
+    val backgroundColor: Color,
+    val borderColor: Color,
+    val textColor: Color,
+    val cordColor: Color
+)
+
 /**
- * Retourne une bordure de carte Bento discrètement assortie au thème saisonnier actif.
+ * Petite pancarte festive suspendue au centre de la guirlande supérieure.
  */
-fun seasonalCardBorder(seasonalTheme: SeasonalTheme, defaultColor: Color): BorderStroke {
-    return when (seasonalTheme) {
-        SeasonalTheme.NONE -> BorderStroke(1.dp, defaultColor)
-        SeasonalTheme.CHRISTMAS -> BorderStroke(1.3.dp, Color(0xFFD4AF37).copy(alpha = 0.60f))
-        SeasonalTheme.HALLOWEEN -> BorderStroke(1.3.dp, Color(0xFFFF9800).copy(alpha = 0.50f))
-        SeasonalTheme.NEW_YEAR -> BorderStroke(1.3.dp, Color(0xFFFFD54F).copy(alpha = 0.58f))
-        SeasonalTheme.VALENTINES -> BorderStroke(1.3.dp, Color(0xFFE91E63).copy(alpha = 0.45f))
-        SeasonalTheme.SPRING_EASTER -> BorderStroke(1.3.dp, Color(0xFFF48FB1).copy(alpha = 0.55f))
+@Composable
+fun SeasonalGreetingSign(
+    seasonalTheme: SeasonalTheme,
+    modifier: Modifier = Modifier
+) {
+    val style = when (seasonalTheme) {
+        SeasonalTheme.NONE -> return
+        SeasonalTheme.CHRISTMAS -> SeasonalSignStyle(
+            textResId = R.string.seasonal_greeting_christmas,
+            backgroundColor = Color(0xFF8E1B1B),
+            borderColor = Color(0xFFD4AF37),
+            textColor = Color(0xFFFFF8E1),
+            cordColor = Color(0xFFD4AF37)
+        )
+        SeasonalTheme.HALLOWEEN -> SeasonalSignStyle(
+            textResId = R.string.seasonal_greeting_halloween,
+            backgroundColor = Color(0xFF1F122B),
+            borderColor = Color(0xFFFF9800),
+            textColor = Color(0xFFFFE0B2),
+            cordColor = Color(0xFFFF9800).copy(alpha = 0.85f)
+        )
+        SeasonalTheme.NEW_YEAR -> SeasonalSignStyle(
+            textResId = R.string.seasonal_greeting_new_year,
+            backgroundColor = Color(0xFF14182B),
+            borderColor = Color(0xFFFFD54F),
+            textColor = Color(0xFFFFF8E1),
+            cordColor = Color(0xFFFFD54F)
+        )
+        SeasonalTheme.VALENTINES -> SeasonalSignStyle(
+            textResId = R.string.seasonal_greeting_valentines,
+            backgroundColor = Color(0xFF880E4F),
+            borderColor = Color(0xFFF8BBD0),
+            textColor = Color(0xFFFFF0F5),
+            cordColor = Color(0xFFF8BBD0)
+        )
+        SeasonalTheme.SPRING_EASTER -> SeasonalSignStyle(
+            textResId = R.string.seasonal_greeting_spring_easter,
+            backgroundColor = Color(0xFFFFF3F7),
+            borderColor = Color(0xFFF48FB1),
+            textColor = Color(0xFF5D4037),
+            cordColor = Color(0xFFF48FB1)
+        )
+    }
+
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.TopCenter
+    ) {
+        // Cordelette en V reliant le centre de la guirlande à la pancarte
+        Canvas(
+            modifier = Modifier
+                .size(width = 64.dp, height = 16.dp)
+        ) {
+            val topCenter = Offset(size.width / 2f, 0f)
+            val leftAnchor = Offset(size.width * 0.12f, size.height)
+            val rightAnchor = Offset(size.width * 0.88f, size.height)
+            drawLine(style.cordColor, topCenter, leftAnchor, strokeWidth = 3f, cap = StrokeCap.Round)
+            drawLine(style.cordColor, topCenter, rightAnchor, strokeWidth = 3f, cap = StrokeCap.Round)
+            drawCircle(style.borderColor, radius = 4f, center = topCenter)
+        }
+
+        Surface(
+            modifier = Modifier.padding(top = 13.dp),
+            shape = RoundedCornerShape(8.dp),
+            color = style.backgroundColor.copy(alpha = 0.94f),
+            border = BorderStroke(1.2.dp, style.borderColor.copy(alpha = 0.9f)),
+            shadowElevation = 4.dp
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Text(
+                    text = stringResource(style.textResId),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.3.sp
+                    ),
+                    color = style.textColor,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                )
+            }
+        }
     }
 }
 

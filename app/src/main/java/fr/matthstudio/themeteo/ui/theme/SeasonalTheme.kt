@@ -37,23 +37,51 @@ enum class SeasonalTheme(
         description = "Guirlande de cœurs et touches rosées"
     ),
     SPRING_EASTER(
-        displayName = "Printemps / Pâques",
+        displayName = "Pâques",
         description = "Branches de cerisier sakura et œufs pastel"
     );
 
     companion object {
         /**
-         * Détecte automatiquement le thème festif correspondant à la date fournie.
+         * Calcule dynamiquement la date du dimanche de Pâques (calendrier grégorien, algorithme de Meeus/Jones/Butcher).
+         */
+        fun calculateEasterDate(year: Int): LocalDate {
+            val a = year % 19
+            val b = year / 100
+            val c = year % 100
+            val d = b / 4
+            val e = b % 4
+            val f = (b + 8) / 25
+            val g = (b - f + 1) / 3
+            val h = (19 * a + b - d - g + 15) % 30
+            val i = c / 4
+            val k = c % 4
+            val l = (32 + 2 * e + 2 * i - h - k) % 7
+            val m = (a + 11 * h + 22 * l) / 451
+            val month = (h + l - 7 * m + 114) / 31
+            val day = ((h + l - 7 * m + 114) % 31) + 1
+            return LocalDate.of(year, month, day)
+        }
+
+        /**
+         * Détecte automatiquement le thème festif correspondant à la date fournie,
+         * en calculant dynamiquement les fêtes à date mobile (ex. Pâques).
          */
         fun detectForDate(date: LocalDate = LocalDate.now()): SeasonalTheme {
             val month = date.month
             val day = date.dayOfMonth
+            val easterDate = calculateEasterDate(date.year)
             return when {
-                (month == Month.DECEMBER && day in 1..28) -> CHRISTMAS
-                (month == Month.DECEMBER && day >= 29) || (month == Month.JANUARY && day <= 3) -> NEW_YEAR
-                (month == Month.FEBRUARY && day in 10..15) -> VALENTINES
-                (month == Month.MARCH && day >= 20) || (month == Month.APRIL && day <= 20) -> SPRING_EASTER
-                (month == Month.OCTOBER && day >= 20) || (month == Month.NOVEMBER && day == 1) -> HALLOWEEN
+                // Noël : du 1er au 26 décembre (Avent jusqu'à la Saint-Étienne)
+                month == Month.DECEMBER && day in 1..26 -> CHRISTMAS
+                // Nouvel An : du 31 décembre au 3 janvier
+                (month == Month.DECEMBER && day == 31) || (month == Month.JANUARY && day in 1..3) -> NEW_YEAR
+                // Saint-Valentin : du 12 au 15 février
+                month == Month.FEBRUARY && day in 12..15 -> VALENTINES
+                // Pâques : du Vendredi Saint (J-2) au Lundi de Pâques (J+1), calculé dynamiquement chaque année
+                !date.isBefore(easterDate.minusDays(2)) && !date.isAfter(easterDate.plusDays(1)) -> SPRING_EASTER
+                // Halloween : du 25 octobre au 1er novembre
+                (month == Month.OCTOBER && day in 25..31) || (month == Month.NOVEMBER && day == 1) -> HALLOWEEN
                 else -> NONE
             }
         }

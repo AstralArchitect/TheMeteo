@@ -412,4 +412,11 @@
     <!-- Seasonal Themes Preview -->
     <string name="seasonal_themes_preview_title">Seasonal Themes Preview</string>
     <string name="seasonal_themes_preview_desc">Test holiday designs (Christmas, Halloween, New Year, etc.) with real app components.</string>
+
+    <!-- Seasonal greeting banners -->
+    <string name="seasonal_greeting_christmas">Merry Christmas!</string>
+    <string name="seasonal_greeting_halloween">Happy Halloween!</string>
+    <string name="seasonal_greeting_new_year">Happy New Year!</string>
+    <string name="seasonal_greeting_valentines">Happy Valentine\'s Day!</string>
+    <string name="seasonal_greeting_spring_easter">Happy Easter!</string>
 </resources>

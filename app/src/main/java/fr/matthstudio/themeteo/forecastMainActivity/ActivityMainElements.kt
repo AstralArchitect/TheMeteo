@@ -80,6 +80,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import fr.matthstudio.themeteo.AppStateManager
 import fr.matthstudio.themeteo.BuildConfig
 import fr.matthstudio.themeteo.LocationIdentifier
@@ -97,7 +98,6 @@ import fr.matthstudio.themeteo.dayGraphsActivity.GraphType
 import fr.matthstudio.themeteo.dayGraphsActivity.WeatherIconGraphGlobal
 import fr.matthstudio.themeteo.ui.theme.LocalSeasonalTheme
 import fr.matthstudio.themeteo.ui.theme.SeasonalCardOverlay
-import fr.matthstudio.themeteo.ui.theme.seasonalCardBorder
 import fr.matthstudio.themeteo.utilClasses.AirQualityUI
 import fr.matthstudio.themeteo.utilClasses.FullSunData
 import fr.matthstudio.themeteo.utilClasses.PollenUI
@@ -311,6 +311,7 @@ fun HourlyForecastCard(hourlyForecast: WeatherDataState, context: Context, viewM
             if (hourlyForecast is WeatherDataState.SuccessShortTermHourly) {
                 val intent = Intent(context, DayGraphsActivity::class.java).apply {
                     putExtra("START_DATE_TIME", LocalDateTime.now().withMinute(0).withSecond(0).withNano(0))
+                    putExtra("IS_ROLLING_24H", true)
                 }
                 context.startActivity(intent)
             }
@@ -472,7 +473,9 @@ fun HourlyForecastCardContent(
                     forecast = hourlyForecast,
                     scrollState = scrollState,
                     userSettings = userSettings,
-                    isBatterySaverActive = isBatterySaverActive
+                    isBatterySaverActive = isBatterySaverActive,
+                    contentWidth = 1250.dp,
+                    iconSize = 70.dp
                 )
             }
 
@@ -2200,20 +2203,16 @@ fun RainWithinHourCard(viewModel: WeatherViewModel) {
 
 @Composable
 fun BentoCard(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, content: @Composable () -> Unit) {
-    val seasonalTheme = LocalSeasonalTheme.current
     Surface(
         modifier = if (onClick != null) modifier.clickable { onClick() } else modifier,
         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.9f),
         shape = RoundedCornerShape(28.dp),
         tonalElevation = 12.dp,
-        border = seasonalCardBorder(seasonalTheme, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
     ) {
         Box {
             content()
-            SeasonalCardOverlay(
-                seasonalTheme = seasonalTheme,
-                modifier = Modifier.matchParentSize()
-            )
+            // No Seasonal overlay in forecastMainActivity
         }
     }
 }

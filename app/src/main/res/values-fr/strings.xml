@@ -386,4 +386,11 @@
     <!-- Aperçu des thèmes saisonniers -->
     <string name="seasonal_themes_preview_title">Aperçu des thèmes festifs</string>
     <string name="seasonal_themes_preview_desc">Tester les designs de fêtes (Noël, Halloween, Nouvel An…) avec les vrais composants de l\'application.</string>
+
+    <!-- Messages des pancartes saisonnières -->
+    <string name="seasonal_greeting_christmas">Joyeux Noël !</string>
+    <string name="seasonal_greeting_halloween">Joyeux Halloween !</string>
+    <string name="seasonal_greeting_new_year">Bonne année !</string>
+    <string name="seasonal_greeting_valentines">Joyeuse Saint-Valentin !</string>
+    <string name="seasonal_greeting_spring_easter">Joyeuses Pâques !</string>
 </resources>
