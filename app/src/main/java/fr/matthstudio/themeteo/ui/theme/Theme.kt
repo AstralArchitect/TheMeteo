@@ -13,7 +13,6 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -490,7 +489,6 @@ fun TheMeteoTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     // Dynamic color is available on Android 12+
     dynamicColor: Boolean = true,
-    seasonalTheme: SeasonalTheme = SeasonalTheme.NONE,
     content: @Composable() () -> Unit
 ) {
   val colorScheme = when {
@@ -505,11 +503,9 @@ fun TheMeteoTheme(
       else -> lightScheme
   }
 
-  CompositionLocalProvider(LocalSeasonalTheme provides seasonalTheme) {
-      MaterialTheme(
-        colorScheme = colorScheme,
-        content = content
-      )
-  }
+  MaterialTheme(
+    colorScheme = colorScheme,
+    content = content
+  )
 }
 
