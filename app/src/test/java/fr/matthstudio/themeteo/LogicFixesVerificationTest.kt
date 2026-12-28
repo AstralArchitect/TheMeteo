@@ -7,15 +7,27 @@ package fr.matthstudio.themeteo
 import fr.matthstudio.themeteo.data.TemperatureUnit
 import fr.matthstudio.themeteo.data.WindUnit
 import fr.matthstudio.themeteo.forecastMainActivity.toUtcLocalDateTime
+import fr.matthstudio.themeteo.utilClasses.AQIIndex
+import fr.matthstudio.themeteo.utilClasses.AirQualityColor
+import fr.matthstudio.themeteo.utilClasses.AirQualityForecastResponse
+import fr.matthstudio.themeteo.utilClasses.AirQualityInfo
+import fr.matthstudio.themeteo.utilClasses.DailyPollenInfo
+import fr.matthstudio.themeteo.utilClasses.DateInfo
 import fr.matthstudio.themeteo.utilClasses.FullSunCalculator
+import fr.matthstudio.themeteo.utilClasses.IndexInfo
 import fr.matthstudio.themeteo.utilClasses.MapUtils
 import fr.matthstudio.themeteo.utilClasses.MoonCalculator
+import fr.matthstudio.themeteo.utilClasses.PollenColor
+import fr.matthstudio.themeteo.utilClasses.PollenResponse
+import fr.matthstudio.themeteo.utilClasses.PollenTypeInfo
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
+import fr.matthstudio.themeteo.utilClasses.mapToEnvironmentalUI
 import fr.matthstudio.themeteo.utilClasses.roundToInt
 import fr.matthstudio.themeteo.utilClasses.roundToLong
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
@@ -185,5 +197,90 @@ class LogicFixesVerificationTest {
         val (_, ySouth) = MapUtils.getTileXY(-89.0, 0.0, zoom)
         assertEquals(0, yNorth)
         assertEquals(3, ySouth)
+    }
+
+    @Test
+    fun mapToEnvironmentalUI_omitsPollenWhenUnavailableOnFourthDay() {
+        val zone = ZoneId.of("Europe/Paris")
+        val today = LocalDate.now(zone)
+
+        fun aqiAt(date: LocalDate, hour: Int, aqiValue: Int) = AirQualityInfo(
+            dateTime = date.atTime(hour, 0).atZone(zone).toInstant().toString(),
+            indexes = listOf(
+                AQIIndex(
+                    code = "fra_atmo",
+                    aqi = aqiValue,
+                    category = "Moyen",
+                    color = AirQualityColor(red = 0.2f, green = 0.7f, blue = 0.3f)
+                )
+            )
+        )
+
+        fun pollenDay(date: LocalDate) = DailyPollenInfo(
+            date = DateInfo(year = date.year, month = date.monthValue, day = date.dayOfMonth),
+            pollenTypeInfo = listOf(
+                PollenTypeInfo(
+                    code = "TREE",
+                    displayName = "Arbres",
+                    inSeason = true,
+                    indexInfo = IndexInfo(
+                        code = "upi",
+                        value = 2,
+                        category = "Faible",
+                        color = PollenColor(red = 0.8f, green = 0.6f, blue = 0.1f)
+                    )
+                )
+            )
+        )
+
+        val currentAqi = aqiAt(today, 12, 2)
+        val aqiForecast = AirQualityForecastResponse(
+            hourlyForecasts = (0L..3L).map { offset -> aqiAt(today.plusDays(offset), 12, 2 + offset.toInt()) }
+        )
+        val pollen3Days = PollenResponse(
+            dailyInfo = (0L..2L).map { offset -> pollenDay(today.plusDays(offset)) }
+        )
+
+        val result = mapToEnvironmentalUI(
+            aqi = currentAqi,
+            aqiForecast = aqiForecast,
+            pollen = pollen3Days,
+            useEurAqi = true,
+            zoneId = zone
+        )
+
+        assertEquals(4, result.days.size)
+        assertNotNull(result.days[0].pollen)
+        assertNotNull(result.days[1].pollen)
+        assertNotNull(result.days[2].pollen)
+        assertNull(result.days[3].pollen)
+        assertEquals(result.days[3].airQuality.color, result.days[3].globalColor)
+
+        val withoutPollen = mapToEnvironmentalUI(
+            aqi = currentAqi,
+            aqiForecast = aqiForecast,
+            pollen = null,
+            useEurAqi = true,
+            zoneId = zone
+        )
+        assertEquals(4, withoutPollen.days.size)
+        assertTrue(withoutPollen.days.all { it.pollen == null })
+
+        val emptyPollenDay = mapToEnvironmentalUI(
+            aqi = null,
+            aqiForecast = aqiForecast,
+            pollen = PollenResponse(
+                dailyInfo = listOf(
+                    DailyPollenInfo(
+                        date = DateInfo(year = today.year, month = today.monthValue, day = today.dayOfMonth),
+                        pollenTypeInfo = emptyList(),
+                        plantInfo = emptyList()
+                    )
+                )
+            ),
+            useEurAqi = true,
+            zoneId = zone
+        )
+        assertNull(emptyPollenDay.days.first().pollen)
     }
 }

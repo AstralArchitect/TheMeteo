@@ -17,7 +17,7 @@ data class EnvironmentalUIModel(
 data class EnvironmentalDayUI(
     val dateLabel: String,
     val airQuality: AirQualityUI,
-    val pollen: PollenUI,
+    val pollen: PollenUI?,
     val globalColor: Color
 )
 
@@ -225,18 +225,7 @@ fun mapToEnvironmentalUI(
         )
     }
 
-    fun mapPollenDay(day: DailyPollenInfo?): PollenUI {
-        if (day == null) {
-            return PollenUI(
-                grass = null,
-                tree = null,
-                weed = null,
-                riskLevel = 0,
-                riskLabel = "N/A",
-                color = Color.Gray,
-                plants = emptyList()
-            )
-        }
+    fun mapPollenDay(day: DailyPollenInfo): PollenUI {
 
         fun getPollenType(code: String): PollenTypeUI? {
             val info = day.pollenTypeInfo?.find { it.code == code } ?: return null
@@ -338,14 +327,15 @@ fun mapToEnvironmentalUI(
                 avgAqi = avg
             )
         }
-        val mappedPollen = mapPollenDay(dailyPollen)
+        val mappedPollen = dailyPollen
+            ?.takeIf { !it.pollenTypeInfo.isNullOrEmpty() || !it.plantInfo.isNullOrEmpty() }
+            ?.let { mapPollenDay(it) }
 
         val airSev = dayAqiInfo?.let { aqiSeverity(pickMainIndex(it, useEurAqi)) } ?: 0f
-        val pollenSev = (mappedPollen.riskLevel / 5f).coerceIn(0f, 1f)
+        val pollenSev = ((mappedPollen?.riskLevel ?: 0) / 5f).coerceIn(0f, 1f)
         val globalColor = when {
-            dayAqiInfo == null && dailyPollen == null -> Color.Gray
+            mappedPollen == null -> if (dayAqiInfo == null) Color.Gray else mappedAqi.color
             dayAqiInfo == null -> mappedPollen.color
-            dailyPollen == null -> mappedAqi.color
             airSev >= pollenSev -> mappedAqi.color
             else -> mappedPollen.color
         }

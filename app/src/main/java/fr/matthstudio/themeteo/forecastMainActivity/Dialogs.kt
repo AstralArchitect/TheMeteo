@@ -348,115 +348,117 @@ fun AirQualityDetailsDialog(viewModel: WeatherViewModel, onDismiss: () -> Unit) 
                             }
                         }
 
-                        // SECTION 2 : POLLEN (Toujours dispo via prévisions)
-                        item {
-                            EnvironmentalSectionHeader(
-                                title = stringResource(R.string.pollen_risks),
-                                icon = Icons.Rounded.Grain,
-                                color = currentDay.pollen.color
-                            )
+                        // SECTION 2 : POLLEN (affichée uniquement si les données sont disponibles pour ce jour)
+                        currentDay.pollen?.let { pollen ->
+                            item {
+                                EnvironmentalSectionHeader(
+                                    title = stringResource(R.string.pollen_risks),
+                                    icon = Icons.Rounded.Grain,
+                                    color = pollen.color
+                                )
 
-                            Spacer(modifier = Modifier.height(16.dp))
+                                Spacer(modifier = Modifier.height(16.dp))
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceEvenly
-                            ) {
-                                listOfNotNull(
-                                    Triple(currentDay.pollen.tree, stringResource(R.string.trees), Icons.Rounded.Nature),
-                                    Triple(currentDay.pollen.grass, stringResource(R.string.grasses), Icons.Rounded.Grass),
-                                    Triple(currentDay.pollen.weed, stringResource(R.string.weed), Icons.Rounded.LocalFlorist)
-                                ).forEach { (type, name, icon) ->
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(1.dp)
-                                    ) {
-                                        Box {
-                                            EnvironmentalGauge(
-                                                value = (type?.level?.toFloat() ?: 0f) / 5f,
-                                                color = type?.color ?: MaterialTheme.colorScheme.outlineVariant,
-                                                modifier = Modifier.size(80.dp)
-                                            )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceEvenly
+                                ) {
+                                    listOfNotNull(
+                                        Triple(pollen.tree, stringResource(R.string.trees), Icons.Rounded.Nature),
+                                        Triple(pollen.grass, stringResource(R.string.grasses), Icons.Rounded.Grass),
+                                        Triple(pollen.weed, stringResource(R.string.weed), Icons.Rounded.LocalFlorist)
+                                    ).forEach { (type, name, icon) ->
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                                        ) {
+                                            Box {
+                                                EnvironmentalGauge(
+                                                    value = (type?.level?.toFloat() ?: 0f) / 5f,
+                                                    color = type?.color ?: MaterialTheme.colorScheme.outlineVariant,
+                                                    modifier = Modifier.size(80.dp)
+                                                )
+                                                Text(
+                                                    text = name,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    modifier = Modifier
+                                                        .align(Alignment.Center)
+                                                        .offset(y = 6.dp)
+                                                )
+                                                Icon(
+                                                    imageVector = icon,
+                                                    contentDescription = null,
+                                                    modifier = Modifier
+                                                        .align(Alignment.Center)
+                                                        .offset(y = (-11).dp),
+                                                    tint = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            }
                                             Text(
-                                                text = name,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                modifier = Modifier
-                                                    .align(Alignment.Center)
-                                                    .offset(y = 6.dp)
+                                                text = "${type?.level ?: 0}/5",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurface
                                             )
-                                            Icon(
-                                                imageVector = icon,
-                                                contentDescription = null,
-                                                modifier = Modifier
-                                                    .align(Alignment.Center)
-                                                    .offset(y = (-11).dp),
-                                                tint = MaterialTheme.colorScheme.onSurface
+                                            // Display a short description (ex: Low, Moderate, etc.)
+                                            Text(
+                                                text = getPollenShortDescFromLevel(type?.level ?: 0),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
-                                        Text(
-                                            text = "${type?.level ?: 0}/5",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        // Display a short description (ex: Low, Moderate, etc.)
-                                        Text(
-                                            text = getPollenShortDescFromLevel(type?.level ?: 0),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
                                     }
                                 }
-                            }
 
-                            // Specific plants components (types) and their levels/descriptions
-                            if (currentDay.pollen.plants.isNotEmpty()) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    currentDay.pollen.plants.forEach { plant ->
-                                        val color = if(!isSystemInDarkTheme())
-                                            plant.color.copy(red = plant.color.red * 0.5f, green = plant.color.green * 0.5f, blue = plant.color.blue * 0.5f)
-                                        else plant.color
-                                        Surface(
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = plant.color.copy(alpha = 0.1f),
-                                            border = BorderStroke(1.dp, plant.color.copy(alpha = 0.3f))
-                                        ) {
-                                            Column(modifier = Modifier.padding(12.dp)) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    ResponsiveText(
-                                                        text = plant.name,
-                                                        modifier = Modifier.weight(1f),
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = color,
-                                                        maxLines = 1
-                                                    )
-                                                    Spacer(modifier = Modifier.width(8.dp))
-                                                    Text(
-                                                        text = "${plant.level}/5",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = color,
-                                                        maxLines = 1,
-                                                        softWrap = false
-                                                    )
-                                                }
-                                                if (!plant.description.isNullOrEmpty() && plant.description != "null") {
-                                                    Text(
-                                                        text = plant.description,
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onSurface,
-                                                        modifier = Modifier.padding(top = 4.dp)
-                                                    )
+                                // Specific plants components (types) and their levels/descriptions
+                                if (pollen.plants.isNotEmpty()) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        pollen.plants.forEach { plant ->
+                                            val color = if(!isSystemInDarkTheme())
+                                                plant.color.copy(red = plant.color.red * 0.5f, green = plant.color.green * 0.5f, blue = plant.color.blue * 0.5f)
+                                            else plant.color
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = plant.color.copy(alpha = 0.1f),
+                                                border = BorderStroke(1.dp, plant.color.copy(alpha = 0.3f))
+                                            ) {
+                                                Column(modifier = Modifier.padding(12.dp)) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        ResponsiveText(
+                                                            text = plant.name,
+                                                            modifier = Modifier.weight(1f),
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = color,
+                                                            maxLines = 1
+                                                        )
+                                                        Spacer(modifier = Modifier.width(8.dp))
+                                                        Text(
+                                                            text = "${plant.level}/5",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = color,
+                                                            maxLines = 1,
+                                                            softWrap = false
+                                                        )
+                                                    }
+                                                    if (!plant.description.isNullOrEmpty() && plant.description != "null") {
+                                                        Text(
+                                                            text = plant.description,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                            modifier = Modifier.padding(top = 4.dp)
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
