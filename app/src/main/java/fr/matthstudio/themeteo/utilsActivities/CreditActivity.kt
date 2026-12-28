@@ -51,6 +51,7 @@ import fr.matthstudio.themeteo.data.ThemeMode
 import fr.matthstudio.themeteo.data.UserStats
 import fr.matthstudio.themeteo.data.WindUnit
 import fr.matthstudio.themeteo.ui.PolicyViewerDialog
+import fr.matthstudio.themeteo.ui.TheMeteoBlurHost
 import fr.matthstudio.themeteo.ui.theme.TheMeteoTheme
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
 import android.widget.Toast
@@ -79,7 +80,9 @@ class CreditActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    CreditScreen(onBack = { finish() })
+                    TheMeteoBlurHost {
+                        CreditScreen(onBack = { finish() })
+                    }
                 }
             }
         }

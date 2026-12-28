@@ -734,11 +734,11 @@ fun SunriseSunsetCard(modifier: Modifier, event1: NextSunEvent, event2: NextSunE
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    computeDaylightDeltaSeconds(sunData)?.let { deltaSec ->
+                    computeDaylightDeltaMinutes(sunData)?.let { deltaMin ->
                         Spacer(modifier = Modifier.width(8.dp))
                         val badgeColor = when {
-                            deltaSec > 0L -> Color(0xFF4CAF50)
-                            deltaSec < 0L -> Color(0xFFFF8A65)
+                            deltaMin > 0L -> Color(0xFF4CAF50)
+                            deltaMin < 0L -> Color(0xFFFF8A65)
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                         }
                         Surface(
@@ -746,7 +746,7 @@ fun SunriseSunsetCard(modifier: Modifier, event1: NextSunEvent, event2: NextSunE
                             shape = RoundedCornerShape(6.dp)
                         ) {
                             Text(
-                                text = formatDaylightDeltaShort(deltaSec),
+                                text = formatDaylightDeltaShort(deltaMin),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = badgeColor,
                                 fontWeight = FontWeight.SemiBold,

@@ -57,6 +57,7 @@ import fr.matthstudio.themeteo.AppStateManager
 import fr.matthstudio.themeteo.LocationIdentifier
 import fr.matthstudio.themeteo.TheMeteo
 import fr.matthstudio.themeteo.BuildConfig
+import fr.matthstudio.themeteo.ui.TheMeteoBlurHost
 import fr.matthstudio.themeteo.ui.theme.TheMeteoTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
@@ -111,7 +112,9 @@ class RainMapActivity : ComponentActivity() {
                 currentWmoCode = currentWmo,
                 isNight = isNight
             ) {
-                RainMapScreen(viewModel, initialLat, initialLon)
+                TheMeteoBlurHost {
+                    RainMapScreen(viewModel, initialLat, initialLon)
+                }
             }
         }
     }

@@ -24,12 +24,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -57,6 +57,8 @@ import fr.matthstudio.themeteo.data.ThemeMode
 import fr.matthstudio.themeteo.data.UserSettingsRepository
 import fr.matthstudio.themeteo.dayChoserActivity.DayChooserActivity
 import fr.matthstudio.themeteo.forecastMainActivity.ForecastMainActivity
+import fr.matthstudio.themeteo.ui.TheMeteoBlurHost
+import fr.matthstudio.themeteo.ui.TheMeteoDialog
 import fr.matthstudio.themeteo.ui.theme.TheMeteoTheme
 import fr.matthstudio.themeteo.widget.WidgetUtils
 import kotlinx.coroutines.flow.first
@@ -107,14 +109,21 @@ class LauncherActivity : ComponentActivity() {
             val isNight by AppStateManager.isNight.collectAsState()
             val scope = rememberCoroutineScope()
             TheMeteoTheme(themeMode = ThemeMode.FIXED, isNight = isNight) {
-                if (isForcedUpdateRequired) {
-                    fr.matthstudio.themeteo.forecastMainActivity.ForcedUpdateDialog(
-                        onUpdateClick = {
-                            scope.launch {
-                                fr.matthstudio.themeteo.utilClasses.AppUpdateHelper.promptUpdateIfAvailable(this@LauncherActivity)
-                            }
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    TheMeteoBlurHost {
+                        if (isForcedUpdateRequired) {
+                            fr.matthstudio.themeteo.forecastMainActivity.ForcedUpdateDialog(
+                                onUpdateClick = {
+                                    scope.launch {
+                                        fr.matthstudio.themeteo.utilClasses.AppUpdateHelper.promptUpdateIfAvailable(this@LauncherActivity)
+                                    }
+                                }
+                            )
                         }
-                    )
+                    }
                 }
             }
         }
@@ -132,36 +141,43 @@ class LauncherActivity : ComponentActivity() {
                 currentWmoCode = currentWmo,
                 isNight = isNight
             ) {
-                when (step) {
-                    OnboardingStep.GCU -> {
-                        GcuDialog(
-                            onAccept = {
-                                lifecycleScope.launch {
-                                    userSettingsRepo.updateGcuAccepted(true)
-                                    val resolved = AppStateManager.resolvedPolicyInfo.value
-                                    if (resolved != null) {
-                                        userSettingsRepo.updateLastGcuUpdate(resolved.lastGcuUpdate)
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    TheMeteoBlurHost {
+                        when (step) {
+                            OnboardingStep.GCU -> {
+                                GcuDialog(
+                                    onAccept = {
+                                        lifecycleScope.launch {
+                                            userSettingsRepo.updateGcuAccepted(true)
+                                            val resolved = AppStateManager.resolvedPolicyInfo.value
+                                            if (resolved != null) {
+                                                userSettingsRepo.updateLastGcuUpdate(resolved.lastGcuUpdate)
+                                            }
+                                            step = OnboardingStep.PRIVACY_POLICY
+                                        }
+                                    },
+                                    onDecline = {
+                                        finish()
                                     }
-                                    step = OnboardingStep.PRIVACY_POLICY
-                                }
-                            },
-                            onDecline = {
-                                finish()
+                                )
                             }
-                        )
-                    }
-                    OnboardingStep.PRIVACY_POLICY -> {
-                        PrivacyPolicyDialog(
-                            onContinue = {
-                                lifecycleScope.launch {
-                                    val resolved = AppStateManager.resolvedPolicyInfo.value
-                                    if (resolved != null) {
-                                        userSettingsRepo.updateLastPrivacyPolicyUpdate(resolved.lastPrivacyPolicyUpdate)
+                            OnboardingStep.PRIVACY_POLICY -> {
+                                PrivacyPolicyDialog(
+                                    onContinue = {
+                                        lifecycleScope.launch {
+                                            val resolved = AppStateManager.resolvedPolicyInfo.value
+                                            if (resolved != null) {
+                                                userSettingsRepo.updateLastPrivacyPolicyUpdate(resolved.lastPrivacyPolicyUpdate)
+                                            }
+                                            checkFirebaseConsent(userSettingsRepo)
+                                        }
                                     }
-                                    checkFirebaseConsent(userSettingsRepo)
-                                }
+                                )
                             }
-                        )
+                        }
                     }
                 }
             }
@@ -187,20 +203,27 @@ class LauncherActivity : ComponentActivity() {
                         currentWmoCode = currentWmo,
                         isNight = isNight
                     ) {
-                        ConsentDialog(
-                            onAccept = {
-                                lifecycleScope.launch {
-                                    userSettingsRepo.updateFirebaseConsent("GRANTED")
-                                    navigateToNextScreen(userSettingsRepo)
-                                }
-                            },
-                            onDecline = {
-                                lifecycleScope.launch {
-                                    userSettingsRepo.updateFirebaseConsent("DENIED")
-                                    navigateToNextScreen(userSettingsRepo)
-                                }
+                        Surface(
+                            modifier = Modifier.fillMaxSize(),
+                            color = MaterialTheme.colorScheme.background
+                        ) {
+                            TheMeteoBlurHost {
+                                ConsentDialog(
+                                    onAccept = {
+                                        lifecycleScope.launch {
+                                            userSettingsRepo.updateFirebaseConsent("GRANTED")
+                                            navigateToNextScreen(userSettingsRepo)
+                                        }
+                                    },
+                                    onDecline = {
+                                        lifecycleScope.launch {
+                                            userSettingsRepo.updateFirebaseConsent("DENIED")
+                                            navigateToNextScreen(userSettingsRepo)
+                                        }
+                                    }
+                                )
                             }
-                        )
+                        }
                     }
                 }
                 return
@@ -239,21 +262,10 @@ fun ConsentDialog(onAccept: () -> Unit, onDecline: () -> Unit) {
     var showSheet by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState()
 
-    AlertDialog(
+    TheMeteoDialog(
         onDismissRequest = { },
+        dismissible = false,
         title = { Text("Aidez-nous à améliorer l'application") },
-        text = {
-            Column {
-                Text("Vous pouvez nous aider en partageant des rapports d'erreur anonymes en cas de plantage. Voulez-vous activer l'envoi automatique de ces rapports ?")
-                Spacer(modifier = Modifier.height(8.dp))
-                TextButton(
-                    onClick = { showSheet = true },
-                    modifier = Modifier.padding(0.dp)
-                ) {
-                    Text("En savoir plus sur les services utilisés")
-                }
-            }
-        },
         confirmButton = {
             Button(onClick = onAccept) {
                 Text("Accepter")
@@ -264,7 +276,19 @@ fun ConsentDialog(onAccept: () -> Unit, onDecline: () -> Unit) {
                 Text("Refuser")
             }
         }
-    )
+    ) {
+        Text(
+            text = "Vous pouvez nous aider en partageant des rapports d'erreur anonymes en cas de plantage. Voulez-vous activer l'envoi automatique de ces rapports ?",
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        TextButton(
+            onClick = { showSheet = true },
+            modifier = Modifier.padding(0.dp)
+        ) {
+            Text("En savoir plus sur les services utilisés")
+        }
+    }
 
     if (showSheet) {
         ModalBottomSheet(
@@ -354,32 +378,10 @@ fun GcuDialog(
 
     val policyInfo = resolvedPolicy
     if (policyInfo == null) {
-        AlertDialog(
+        TheMeteoDialog(
             onDismissRequest = { },
+            dismissible = false,
             title = { Text(stringResource(R.string.gcu_title)) },
-            text = {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(220.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (isFetchingPolicy && !policyFetchError) {
-                        CircularProgressIndicator()
-                    } else {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                stringResource(R.string.gcu_content_error),
-                                color = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.padding(bottom = 12.dp)
-                            )
-                            Button(onClick = { refreshTrigger++ }) {
-                                Text(stringResource(R.string.retry))
-                            }
-                        }
-                    }
-                }
-            },
             confirmButton = {
                 Button(onClick = {}, enabled = false) {
                     Text(stringResource(R.string.accept))
@@ -390,17 +392,53 @@ fun GcuDialog(
                     Text(stringResource(R.string.decline))
                 }
             }
-        )
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(220.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isFetchingPolicy && !policyFetchError) {
+                    CircularProgressIndicator()
+                } else {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            stringResource(R.string.gcu_content_error),
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(bottom = 12.dp)
+                        )
+                        Button(onClick = { refreshTrigger++ }) {
+                            Text(stringResource(R.string.retry))
+                        }
+                    }
+                }
+            }
+        }
         return
     }
 
     val currentUrl = policyInfo.gcuUrl
     val requestKey = "$currentUrl#$refreshTrigger"
 
-    AlertDialog(
+    TheMeteoDialog(
         onDismissRequest = { },
+        dismissible = false,
         title = { Text(stringResource(R.string.gcu_title)) },
-        text = {
+        confirmButton = {
+            Button(
+                onClick = onAccept,
+                enabled = pageReady && !isLoading && !hasError && hasScrolledToBottom
+            ) {
+                Text(stringResource(R.string.accept))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDecline) {
+                Text(stringResource(R.string.decline))
+            }
+        }
+    ) {
             Column {
                 Box(
                     modifier = Modifier
@@ -532,21 +570,7 @@ fun GcuDialog(
                     )
                 }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = onAccept,
-                enabled = pageReady && !isLoading && !hasError && hasScrolledToBottom
-            ) {
-                Text(stringResource(R.string.accept))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDecline) {
-                Text(stringResource(R.string.decline))
-            }
-        }
-    )
+    }
 }
 
 @Composable
@@ -581,48 +605,57 @@ fun PrivacyPolicyDialog(
 
     val policyInfo = resolvedPolicy
     if (policyInfo == null) {
-        AlertDialog(
+        TheMeteoDialog(
             onDismissRequest = { },
+            dismissible = false,
             title = { Text(stringResource(R.string.privacy_policy_title)) },
-            text = {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(220.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (isFetchingPolicy && !policyFetchError) {
-                        CircularProgressIndicator()
-                    } else {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                stringResource(R.string.gcu_content_error),
-                                color = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.padding(bottom = 12.dp)
-                            )
-                            Button(onClick = { refreshTrigger++ }) {
-                                Text(stringResource(R.string.retry))
-                            }
-                        }
-                    }
-                }
-            },
             confirmButton = {
                 Button(onClick = {}, enabled = false) {
                     Text(stringResource(R.string.continue_button))
                 }
             }
-        )
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(220.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isFetchingPolicy && !policyFetchError) {
+                    CircularProgressIndicator()
+                } else {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            stringResource(R.string.gcu_content_error),
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(bottom = 12.dp)
+                        )
+                        Button(onClick = { refreshTrigger++ }) {
+                            Text(stringResource(R.string.retry))
+                        }
+                    }
+                }
+            }
+        }
         return
     }
 
     val currentUrl = policyInfo.privacyPolicyUrl
     val requestKey = "$currentUrl#$refreshTrigger"
 
-    AlertDialog(
+    TheMeteoDialog(
         onDismissRequest = { },
+        dismissible = false,
         title = { Text(stringResource(R.string.privacy_policy_title)) },
-        text = {
+        confirmButton = {
+            Button(
+                onClick = onContinue,
+                enabled = !isLoading && !hasError
+            ) {
+                Text(stringResource(R.string.continue_button))
+            }
+        }
+    ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -714,14 +747,5 @@ fun PrivacyPolicyDialog(
                     }
                 }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = onContinue,
-                enabled = !isLoading && !hasError
-            ) {
-                Text(stringResource(R.string.continue_button))
-            }
-        }
-    )
+    }
 }

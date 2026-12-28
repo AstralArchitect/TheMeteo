@@ -56,6 +56,8 @@ import fr.matthstudio.themeteo.data.WindUnit
 import fr.matthstudio.themeteo.data.UserSettingsRepository
 import fr.matthstudio.themeteo.data.GpsCoordinates
 import fr.matthstudio.themeteo.ui.PolicyViewerDialog
+import fr.matthstudio.themeteo.ui.TheMeteoBlurHost
+import fr.matthstudio.themeteo.ui.TheMeteoDialog
 import fr.matthstudio.themeteo.ui.theme.TheMeteoTheme
 import android.widget.Toast
 import androidx.lifecycle.Lifecycle
@@ -84,7 +86,9 @@ class SettingsActivity : ComponentActivity() {
                 currentWmoCode = currentWmo,
                 isNight = isNight
             ) {
-                SettingsScreen(userSettingsRepository = userSettingsRepository)
+                TheMeteoBlurHost {
+                    SettingsScreen(userSettingsRepository = userSettingsRepository)
+                }
             }
         }
     }
@@ -186,85 +190,106 @@ fun SettingsScreen(
     }
 
     if (showNotificationPermissionDialog) {
-        AlertDialog(
+        TheMeteoDialog(
             onDismissRequest = {
                 showNotificationPermissionDialog = false
                 pendingNotificationToggle = null
             },
             title = { Text(stringResource(R.string.notification_permission_title)) },
-            text = { Text(stringResource(R.string.notification_permission_desc)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    showNotificationPermissionDialog = false
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    } else {
-                        // Open app settings for older versions if notifications are disabled
-                        val intent = android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                            putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
-                        }
-                        context.startActivity(intent)
+            footer = { dismiss ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = dismiss) {
+                        Text(stringResource(R.string.ensemble_warning_cancel))
                     }
-                }) {
-                    Text(stringResource(R.string.notification_permission_button))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    showNotificationPermissionDialog = false
-                    pendingNotificationToggle = null
-                }) {
-                    Text(stringResource(R.string.ensemble_warning_cancel))
+                    TextButton(onClick = {
+                        showNotificationPermissionDialog = false
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            // Open app settings for older versions if notifications are disabled
+                            val intent = android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                            }
+                            context.startActivity(intent)
+                        }
+                    }) {
+                        Text(stringResource(R.string.notification_permission_button))
+                    }
                 }
             }
-        )
+        ) {
+            Text(
+                text = stringResource(R.string.notification_permission_desc),
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
     }
 
     if (showEnsembleDialog) {
-        AlertDialog(
+        TheMeteoDialog(
             onDismissRequest = { showEnsembleDialog = false },
             title = { Text(stringResource(R.string.ensemble_warning_title)) },
-            text = { Text(stringResource(R.string.ensemble_warning_message)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    scope.launch {
-                        userSettingsRepository.updateForecastType(ForecastType.ENSEMBLE)
-                        userSettingsRepository.updateModel("ecmwf_ifs025_ensemble")
+            footer = { dismiss ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = dismiss) {
+                        Text(stringResource(R.string.ensemble_warning_cancel))
                     }
-                    showEnsembleDialog = false
-                }) {
-                    Text(stringResource(R.string.ensemble_warning_confirm))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showEnsembleDialog = false }) {
-                    Text(stringResource(R.string.ensemble_warning_cancel))
+                    TextButton(onClick = {
+                        scope.launch {
+                            userSettingsRepository.updateForecastType(ForecastType.ENSEMBLE)
+                            userSettingsRepository.updateModel("ecmwf_ifs025_ensemble")
+                        }
+                        showEnsembleDialog = false
+                    }) {
+                        Text(stringResource(R.string.ensemble_warning_confirm))
+                    }
                 }
             }
-        )
+        ) {
+            Text(
+                text = stringResource(R.string.ensemble_warning_message),
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
     }
 
     if (showCrashlyticsDialog) {
-        AlertDialog(
+        TheMeteoDialog(
             onDismissRequest = { showCrashlyticsDialog = false },
             title = { Text(stringResource(R.string.firebase_crashlytics_dialog_title)) },
-            text = { Text(stringResource(R.string.firebase_crashlytics_dialog_message)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    scope.launch {
-                        userSettingsRepository.updateFirebaseConsent("GRANTED")
+            footer = { dismiss ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = dismiss) {
+                        Text(stringResource(R.string.ensemble_warning_cancel))
                     }
-                    showCrashlyticsDialog = false
-                }) {
-                    Text(stringResource(R.string.ensemble_warning_confirm))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCrashlyticsDialog = false }) {
-                    Text(stringResource(R.string.ensemble_warning_cancel))
+                    TextButton(onClick = {
+                        scope.launch {
+                            userSettingsRepository.updateFirebaseConsent("GRANTED")
+                        }
+                        showCrashlyticsDialog = false
+                    }) {
+                        Text(stringResource(R.string.ensemble_warning_confirm))
+                    }
                 }
             }
-        )
+        ) {
+            Text(
+                text = stringResource(R.string.firebase_crashlytics_dialog_message),
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
     }
 
     Scaffold(

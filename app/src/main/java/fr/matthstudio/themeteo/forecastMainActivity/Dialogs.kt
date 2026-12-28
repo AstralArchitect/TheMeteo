@@ -7,23 +7,14 @@ package fr.matthstudio.themeteo.forecastMainActivity
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Bitmap
-import android.os.Build
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.MutableTransitionState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -68,7 +59,6 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.Water
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material.icons.rounded.WbSunny
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -94,7 +84,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -103,7 +92,6 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.tooling.preview.PreviewParameter
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
 import androidx.core.net.toUri
 import androidx.fragment.app.strictmode.FragmentStrictMode
 import fr.matthstudio.themeteo.AppStateManager
@@ -112,6 +100,7 @@ import fr.matthstudio.themeteo.R
 import fr.matthstudio.themeteo.ResolvedPolicyInfo
 import fr.matthstudio.themeteo.TheMeteo
 import fr.matthstudio.themeteo.WeatherDataState
+import fr.matthstudio.themeteo.ui.TheMeteoDialog
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
 import fr.matthstudio.themeteo.utilClasses.VigilanceInfos
 import fr.matthstudio.themeteo.utilClasses.toSmartString
@@ -137,103 +126,65 @@ fun AirQualityDetailsDialog(viewModel: WeatherViewModel, onDismiss: () -> Unit) 
     var selectedDayIndex by remember { mutableIntStateOf(0) }
     val currentDay = data.days.getOrNull(selectedDayIndex) ?: data.days.firstOrNull() ?: return
 
-    val visibleState = remember { MutableTransitionState(false).apply { targetState = true } }
-    val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
-
-    fun animateAndDismiss() {
-        visibleState.targetState = false
-    }
-
-    LaunchedEffect(visibleState.isIdle, visibleState.currentState, visibleState.targetState) {
-        if (visibleState.isIdle && !visibleState.currentState && !visibleState.targetState) {
-            onDismiss()
-        }
-    }
-
-    BackHandler(enabled = visibleState.targetState) {
-        animateAndDismiss()
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !isBatterySaverActive) Color.Transparent else Color.Black.copy(
-                    alpha = 0.6f
-                )
-            )
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { animateAndDismiss() },
-        contentAlignment = Alignment.Center
-    ) {
-        AnimatedVisibility(
-            visibleState = visibleState,
-            enter = fadeIn() + scaleIn(initialScale = 0.9f),
-            exit = fadeOut() + scaleOut(targetScale = 0.9f)
-        ) {
-            Surface(
+    TheMeteoDialog(
+        onDismissRequest = onDismiss,
+        usePlatformDialog = false,
+        fillMaxHeightFraction = 0.9f,
+        title = { Text(text = stringResource(R.string.environmental_details)) },
+        headerContent = {
+            // NAVIGATION PAR JOURS (TRENDS)
+            Row(
                 modifier = Modifier
-                    .padding(24.dp)
                     .fillMaxWidth()
-                    .fillMaxHeight(0.9f)
-                    .clickable(enabled = false) { },
-                shape = RoundedCornerShape(32.dp),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 6.dp
+                    .padding(bottom = 24.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(modifier = Modifier.padding(24.dp)) {
-                    Text(
-                        text = stringResource(R.string.environmental_details),
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(bottom = 16.dp)
-                    )
-
-                    // NAVIGATION PAR JOURS (TRENDS)
-                    Row(
+                data.days.forEachIndexed { index, day ->
+                    val isSelected = index == selectedDayIndex
+                    Surface(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 24.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            .weight(1f)
+                            .clickable { selectedDayIndex = index },
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+                        border = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null
                     ) {
-                        data.days.forEachIndexed { index, day ->
-                            val isSelected = index == selectedDayIndex
-                            Surface(
+                        Column(
+                            modifier = Modifier.padding(vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = if (index == 0) stringResource(R.string.today) else day.dateLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            // Point de couleur représentant le jour
+                            Box(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .clickable { selectedDayIndex = index },
-                                shape = RoundedCornerShape(16.dp),
-                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-                                border = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(vertical = 10.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Text(
-                                        text = if (index == 0) stringResource(R.string.today) else day.dateLabel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                                    )
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    // Point de couleur représentant le jour
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(day.globalColor)
-                                    )
-                                }
-                            }
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(day.globalColor)
+                            )
                         }
                     }
-
+                }
+            }
+        },
+        footer = { dismiss ->
+            Button(
+                onClick = dismiss,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Text(stringResource(R.string.close))
+            }
+        }
+    ) {
                     LazyColumn(
                         verticalArrangement = Arrangement.spacedBy(24.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.fillMaxSize()
                     ) {
                         // SECTION 1 : QUALITÉ DE L'AIR
                         item {
@@ -497,17 +448,6 @@ fun AirQualityDetailsDialog(viewModel: WeatherViewModel, onDismiss: () -> Unit) 
                             )
                         }
                     }
-
-                    Button(
-                        onClick = { animateAndDismiss() },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp)
-                    ) {
-                        Text(stringResource(R.string.close))
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -523,110 +463,53 @@ fun SunMoonDetailsDialog(viewModel: WeatherViewModel, onDismiss: () -> Unit) {
         }
     }
 
-    // Animation state
-    val visibleState = remember { MutableTransitionState(false).apply { targetState = true } }
-    val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
     val sunData by viewModel.sunData.collectAsState()
 
-    fun animateAndDismiss() {
-        visibleState.targetState = false
-    }
-
-    LaunchedEffect(visibleState.isIdle, visibleState.currentState, visibleState.targetState) {
-        if (visibleState.isIdle && !visibleState.currentState && !visibleState.targetState) {
-            onDismiss()
-        }
-    }
-
-    BackHandler(enabled = visibleState.targetState) {
-        animateAndDismiss()
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !isBatterySaverActive) Color.Transparent else Color.Black.copy(
-                    alpha = 0.6f
-                )
-            )
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { animateAndDismiss() },
-        contentAlignment = Alignment.Center
-    ) {
-        AnimatedVisibility(
-            visibleState = visibleState,
-            enter = fadeIn() + scaleIn(initialScale = 0.8f),
-            exit = fadeOut() + scaleOut(targetScale = 0.8f)
-        ) {
-            Surface(
-                modifier = Modifier
-                    .padding(32.dp)
-                    .fillMaxWidth()
-                    .height(LocalConfiguration.current.screenHeightDp.dp * 0.8f)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        enabled = false
-                    ) { },
-                shape = RoundedCornerShape(28.dp),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 6.dp
-            ) {
-                Column(
-                    modifier = Modifier
-                        .padding(24.dp)
+    TheMeteoDialog(
+        onDismissRequest = onDismiss,
+        usePlatformDialog = false,
+        fillMaxHeightFraction = 0.8f,
+        title = { Text(stringResource(R.string.sun_details)) },
+        subtitle = sunData?.zoneId?.let { zone ->
+            {
+                val offsetId = remember(zone) {
+                    java.time.ZonedDateTime.now(zone).offset.id.let { if (it == "Z") "UTC" else "UTC$it" }
+                }
+                Text(text = "${zone.id} ($offsetId)")
+            }
+        },
+        footer = { dismiss ->
+            Box(modifier = Modifier.fillMaxWidth()) {
+                TextButton(
+                    onClick = dismiss,
+                    modifier = Modifier.align(Alignment.CenterEnd)
                 ) {
-                    Text(
-                        stringResource(R.string.sun_details),
-                        style = MaterialTheme.typography.headlineSmall
-                    )
-                    sunData?.zoneId?.let { zone ->
-                        val offsetId = remember(zone) {
-                            java.time.ZonedDateTime.now(zone).offset.id.let { if (it == "Z") "UTC" else "UTC$it" }
-                        }
-                        Text(
-                            text = "${zone.id} ($offsetId)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 2.dp, bottom = 14.dp)
-                        )
-                    } ?: Spacer(modifier = Modifier.height(16.dp))
-
-                    Column(
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        // Sun Section
-                        Column {
-                            Text(stringResource(R.string.sun_path), style = MaterialTheme.typography.titleMedium)
-                            Spacer(Modifier.height(8.dp))
-                            SunPathVisualization(viewModel)
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                        // Moon Section
-                        MoonDetailsSection(viewModel)
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                        SunMoonCompass(viewModel)
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    TextButton(
-                        onClick = { animateAndDismiss() },
-                        modifier = Modifier.align(Alignment.End)
-                    ) {
-                        Text(stringResource(R.string.close))
-                    }
+                    Text(stringResource(R.string.close))
                 }
             }
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            // Sun Section
+            Column {
+                Text(stringResource(R.string.sun_path), style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(8.dp))
+                SunPathVisualization(viewModel)
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            // Moon Section
+            MoonDetailsSection(viewModel)
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            SunMoonCompass(viewModel)
         }
     }
 }
@@ -659,10 +542,19 @@ fun PolicyUpdateDialog(onAccept: () -> Unit) {
     val requestKey = "$selectedTab#$currentUrl#$refreshTrigger"
     val currentTabRead = if (selectedTab == 0) gcuReadToBottom else privacyReadToBottom
 
-    AlertDialog(
+    TheMeteoDialog(
         onDismissRequest = { },
+        dismissible = false,
         title = { Text(stringResource(R.string.policy_update_title)) },
-        text = {
+        confirmButton = {
+            Button(
+                onClick = onAccept,
+                enabled = !isLoading && !hasError && gcuReadToBottom && privacyReadToBottom
+            ) {
+                Text(stringResource(R.string.accept))
+            }
+        }
+    ) {
             Column {
                 Text(stringResource(R.string.policy_update_message), style = MaterialTheme.typography.titleMedium)
                 Spacer(modifier = Modifier.height(8.dp))
@@ -818,88 +710,57 @@ fun PolicyUpdateDialog(onAccept: () -> Unit) {
                     )
                 }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = onAccept,
-                enabled = !isLoading && !hasError && gcuReadToBottom && privacyReadToBottom
-            ) {
-                Text(stringResource(R.string.accept))
-            }
-        },
-        dismissButton = {
-
-        }
-    )
+    }
 }
 
 @Composable
 fun VigilanceDetailsDialog(vigilanceData: VigilanceInfos, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val visibleState = remember { MutableTransitionState(false).apply { targetState = true } }
     val formatter = remember { DateTimeFormatter.ofPattern("HH:mm") }
     val dayFormatter = remember { DateTimeFormatter.ofPattern("dd/MM") }
     val parisZone = remember { ZoneId.of("Europe/Paris") }
     val todayParis = remember { LocalDate.now(parisZone) }
-    val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
 
-    fun animateAndDismiss() {
-        visibleState.targetState = false
-    }
-
-    LaunchedEffect(visibleState.isIdle, visibleState.currentState, visibleState.targetState) {
-        if (visibleState.isIdle && !visibleState.currentState && !visibleState.targetState) {
-            onDismiss()
-        }
-    }
-
-    BackHandler(enabled = visibleState.targetState) {
-        animateAndDismiss()
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !isBatterySaverActive) Color.Transparent else Color.Black.copy(
-                    alpha = 0.6f
+    TheMeteoDialog(
+        onDismissRequest = onDismiss,
+        usePlatformDialog = false,
+        fillMaxHeightFraction = 0.8f,
+        title = {
+            Text(
+                stringResource(
+                    R.string.vigilance_alerts_dept_code,
+                    vigilanceData.departmentCode
                 )
             )
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { animateAndDismiss() },
-        contentAlignment = Alignment.Center
-    ) {
-        AnimatedVisibility(
-            visibleState = visibleState,
-            enter = fadeIn() + scaleIn(initialScale = 0.8f),
-            exit = fadeOut() + scaleOut(targetScale = 0.8f)
-        ) {
-            Surface(
-                modifier = Modifier
-                    .padding(24.dp)
-                    .fillMaxWidth()
-                    .fillMaxHeight(0.8f)
-                    .clickable(enabled = false) { },
-                shape = RoundedCornerShape(28.dp),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 6.dp
+        },
+        footer = { dismiss ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.padding(24.dp)) {
-                    Text(
-                        stringResource(
-                            R.string.vigilance_alerts_dept_code,
-                            vigilanceData.departmentCode
-                        ),
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(bottom = 16.dp)
-                    )
+                TextButton(
+                    onClick = {
+                        val intent = Intent(Intent.ACTION_VIEW, "https://vigilance.meteofrance.fr/fr".toUri())
+                        context.startActivity(intent)
+                    }
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.official_website), style = MaterialTheme.typography.labelLarge)
+                    }
+                }
 
+                TextButton(onClick = dismiss) {
+                    Text(stringResource(R.string.close))
+                }
+            }
+        }
+    ) {
                     LazyColumn(
                         verticalArrangement = Arrangement.spacedBy(16.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.fillMaxSize()
                     ) {
                         items(vigilanceData.alerts) { alert ->
                             val alertColor = when (alert.maxColorId) {
@@ -977,88 +838,67 @@ fun VigilanceDetailsDialog(vigilanceData: VigilanceInfos, onDismiss: () -> Unit)
                             }
                         }
                     }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TextButton(
-                            onClick = {
-                                val intent = Intent(Intent.ACTION_VIEW, "https://vigilance.meteofrance.fr/fr".toUri())
-                                context.startActivity(intent)
-                            }
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.official_website), style = MaterialTheme.typography.labelLarge)
-                            }
-                        }
-
-                        TextButton(onClick = { animateAndDismiss() }) {
-                            Text(stringResource(R.string.close))
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
 @Composable
 fun RainForecastExplanationDialog(onDismiss: () -> Unit) {
-    AlertDialog(onDismiss,
+    TheMeteoDialog(
+        onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.rain_forecast_explanation_title)) },
-        text = {
-            Column() {
-                Text(
-                    stringResource(R.string.rain_forecast_explanation_1),
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Spacer(modifier = Modifier.height(5.dp))
-                Row {
-                    Box(
-                        modifier = Modifier
-                            .size(20.dp)
-                            .background(color = Color(0xFF90CAF9))
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(stringResource(R.string.rain_rate_low))
+        footer = { dismiss ->
+            Box(modifier = Modifier.fillMaxWidth()) {
+                TextButton(
+                    onClick = dismiss,
+                    modifier = Modifier.align(Alignment.CenterEnd)
+                ) {
+                    Text(stringResource(R.string.close))
                 }
-                Spacer(modifier = Modifier.height(1.dp))
-                Row {
-                    Box(
-                        modifier = Modifier
-                            .size(20.dp)
-                            .background(color = Color(0xFF42A5F5))
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(stringResource(R.string.rain_rate_medium))
-                }
-                Spacer(modifier = Modifier.height(1.dp))
-                Row {
-                    Box(
-                        modifier = Modifier
-                            .size(20.dp)
-                            .background(color = Color(0xFF2962FF))
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(stringResource(R.string.rain_rate_high))
-                }
-                Spacer(modifier = Modifier.height(5.dp))
-                Text(
-                    stringResource(R.string.rain_forecast_explanation_2),
-                    style = MaterialTheme.typography.bodyMedium
-                )
             }
-        },
-        confirmButton = {
-
         }
-    )
+    ) {
+        Column {
+            Text(
+                stringResource(R.string.rain_forecast_explanation_1),
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Spacer(modifier = Modifier.height(5.dp))
+            Row {
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .background(color = Color(0xFF90CAF9))
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(stringResource(R.string.rain_rate_low))
+            }
+            Spacer(modifier = Modifier.height(1.dp))
+            Row {
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .background(color = Color(0xFF42A5F5))
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(stringResource(R.string.rain_rate_medium))
+            }
+            Spacer(modifier = Modifier.height(1.dp))
+            Row {
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .background(color = Color(0xFF2962FF))
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(stringResource(R.string.rain_rate_high))
+            }
+            Spacer(modifier = Modifier.height(5.dp))
+            Text(
+                stringResource(R.string.rain_forecast_explanation_2),
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
+    }
 }
 
 @Composable
@@ -1067,21 +907,25 @@ fun InfoExplanationDialog(
     body: String,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
+    TheMeteoDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
-        text = {
-            Text(
-                text = body,
-                style = MaterialTheme.typography.bodyMedium
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.close))
+        footer = { dismiss ->
+            Box(modifier = Modifier.fillMaxWidth()) {
+                TextButton(
+                    onClick = dismiss,
+                    modifier = Modifier.align(Alignment.CenterEnd)
+                ) {
+                    Text(stringResource(R.string.close))
+                }
             }
         }
-    )
+    ) {
+        Text(
+            text = body,
+            style = MaterialTheme.typography.bodyMedium
+        )
+    }
 }
 
 @Composable
@@ -1102,8 +946,10 @@ fun PrecipitationExplanationDialog(
 fun ForcedUpdateDialog(
     onUpdateClick: () -> Unit
 ) {
-    AlertDialog(
+    TheMeteoDialog(
         onDismissRequest = { /* Non-dismissible modal */ },
+        dismissible = false,
+        headerHorizontalAlignment = Alignment.CenterHorizontally,
         icon = {
             Icon(
                 imageVector = Icons.Rounded.SystemUpdate,
@@ -1115,25 +961,24 @@ fun ForcedUpdateDialog(
         title = {
             Text(
                 text = stringResource(R.string.force_update_title),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center
             )
         },
-        text = {
-            Text(
-                text = stringResource(R.string.force_update_message_default),
-                style = MaterialTheme.typography.bodyMedium,
-                textAlign = TextAlign.Center
-            )
-        },
-        confirmButton = {
+        footer = {
             Button(
                 onClick = onUpdateClick,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp)
             ) {
                 Text(stringResource(R.string.update_button))
             }
         }
-    )
+    ) {
+        Text(
+            text = stringResource(R.string.force_update_message_default),
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
 }

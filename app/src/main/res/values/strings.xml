@@ -338,8 +338,8 @@
     <string name="precipitation_short_label">Precip.</string>
     <string name="precipitation_info_cd">Precipitation information</string>
     <string name="precipitation_explanation_title">What is precipitation?</string>
-    <string name="precipitation_explanation_body">Precipitation includes everything that falls from the sky, both liquid AND solid:\n\n• Liquid: rain, drizzle, showers, freezing rain…\n• Solid: snow, hail, sleet, graupel…\n\n(Non-exhaustive list.)\n\nAmounts are expressed in millimeters (mm) of liquid water equivalent (1 mm = 1 L/m²).\n\nTime accumulations: a bar in mm/3h (medium term) or mm/6h (long term) sums all precipitation over the entire 3- or 6-hour period, so at equal intensity it looks higher than an hourly mm/h bar.</string>
-    <string name="precipitation_explanation_short_term_extra">\n\nReading the short-term chart:\n• Solid bar: expected amount.\n• Translucent dashed bar: shower potential if a cell passes over the area.\n• Dashed line (Expert Mode, Q90): high scenario (90% of model scenarios stay below it).</string>
+    <string name="precipitation_explanation_body">Precipitation includes everything that falls from the sky, both liquid AND solid:\n\n• Liquid: rain, drizzle, showers, freezing rain…\n• Solid: snow, hail, sleet, graupel…\n\nAmounts are expressed in millimeters (mm) (1 mm = 1 L/m²).\n\nTime accumulations: a bar in mm/3h (as in medium term) or mm/6h (as in long term) sums all precipitation over the entire 3- or 6-hour period, so at equal intensity it looks higher than an hourly mm/h bar.</string>
+    <string name="precipitation_explanation_short_term_extra">\n\nReading the short-term chart:\n• Solid bar: expected amount.\n• Translucent dashed bar: shower potential if a cell passes over the area.\n• Dashed line (Expert Mode): high scenario (90% of model scenarios stay below it).</string>
     <string name="rain_explanation_title">Liquid Rain</string>
     <string name="rain_explanation_body">This chart isolates liquid rain only (total precipitation minus snowfall), in mm/h (short term) or mm/3h (medium term). It appears in expert mode when snowfall is also forecast.</string>
     <string name="precipitation_prob_explanation_title">Chance of Precipitation (%)</string>
@@ -347,15 +347,15 @@
     <string name="snowfall_explanation_title">Snowfall</string>
     <string name="snowfall_explanation_body">Shows the expected fresh snow accumulation per hour (cm/h) or per 3 hours (cm/3h).\n\nCompared to the precipitation chart (in mm of water equivalent), 1 mm of water roughly equals 1 cm of snow on average — often more in cold, dry air (fluffy snow), and less near 0 °C (wet, heavy snow).</string>
     <string name="dew_point_explanation_title">Dew Point</string>
-    <string name="dew_point_explanation_body">Temperature at which air becomes saturated and water vapor begins to condense (dew, fog, frost). It is a better indicator of how humid the air feels than relative humidity alone:\n\n• &lt; 10 °C: dry and fresh\n• 10 to 16 °C: comfortable\n• 16 to 20 °C: humid / muggy\n• &gt; 20 °C: oppressive</string>
+    <string name="dew_point_explanation_body">Temperature at which air becomes saturated and water vapor begins to condense (dew, fog, frost). It is a better indicator of how humid the air feels than relative humidity alone, since body temperature is fixed whereas relative humidity is calculated from air temperature:\n\n• &lt; 10 °C: feels dry and fresh\n• 10 to 16 °C: feels comfortable\n• 16 to 20 °C: feels humid / muggy\n• &gt; 20 °C: feels very muggy, oppressive</string>
     <string name="cloud_layers_explanation_title">Cloud Layers</string>
-    <string name="cloud_layers_explanation_body">Weather models split cloud cover into 3 altitude layers:\n\n• Low clouds (&lt; 2 km): very diverse — cumulus (fair-weather or towering), stratus, stratocumulus, fog… They most directly block sunlight and are often linked to haze, overcast skies, or local showers.\n• Mid-level clouds (2 to 6 km): altocumulus, altostratus… They filter sunlight and often signal a weather change.\n• High clouds (&gt; 6 km): cirrus, cirrostratus… Thin ice-crystal clouds that form a veil usually letting diffused sunlight through.</string>
+    <string name="cloud_layers_explanation_body">Weather models split cloud cover into 3 altitude layers:\n\n• Low clouds (&lt; 2 km): very diverse — cumulus (fair-weather or towering), stratus (overcast weather), fog… They strongly reduce direct sunlight and are often linked to haze, overcast skies, or local showers.\n• Mid-level clouds (2 to 6 km): altocumulus, altostratus… They filter sunlight and often signal a weather change.\n• High clouds (&gt; 6 km): cirrus, cirrostratus… Thin icy clouds that form a veil usually letting diffused sunlight through.</string>
     <string name="wind_explanation_title">Average Wind &amp; Gusts</string>
     <string name="wind_explanation_body">• Average wind: mean wind speed measured/modeled at 10 m above ground over several minutes.\n• Gusts: brief, sudden peaks lasting a few seconds that can be significantly stronger than the average wind.</string>
     <string name="percentiles_explanation_title">Uncertainty Percentiles (P10 / P50 / P90)</string>
-    <string name="percentiles_explanation_body">In medium-term Expert Mode, each chart shows the spread across ensemble model runs:\n\n• Solid line (P50): median (central scenario).\n• Dashed lines &amp; shaded band (P10–P90): 80% of scenarios fall within this band (10% below P10, 10% above P90).\n\nThe wider the band, the higher the forecast uncertainty.</string>
+    <string name="percentiles_explanation_body">In medium-term Expert Mode, each chart shows the spread across ensemble model runs:\n\n• Solid line (Main): median (central scenario).\n• Dashed lines &amp; shaded band: 80% of scenarios fall within this band (10% below the lower line, 10% above the upper line).\n\nThe wider the band, the higher the forecast uncertainty.</string>
     <string name="scenarios_explanation_title">Synoptic Scenarios</string>
-    <string name="scenarios_explanation_body">At long range (beyond D+7), ensemble forecasts are clustered into up to 3 main weather trends.\n\nThe percentage indicates each scenario\'s probability weight. Tap a scenario to inspect its period-by-period breakdown.</string>
+    <string name="scenarios_explanation_body">At long range (beyond D+7), ensemble forecasts are clustered into up to 3 main weather trends.\n\nThe percentage indicates each scenario\'s probability. Tap a scenario to inspect its period-by-period breakdown.</string>
     <string name="rain_radar">Rain Radar</string>
     <string name="click_to_view_full_screen">Click to view full screen</string>
     <string name="sun_details">Sun Details</string>
@@ -447,11 +447,11 @@
     <string name="move_card_down">Move card down</string>
 
     <!-- Daylight duration delta -->
-    <string name="daylight_delta_more_short">+%1$dm %2$ds</string>
-    <string name="daylight_delta_less_short">-%1$dm %2$ds</string>
-    <string name="daylight_delta_same_short">= 0s</string>
-    <string name="daylight_delta_more_full">+%1$d min %2$d s vs yesterday</string>
-    <string name="daylight_delta_less_full">-%1$d min %2$d s vs yesterday</string>
+    <string name="daylight_delta_more_short">+%1$dm</string>
+    <string name="daylight_delta_less_short">-%1$dm</string>
+    <string name="daylight_delta_same_short">= 0m</string>
+    <string name="daylight_delta_more_full">+%1$d min vs yesterday</string>
+    <string name="daylight_delta_less_full">-%1$d min vs yesterday</string>
     <string name="daylight_delta_same_full">Same daylight as yesterday</string>
 
     <!-- User statistics -->

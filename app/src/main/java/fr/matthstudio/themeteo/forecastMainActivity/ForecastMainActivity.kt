@@ -65,7 +65,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -74,7 +73,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -104,6 +102,10 @@ import fr.matthstudio.themeteo.WeatherDataState
 import fr.matthstudio.themeteo.rainMapActivity.RadarPreviewData
 import fr.matthstudio.themeteo.rainMapActivity.RainMapActivity
 import fr.matthstudio.themeteo.data.BentoCardType
+import fr.matthstudio.themeteo.ui.BindSheetBlur
+import fr.matthstudio.themeteo.ui.TheMeteoBlurProvider
+import fr.matthstudio.themeteo.ui.TheMeteoDialog
+import fr.matthstudio.themeteo.ui.theMeteoBlur
 import fr.matthstudio.themeteo.ui.theme.LocalSeasonalTheme
 import fr.matthstudio.themeteo.ui.theme.SeasonalTopGarland
 import fr.matthstudio.themeteo.ui.theme.TheMeteoTheme
@@ -177,7 +179,9 @@ class ForecastMainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    ForecastMainActivityScreen(weatherViewModel, isLauncherActivity)
+                    TheMeteoBlurProvider {
+                        ForecastMainActivityScreen(weatherViewModel, isLauncherActivity)
+                    }
                 }
             }
         }
@@ -473,7 +477,11 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
 
     if (showMapPicker) {
         val userLocation by viewModel.userLocation.collectAsState()
-        androidx.compose.ui.window.Dialog(onDismissRequest = { showMapPicker = false }) {
+        TheMeteoDialog(
+            onDismissRequest = { showMapPicker = false },
+            fillMaxHeightFraction = 0.85f,
+            contentPadding = PaddingValues(0.dp)
+        ) {
             MapPickerScreen(
                 initialLocation = userLocation,
                 weatherService = viewModel.weatherService,
@@ -489,31 +497,11 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val screenHeightPx = constraints.maxHeight.toFloat()
-        // Calculer le flou dynamiquement en fonction de l'offset de la sheet
-        val dynamicBlur by remember {
-            derivedStateOf {
-                if (isBatterySaverActive) 0.dp
-                else if (!showLocationSheet) {
-                    if (showAirQualityDialog || showVigilanceDialog || showSunMoonDialog)
-                        10.dp
-                    else 0.dp
-                } else {
-                    // requireOffset() renvoie la position Y du haut de la sheet
-                    // Si caché = screenHeightPx, Si ouvert = 0 (ou proche de 0)
-                    val offset = try {
-                        sheetState.requireOffset()
-                    } catch (e: Exception) {
-                        screenHeightPx
-                    }
-
-                    // On calcule la progression (0.0 = fermé, 1.0 = totalement ouvert)
-                    val progress = ((screenHeightPx - offset) / screenHeightPx).coerceIn(0f, 1f)
-
-                    // On multiplie par le rayon de flou max souhaité (ex: 16.dp)
-                    (progress * 16).dp
-                }
-            }
-        }
+        BindSheetBlur(
+            visible = showLocationSheet,
+            sheetState = sheetState,
+            screenHeightPx = screenHeightPx
+        )
 
         BlurredBackground(finalWeatherState.word, isNight)
 
@@ -560,7 +548,7 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                     state = lazyListState,
                     modifier = Modifier
                         .fillMaxSize()
-                        .blur(dynamicBlur)
+                        .theMeteoBlur()
                         .bentoDragReorder(reorderState),
                     contentPadding = PaddingValues(
                         top = 40.dp,

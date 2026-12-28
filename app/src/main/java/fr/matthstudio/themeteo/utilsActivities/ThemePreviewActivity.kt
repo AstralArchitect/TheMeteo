@@ -75,6 +75,7 @@ import fr.matthstudio.themeteo.forecastMainActivity.PollenCard
 import fr.matthstudio.themeteo.forecastMainActivity.SimpleWeatherWord
 import fr.matthstudio.themeteo.forecastMainActivity.SunriseSunsetCard
 import fr.matthstudio.themeteo.forecastMainActivity.WeatherHeroSection
+import fr.matthstudio.themeteo.ui.TheMeteoBlurHost
 import fr.matthstudio.themeteo.ui.theme.SeasonalTheme
 import fr.matthstudio.themeteo.ui.theme.SeasonalTopGarland
 import fr.matthstudio.themeteo.ui.theme.TheMeteoTheme
@@ -225,6 +226,9 @@ private fun ThemePreviewScreen(
                         .fillMaxSize()
                         .background(Color.Black.copy(alpha = 0.05f))
                 )
+
+                TheMeteoBlurHost {
+                    Box(modifier = Modifier.fillMaxSize()) {
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -447,6 +451,8 @@ private fun ThemePreviewScreen(
                                 }
                             }
                         }
+                    }
+                }
                     }
                 }
             }

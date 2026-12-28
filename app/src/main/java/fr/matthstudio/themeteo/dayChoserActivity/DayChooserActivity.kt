@@ -54,7 +54,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
@@ -83,6 +82,10 @@ import fr.matthstudio.themeteo.forecastMainActivity.ResponsiveText
 import fr.matthstudio.themeteo.forecastMainActivity.SimpleWeatherWord
 import fr.matthstudio.themeteo.forecastMainActivity.getLottieIconPath
 import fr.matthstudio.themeteo.forecastMainActivity.weatherCodeToSimpleWord
+import androidx.compose.foundation.layout.PaddingValues
+import fr.matthstudio.themeteo.ui.BindSheetBlur
+import fr.matthstudio.themeteo.ui.TheMeteoBlurHost
+import fr.matthstudio.themeteo.ui.TheMeteoDialog
 import fr.matthstudio.themeteo.ui.theme.LocalSeasonalTheme
 import fr.matthstudio.themeteo.ui.theme.SeasonalCardOverlay
 import fr.matthstudio.themeteo.ui.theme.SeasonalTopGarland
@@ -147,7 +150,9 @@ class DayChooserActivity : ComponentActivity() {
                     else
                         MaterialTheme.colorScheme.background
                 ) {
-                    DayChooser(weatherViewModel = weatherViewModel, isLauncherActivity)
+                    TheMeteoBlurHost {
+                        DayChooser(weatherViewModel = weatherViewModel, isLauncherActivity)
+                    }
                 }
             }
         }
@@ -217,7 +222,11 @@ fun DayChooser(weatherViewModel: WeatherViewModel, isLauncherActivity: Boolean) 
 
     if (showMapPicker) {
         val userLocation by weatherViewModel.userLocation.collectAsState()
-        androidx.compose.ui.window.Dialog(onDismissRequest = { showMapPicker = false }) {
+        TheMeteoDialog(
+            onDismissRequest = { showMapPicker = false },
+            fillMaxHeightFraction = 0.85f,
+            contentPadding = PaddingValues(0.dp)
+        ) {
             MapPickerScreen(
                 initialLocation = userLocation,
                 weatherService = weatherViewModel.weatherService,
@@ -235,33 +244,17 @@ fun DayChooser(weatherViewModel: WeatherViewModel, isLauncherActivity: Boolean) 
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val screenHeightPx = constraints.maxHeight.toFloat()
-        val dynamicBlur by remember {
-            derivedStateOf {
-                if (isBatterySaverActive) 0.dp
-                else if (showLocationSheet) {
-                    // requireOffset() renvoie la position Y du haut de la sheet
-                    // Si caché = screenHeightPx, Si ouvert = 0 (ou proche de 0)
-                    val offset = try {
-                        sheetState.requireOffset()
-                    } catch (e: Exception) {
-                        screenHeightPx
-                    }
-
-                    // On calcule la progression (0.0 = fermé, 1.0 = totalement ouvert)
-                    val progress = ((screenHeightPx - offset) / screenHeightPx).coerceIn(0f, 1f)
-
-                    // On multiplie par le rayon de flou max souhaité (ex: 16.dp)
-                    (progress * 16).dp
-                } else 0.dp
-            }
-        }
+        BindSheetBlur(
+            visible = showLocationSheet,
+            sheetState = sheetState,
+            screenHeightPx = screenHeightPx
+        )
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(WindowInsets.safeDrawing.asPaddingValues())
-                .padding(horizontal = 16.dp)
-                .blur(dynamicBlur),
+                .padding(horizontal = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             if (isLauncherActivity) {

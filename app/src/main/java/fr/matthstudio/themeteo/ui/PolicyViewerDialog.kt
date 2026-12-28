@@ -36,122 +36,123 @@ fun PolicyViewerDialog(
     val requestKey = "$url#$refreshTrigger"
     val context = LocalContext.current
 
-    AlertDialog(
+    TheMeteoDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
-        text = {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(420.dp)
-                ) {
-                    AndroidView(
-                        factory = { ctx ->
-                            WebView(ctx).apply {
-                                var mainFrameError = false
-                                webViewClient = object : WebViewClient() {
-                                    override fun onPageStarted(
-                                        view: WebView?,
-                                        u: String?,
-                                        favicon: Bitmap?
-                                    ) {
-                                        super.onPageStarted(view, u, favicon)
-                                        mainFrameError = false
-                                        isLoading = true
-                                        hasError = false
-                                    }
-
-                                    override fun onPageFinished(view: WebView?, u: String?) {
-                                        super.onPageFinished(view, u)
-                                        if (!mainFrameError && u != null && u != "about:blank") {
-                                            isLoading = false
-                                        }
-                                    }
-
-                                    override fun onReceivedError(
-                                        view: WebView?,
-                                        request: WebResourceRequest?,
-                                        error: WebResourceError?
-                                    ) {
-                                        super.onReceivedError(view, request, error)
-                                        if (request?.isForMainFrame == true) {
-                                            mainFrameError = true
-                                            isLoading = false
-                                            hasError = true
-                                        }
-                                    }
-
-                                    override fun onReceivedHttpError(
-                                        view: WebView?,
-                                        request: WebResourceRequest?,
-                                        errorResponse: WebResourceResponse?
-                                    ) {
-                                        super.onReceivedHttpError(view, request, errorResponse)
-                                        if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 200) >= 400) {
-                                            mainFrameError = true
-                                            isLoading = false
-                                            hasError = true
-                                        }
-                                    }
-                                }
-                                loadedRequestKey = requestKey
-                                loadUrl(url)
-                            }
-                        },
-                        update = { webView ->
-                            if (loadedRequestKey != requestKey) {
-                                loadedRequestKey = requestKey
-                                isLoading = true
-                                hasError = false
-                                webView.loadUrl(url)
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
-
-                    if (isLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.align(Alignment.Center)
-                        )
+        footer = { dismiss ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = {
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                        context.startActivity(intent)
+                    } catch (e: Exception) {
+                        // Ignore
                     }
-
-                    if (hasError) {
-                        Column(
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .padding(16.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                stringResource(R.string.gcu_content_error),
-                                color = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.padding(bottom = 8.dp)
-                            )
-                            Button(onClick = { refreshTrigger++ }) {
-                                Text(stringResource(R.string.retry))
-                            }
-                        }
-                    }
+                }) {
+                    Text(stringResource(R.string.open_in_browser))
                 }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.close))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = {
-                try {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                    context.startActivity(intent)
-                } catch (e: Exception) {
-                    // Ignore
+                TextButton(onClick = dismiss) {
+                    Text(stringResource(R.string.close))
                 }
-            }) {
-                Text(stringResource(R.string.open_in_browser))
             }
         }
-    )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(420.dp)
+        ) {
+            AndroidView(
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        var mainFrameError = false
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageStarted(
+                                view: WebView?,
+                                u: String?,
+                                favicon: Bitmap?
+                            ) {
+                                super.onPageStarted(view, u, favicon)
+                                mainFrameError = false
+                                isLoading = true
+                                hasError = false
+                            }
+
+                            override fun onPageFinished(view: WebView?, u: String?) {
+                                super.onPageFinished(view, u)
+                                if (!mainFrameError && u != null && u != "about:blank") {
+                                    isLoading = false
+                                }
+                            }
+
+                            override fun onReceivedError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                error: WebResourceError?
+                            ) {
+                                super.onReceivedError(view, request, error)
+                                if (request?.isForMainFrame == true) {
+                                    mainFrameError = true
+                                    isLoading = false
+                                    hasError = true
+                                }
+                            }
+
+                            override fun onReceivedHttpError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                errorResponse: WebResourceResponse?
+                            ) {
+                                super.onReceivedHttpError(view, request, errorResponse)
+                                if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 200) >= 400) {
+                                    mainFrameError = true
+                                    isLoading = false
+                                    hasError = true
+                                }
+                            }
+                        }
+                        loadedRequestKey = requestKey
+                        loadUrl(url)
+                    }
+                },
+                update = { webView ->
+                    if (loadedRequestKey != requestKey) {
+                        loadedRequestKey = requestKey
+                        isLoading = true
+                        hasError = false
+                        webView.loadUrl(url)
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            if (isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.align(Alignment.Center)
+                )
+            }
+
+            if (hasError) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        stringResource(R.string.gcu_content_error),
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                    Button(onClick = { refreshTrigger++ }) {
+                        Text(stringResource(R.string.retry))
+                    }
+                }
+            }
+        }
+    }
 }

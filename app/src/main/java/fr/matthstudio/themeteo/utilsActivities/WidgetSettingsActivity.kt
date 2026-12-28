@@ -94,6 +94,7 @@ import fr.matthstudio.themeteo.data.WindUnit
 import fr.matthstudio.themeteo.forecastMainActivity.LottieWeatherIcon
 import fr.matthstudio.themeteo.forecastMainActivity.SimpleWeatherWord
 import fr.matthstudio.themeteo.forecastMainActivity.getLottieIconPath
+import fr.matthstudio.themeteo.ui.TheMeteoBlurHost
 import fr.matthstudio.themeteo.ui.theme.TheMeteoTheme
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
 import fr.matthstudio.themeteo.utilClasses.toPrecipString
@@ -134,16 +135,18 @@ class WidgetSettingsActivity : ComponentActivity() {
                 currentWmoCode = currentWmo,
                 isNight = isNight
             ) {
-                WidgetSettingsScreen(
-                    appWidgetId = appWidgetId,
-                    onBack = { 
-                        if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-                            val resultValue = Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
-                            setResult(RESULT_OK, resultValue)
+                TheMeteoBlurHost {
+                    WidgetSettingsScreen(
+                        appWidgetId = appWidgetId,
+                        onBack = {
+                            if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+                                val resultValue = Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+                                setResult(RESULT_OK, resultValue)
+                            }
+                            finish()
                         }
-                        finish() 
-                    }
-                )
+                    )
+                }
             }
         }
     }

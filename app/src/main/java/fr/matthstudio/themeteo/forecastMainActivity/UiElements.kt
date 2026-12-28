@@ -67,7 +67,6 @@ import androidx.compose.material.icons.rounded.Water
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.WbTwilight
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -138,6 +137,8 @@ import fr.matthstudio.themeteo.TheMeteo
 import fr.matthstudio.themeteo.UserSettings
 import fr.matthstudio.themeteo.WeatherDataState
 import fr.matthstudio.themeteo.WeatherService
+import fr.matthstudio.themeteo.ui.TheMeteoDialog
+import fr.matthstudio.themeteo.ui.rememberCanUseBlur
 import fr.matthstudio.themeteo.data.DailyForecastUI
 import fr.matthstudio.themeteo.data.GpsCoordinates
 import fr.matthstudio.themeteo.data.SavedLocation
@@ -167,6 +168,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.roundToLong
 import kotlin.math.sign
 import kotlin.math.sin
 
@@ -606,7 +608,6 @@ fun LocationManagementSheet(
     val lazyListState = rememberLazyListState()
     var renamingLocation by remember { mutableStateOf<SavedLocation?>(null) }
     var searchQuery by remember { mutableStateOf("") }
-    val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
 
     val locationPermissionsState = rememberMultiplePermissionsState(
         remember {
@@ -634,11 +635,12 @@ fun LocationManagementSheet(
         )
     }
 
+    val canUseBlur = rememberCanUseBlur()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !isBatterySaverActive) MaterialTheme.colorScheme.secondaryContainer.copy (alpha = 0.7f) else MaterialTheme.colorScheme.surface,
-        scrimColor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !isBatterySaverActive) Color.Transparent else Color.Black.copy(alpha = 0.5f)
+        containerColor = if (canUseBlur) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f) else MaterialTheme.colorScheme.surface,
+        scrimColor = if (canUseBlur) Color.Transparent else Color.Black.copy(alpha = 0.5f)
     ) {
         Column(modifier = Modifier
             .fillMaxWidth()
@@ -959,37 +961,38 @@ fun RenameLocationDialog(
 ) {
     var newName by remember { mutableStateOf(currentLocation.name) }
 
-    AlertDialog(
+    TheMeteoDialog(
         onDismissRequest = onDismiss,
         title = { Text("Renommer le lieu") },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = newName,
-                    onValueChange = { newName = it },
-                    label = { Text("Nouveau nom") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    if (newName.isNotBlank()) {
-                        onRename(currentLocation, newName)
-                    }
-                }
+        footer = { dismiss ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Enregistrer")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Annuler")
+                TextButton(onClick = dismiss) {
+                    Text("Annuler")
+                }
+                TextButton(
+                    onClick = {
+                        if (newName.isNotBlank()) {
+                            onRename(currentLocation, newName)
+                        }
+                    }
+                ) {
+                    Text("Enregistrer")
+                }
             }
         }
-    )
+    ) {
+        OutlinedTextField(
+            value = newName,
+            onValueChange = { newName = it },
+            label = { Text("Nouveau nom") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true
+        )
+    }
 }
 
 
@@ -1234,32 +1237,37 @@ fun LocationPermissionHandler(
     }
 
     if (showBackgroundRationale) {
-        AlertDialog(
+        TheMeteoDialog(
             onDismissRequest = {
                 showBackgroundRationale = false
                 onMarkBackgroundLocationAsked()
             },
             title = { Text(stringResource(R.string.background_location_rationale_title)) },
-            text = { Text(stringResource(R.string.background_location_rationale_message)) },
-            confirmButton = {
-                Button(onClick = {
-                    showBackgroundRationale = false
-                    backgroundLocationPermissionState?.launchPermissionRequest()
-                    // If they click to launch request, we also mark as asked
-                    onMarkBackgroundLocationAsked()
-                }) {
-                    Text(stringResource(R.string.background_location_button))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    showBackgroundRationale = false
-                    onMarkBackgroundLocationAsked()
-                }) {
-                    Text(stringResource(R.string.decline))
+            footer = { dismiss ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = dismiss) {
+                        Text(stringResource(R.string.decline))
+                    }
+                    Button(onClick = {
+                        showBackgroundRationale = false
+                        backgroundLocationPermissionState?.launchPermissionRequest()
+                        // If they click to launch request, we also mark as asked
+                        onMarkBackgroundLocationAsked()
+                    }) {
+                        Text(stringResource(R.string.background_location_button))
+                    }
                 }
             }
-        )
+        ) {
+            Text(
+                text = stringResource(R.string.background_location_rationale_message),
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
     }
 }
 
@@ -1569,11 +1577,11 @@ fun SunPathVisualization(viewModel: WeatherViewModel) {
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
-                            computeDaylightDeltaSeconds(data)?.let { deltaSec ->
+                            computeDaylightDeltaMinutes(data)?.let { deltaMin ->
                                 Text(
-                                    text = formatDaylightDeltaFull(deltaSec),
+                                    text = formatDaylightDeltaFull(deltaMin),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (deltaSec >= 0) Color(0xFF4CAF50) else Color(0xFFFF8A65),
+                                    color = if (deltaMin >= 0) Color(0xFF4CAF50) else Color(0xFFFF8A65),
                                     fontWeight = FontWeight.Medium
                                 )
                             }
@@ -1605,11 +1613,11 @@ fun SunPathVisualization(viewModel: WeatherViewModel) {
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
-                            computeDaylightDeltaSeconds(data)?.let { deltaSec ->
+                            computeDaylightDeltaMinutes(data)?.let { deltaMin ->
                                 Text(
-                                    text = formatDaylightDeltaFull(deltaSec),
+                                    text = formatDaylightDeltaFull(deltaMin),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (deltaSec >= 0) Color(0xFF4CAF50) else Color(0xFFFF8A65),
+                                    color = if (deltaMin >= 0) Color(0xFF4CAF50) else Color(0xFFFF8A65),
                                     fontWeight = FontWeight.Medium
                                 )
                             }
@@ -1636,11 +1644,11 @@ fun SunPathVisualization(viewModel: WeatherViewModel) {
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
-                            computeDaylightDeltaSeconds(data)?.let { deltaSec ->
+                            computeDaylightDeltaMinutes(data)?.let { deltaMin ->
                                 Text(
-                                    text = formatDaylightDeltaFull(deltaSec),
+                                    text = formatDaylightDeltaFull(deltaMin),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (deltaSec >= 0) Color(0xFF4CAF50) else Color(0xFFFF8A65),
+                                    color = if (deltaMin >= 0) Color(0xFF4CAF50) else Color(0xFFFF8A65),
                                     fontWeight = FontWeight.Medium
                                 )
                             }
@@ -2561,41 +2569,37 @@ fun getPhenomenonIcon(phenomenonId: String): ImageVector {
 }
 
 /**
- * Retourne la différence de durée du jour en secondes entre aujourd'hui et hier,
+ * Retourne la différence de durée du jour en minutes entre aujourd'hui et hier,
  * ou null en cas de jour/nuit polaire ou de données manquantes.
  */
-fun computeDaylightDeltaSeconds(sunData: FullSunData): Long? {
+fun computeDaylightDeltaMinutes(sunData: FullSunData): Long? {
     val yesterday = sunData.dailyData.getOrNull(0) ?: return null
     val today = sunData.dailyData.getOrNull(1) ?: return null
     if (yesterday.isPolarDay || yesterday.isPolarNight || today.isPolarDay || today.isPolarNight) {
         return null
     }
-    return today.dayLength.seconds - yesterday.dayLength.seconds
+    return ((today.dayLength.seconds - yesterday.dayLength.seconds) / 60.0).roundToLong()
 }
 
 @Composable
-fun formatDaylightDeltaShort(deltaSeconds: Long): String {
-    if (deltaSeconds == 0L) return stringResource(R.string.daylight_delta_same_short)
-    val absSec = abs(deltaSeconds)
-    val minutes = absSec / 60
-    val seconds = absSec % 60
-    return if (deltaSeconds > 0L) {
-        stringResource(R.string.daylight_delta_more_short, minutes, seconds)
+fun formatDaylightDeltaShort(deltaMinutes: Long): String {
+    if (deltaMinutes == 0L) return stringResource(R.string.daylight_delta_same_short)
+    val absMin = abs(deltaMinutes)
+    return if (deltaMinutes > 0L) {
+        stringResource(R.string.daylight_delta_more_short, absMin)
     } else {
-        stringResource(R.string.daylight_delta_less_short, minutes, seconds)
+        stringResource(R.string.daylight_delta_less_short, absMin)
     }
 }
 
 @Composable
-fun formatDaylightDeltaFull(deltaSeconds: Long): String {
-    if (deltaSeconds == 0L) return stringResource(R.string.daylight_delta_same_full)
-    val absSec = abs(deltaSeconds)
-    val minutes = absSec / 60
-    val seconds = absSec % 60
-    return if (deltaSeconds > 0L) {
-        stringResource(R.string.daylight_delta_more_full, minutes, seconds)
+fun formatDaylightDeltaFull(deltaMinutes: Long): String {
+    if (deltaMinutes == 0L) return stringResource(R.string.daylight_delta_same_full)
+    val absMin = abs(deltaMinutes)
+    return if (deltaMinutes > 0L) {
+        stringResource(R.string.daylight_delta_more_full, absMin)
     } else {
-        stringResource(R.string.daylight_delta_less_full, minutes, seconds)
+        stringResource(R.string.daylight_delta_less_full, absMin)
     }
 }
 

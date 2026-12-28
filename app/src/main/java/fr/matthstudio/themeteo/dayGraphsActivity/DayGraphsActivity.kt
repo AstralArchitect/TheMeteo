@@ -36,6 +36,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.WbTwilight
@@ -73,6 +74,7 @@ import fr.matthstudio.themeteo.forecastMainActivity.PrecipitationExplanationDial
 import fr.matthstudio.themeteo.forecastMainActivity.ResponsiveText
 import fr.matthstudio.themeteo.forecastMainActivity.getLottieIconPath
 import fr.matthstudio.themeteo.forecastMainActivity.weatherCodeToSimpleWord
+import fr.matthstudio.themeteo.ui.TheMeteoBlurHost
 import fr.matthstudio.themeteo.ui.theme.TheMeteoTheme
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
 import java.time.Duration
@@ -150,7 +152,9 @@ class DayGraphsActivity : ComponentActivity() {
                             .windowInsetsPadding(WindowInsets.safeDrawing),
                         color = MaterialTheme.colorScheme.background
                     ) {
-                        GraphsScreen(weatherViewModel, fullPeriod, initialScenarioIndex)
+                        TheMeteoBlurHost {
+                            GraphsScreen(weatherViewModel, fullPeriod, initialScenarioIndex)
+                        }
                     }
                 }
             }
@@ -182,13 +186,13 @@ private fun GraphTitleWithInfo(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
+        Text(text = text)
         Icon(
-            imageVector = Icons.Rounded.Info,
+            imageVector = Icons.Outlined.Info,
             contentDescription = infoContentDescription,
             modifier = Modifier.size(18.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Text(text = text)
     }
 }
 
