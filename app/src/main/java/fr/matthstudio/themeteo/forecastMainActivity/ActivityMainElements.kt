@@ -734,6 +734,26 @@ fun SunriseSunsetCard(modifier: Modifier, event1: NextSunEvent, event2: NextSunE
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    computeDaylightDeltaSeconds(sunData)?.let { deltaSec ->
+                        Spacer(modifier = Modifier.width(8.dp))
+                        val badgeColor = when {
+                            deltaSec > 0L -> Color(0xFF4CAF50)
+                            deltaSec < 0L -> Color(0xFFFF8A65)
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        Surface(
+                            color = badgeColor.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = formatDaylightDeltaShort(deltaSec),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = badgeColor,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))

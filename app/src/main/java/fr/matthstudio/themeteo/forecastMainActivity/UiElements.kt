@@ -1569,6 +1569,14 @@ fun SunPathVisualization(viewModel: WeatherViewModel) {
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
+                            computeDaylightDeltaSeconds(data)?.let { deltaSec ->
+                                Text(
+                                    text = formatDaylightDeltaFull(deltaSec),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (deltaSec >= 0) Color(0xFF4CAF50) else Color(0xFFFF8A65),
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
                         }
                         sunSecs >= ssUsed -> {
                             val todaySunsetAdj = if (today.sunset.isBefore(today.sunrise)) {
@@ -1597,6 +1605,14 @@ fun SunPathVisualization(viewModel: WeatherViewModel) {
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
+                            computeDaylightDeltaSeconds(data)?.let { deltaSec ->
+                                Text(
+                                    text = formatDaylightDeltaFull(deltaSec),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (deltaSec >= 0) Color(0xFF4CAF50) else Color(0xFFFF8A65),
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
                         }
                         else -> {
                             val yesterdaySunsetAdj = if (yesterday.sunset.isBefore(yesterday.sunrise)) {
@@ -1620,6 +1636,14 @@ fun SunPathVisualization(viewModel: WeatherViewModel) {
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
+                            computeDaylightDeltaSeconds(data)?.let { deltaSec ->
+                                Text(
+                                    text = formatDaylightDeltaFull(deltaSec),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (deltaSec >= 0) Color(0xFF4CAF50) else Color(0xFFFF8A65),
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
                         }
                     }
                 }
@@ -2535,3 +2559,43 @@ fun getPhenomenonIcon(phenomenonId: String): ImageVector {
         else -> Icons.Rounded.Warning
     }
 }
+
+/**
+ * Retourne la différence de durée du jour en secondes entre aujourd'hui et hier,
+ * ou null en cas de jour/nuit polaire ou de données manquantes.
+ */
+fun computeDaylightDeltaSeconds(sunData: FullSunData): Long? {
+    val yesterday = sunData.dailyData.getOrNull(0) ?: return null
+    val today = sunData.dailyData.getOrNull(1) ?: return null
+    if (yesterday.isPolarDay || yesterday.isPolarNight || today.isPolarDay || today.isPolarNight) {
+        return null
+    }
+    return today.dayLength.seconds - yesterday.dayLength.seconds
+}
+
+@Composable
+fun formatDaylightDeltaShort(deltaSeconds: Long): String {
+    if (deltaSeconds == 0L) return stringResource(R.string.daylight_delta_same_short)
+    val absSec = abs(deltaSeconds)
+    val minutes = absSec / 60
+    val seconds = absSec % 60
+    return if (deltaSeconds > 0L) {
+        stringResource(R.string.daylight_delta_more_short, minutes, seconds)
+    } else {
+        stringResource(R.string.daylight_delta_less_short, minutes, seconds)
+    }
+}
+
+@Composable
+fun formatDaylightDeltaFull(deltaSeconds: Long): String {
+    if (deltaSeconds == 0L) return stringResource(R.string.daylight_delta_same_full)
+    val absSec = abs(deltaSeconds)
+    val minutes = absSec / 60
+    val seconds = absSec % 60
+    return if (deltaSeconds > 0L) {
+        stringResource(R.string.daylight_delta_more_full, minutes, seconds)
+    } else {
+        stringResource(R.string.daylight_delta_less_full, minutes, seconds)
+    }
+}
+

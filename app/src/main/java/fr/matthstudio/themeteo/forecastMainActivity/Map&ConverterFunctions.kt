@@ -5,6 +5,13 @@ Copyright (C) 2026  AstralArchitect
 package fr.matthstudio.themeteo.forecastMainActivity
 
 import android.content.Context
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.WbCloudy
 import androidx.compose.material3.Icon
@@ -12,9 +19,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalInspectionMode
 import com.airbnb.lottie.LottieCompositionFactory
 import com.airbnb.lottie.compose.LottieAnimation
@@ -24,6 +38,8 @@ import com.airbnb.lottie.compose.animateLottieCompositionAsState
 import com.airbnb.lottie.compose.rememberLottieComposition
 import fr.matthstudio.themeteo.AppStateManager
 import fr.matthstudio.themeteo.TheMeteo
+import kotlinx.coroutines.launch
+import kotlin.math.hypot
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
@@ -62,10 +78,13 @@ fun getLottieIconPath(word: SimpleWeatherWord, isNight: Boolean = false, darkThe
 fun LottieWeatherIcon(
     iconPath: String,
     animate: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    interactiveBounce: Boolean = true
 ) {
     val isPreview = LocalInspectionMode.current
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
 
     val composition = if (isPreview) {
         remember(iconPath) {
@@ -87,6 +106,62 @@ fun LottieWeatherIcon(
 
     val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
     val shouldAnimate = animate && !isBatterySaverActive
+
+    val bounceScale = remember { Animatable(1f) }
+    val bounceRotation = remember { Animatable(0f) }
+    var bounceDirection by remember { mutableIntStateOf(1) }
+
+    val bounceModifier = if (!isPreview && shouldAnimate && interactiveBounce) {
+        modifier
+            .graphicsLayer {
+                scaleX = bounceScale.value
+                scaleY = bounceScale.value
+                rotationZ = bounceRotation.value
+            }
+            .pointerInput(shouldAnimate, interactiveBounce) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val up = waitForUpOrCancellation()
+                    if (up != null) {
+                        val dx = up.position.x - down.position.x
+                        val dy = up.position.y - down.position.y
+                        if (hypot(dx, dy) < viewConfiguration.touchSlop) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val targetRot = 12f * bounceDirection
+                            bounceDirection = -bounceDirection
+                            scope.launch {
+                                bounceScale.snapTo(1f)
+                                bounceScale.animateTo(1.24f, animationSpec = tween(durationMillis = 100))
+                                bounceScale.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                                        stiffness = Spring.StiffnessMediumLow
+                                    )
+                                )
+                            }
+                            scope.launch {
+                                bounceRotation.snapTo(0f)
+                                bounceRotation.animateTo(targetRot, animationSpec = tween(durationMillis = 100))
+                                bounceRotation.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                                        stiffness = Spring.StiffnessMediumLow
+                                    )
+                                )
+                            }
+                            val statsRepo = (context.applicationContext as? TheMeteo)?.container?.userStatsRepository
+                            if (statsRepo != null) {
+                                scope.launch { statsRepo.incrementIconBounce() }
+                            }
+                        }
+                    }
+                }
+            }
+    } else {
+        modifier
+    }
 
     if (isPreview) {
         if (composition != null) {
@@ -114,7 +189,7 @@ fun LottieWeatherIcon(
             LottieAnimation(
                 composition = composition,
                 progress = { progress },
-                modifier = modifier
+                modifier = bounceModifier
             )
         } else {
             LottieAnimation(

@@ -22,6 +22,7 @@ import java.io.File
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 private val Context.alertPreferencesDataStore: DataStore<Preferences> by preferencesDataStore(name = "alerts")
+private val Context.userStatsDataStore: DataStore<Preferences> by preferencesDataStore(name = "user_stats")
 
 /**
  * Conteneur de dépendances pour l'application. Il fournit les repositories et le cache.
@@ -29,6 +30,7 @@ private val Context.alertPreferencesDataStore: DataStore<Preferences> by prefere
 interface AppContainer {
     val userLocationsRepository: UserLocationsRepository
     val userSettingsRepository: UserSettingsRepository
+    val userStatsRepository: UserStatsRepository
     val alertStateRepository: AlertStateRepository
     val locationProvider: LocationProvider // Ajout du LocationProvider
     val telemetryManager: TelemetryManager
@@ -50,6 +52,9 @@ class AppDataContainer(private val context: Context) : AppContainer {
     }
     override val userSettingsRepository: UserSettingsRepository by lazy {
         UserSettingsRepository(context.dataStore)
+    }
+    override val userStatsRepository: UserStatsRepository by lazy {
+        UserStatsRepository(context.userStatsDataStore)
     }
     override val alertStateRepository: AlertStateRepository by lazy {
         AlertStateRepository(alertDataStore)

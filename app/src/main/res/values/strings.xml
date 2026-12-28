@@ -445,4 +445,24 @@
     <!-- Bento card reordering accessibility actions -->
     <string name="move_card_up">Move card up</string>
     <string name="move_card_down">Move card down</string>
+
+    <!-- Daylight duration delta -->
+    <string name="daylight_delta_more_short">+%1$dm %2$ds</string>
+    <string name="daylight_delta_less_short">-%1$dm %2$ds</string>
+    <string name="daylight_delta_same_short">= 0s</string>
+    <string name="daylight_delta_more_full">+%1$d min %2$d s vs yesterday</string>
+    <string name="daylight_delta_less_full">-%1$d min %2$d s vs yesterday</string>
+    <string name="daylight_delta_same_full">Same daylight as yesterday</string>
+
+    <!-- User statistics -->
+    <string name="user_stats_title">Your (Useless) Stats</string>
+    <string name="user_stats_subtitle">Stored locally on your device</string>
+    <string name="user_stats_total_checks">Total checks</string>
+    <string name="user_stats_month_checks">Checks this month</string>
+    <string name="user_stats_max_temp">Warmest seen</string>
+    <string name="user_stats_min_temp">Coldest seen</string>
+    <string name="user_stats_max_wind">Strongest gust seen</string>
+    <string name="user_stats_icon_bounces">Icons bounced</string>
+    <string name="user_stats_reset">Reset stats</string>
+    <string name="user_stats_no_data">--</string>
 </resources>

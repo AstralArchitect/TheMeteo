@@ -271,7 +271,12 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
     val isRefreshing by viewModel.isRefreshing.collectAsState()
     val userSettings by viewModel.userSettings.collectAsState()
 
+    val userStatsRepository = remember(context) {
+        (context.applicationContext as? TheMeteo)?.container?.userStatsRepository
+    }
+
     LaunchedEffect(Unit) {
+        userStatsRepository?.recordAppCheck()
         AppStateManager.inAppUpdateEvent.collect {
             AppUpdateHelper.promptUpdateIfAvailable(context)
         }
@@ -606,6 +611,16 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                         val maxTemp = validSteps?.maxOfOrNull { it.temperature }
                         val minTemp = validSteps?.minOfOrNull { it.temperature }
                         val isBatterySaver by AppStateManager.isBatterySaverActive.collectAsState()
+
+                        LaunchedEffect(currentStep?.time, currentStep?.temperature, currentStep?.windGust, cityLabel) {
+                            if (currentStep != null && !currentStep.isMissingData) {
+                                userStatsRepository?.recordWeatherObservation(
+                                    tempCelsius = currentStep.temperature,
+                                    windGustMs = currentStep.windGust,
+                                    cityName = cityLabel
+                                )
+                            }
+                        }
 
                         WeatherHeroSection(
                             cityName = cityLabel,

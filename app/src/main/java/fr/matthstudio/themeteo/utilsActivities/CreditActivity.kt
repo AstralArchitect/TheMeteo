@@ -46,9 +46,13 @@ import fr.matthstudio.themeteo.R
 import fr.matthstudio.themeteo.ResolvedPolicyInfo
 import fr.matthstudio.themeteo.TheMeteo
 import fr.matthstudio.themeteo.WeatherService
+import fr.matthstudio.themeteo.data.TemperatureUnit
 import fr.matthstudio.themeteo.data.ThemeMode
+import fr.matthstudio.themeteo.data.UserStats
+import fr.matthstudio.themeteo.data.WindUnit
 import fr.matthstudio.themeteo.ui.PolicyViewerDialog
 import fr.matthstudio.themeteo.ui.theme.TheMeteoTheme
+import fr.matthstudio.themeteo.utilClasses.UnitConverter
 import android.widget.Toast
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -213,6 +217,27 @@ fun CreditScreen(
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(bottom = 24.dp)
             )
+
+            // --- STATISTIQUES UTILISATEUR (INUTILES) ---
+            val userStatsRepository = remember(context) {
+                (context.applicationContext as? TheMeteo)?.container?.userStatsRepository
+            }
+            if (userStatsRepository != null) {
+                val stats by userStatsRepository.stats.collectAsState(initial = UserStats())
+                val userSettings by AppStateManager.userSettings.collectAsState()
+                UserStatsCard(
+                    stats = stats,
+                    tempUnit = userSettings?.temperatureUnit ?: TemperatureUnit.CELSIUS,
+                    windUnit = userSettings?.windUnit ?: WindUnit.KPH,
+                    roundToInt = userSettings?.roundToInt ?: true,
+                    onReset = {
+                        scope.launch {
+                            userStatsRepository.resetStats()
+                        }
+                    }
+                )
+                Spacer(modifier = Modifier.height(24.dp))
+            }
 
             // --- LICENCE PERSO ---
             SectionHeader("Conditions d'Utilisation l'Application")
@@ -451,4 +476,94 @@ fun ClickableLink(prefix: String, linkText: String, url: String) {
                 uriHandler.openUri(url)
             }
     )
+}
+
+@Composable
+private fun UserStatsCard(
+    stats: UserStats,
+    tempUnit: TemperatureUnit,
+    windUnit: WindUnit,
+    roundToInt: Boolean,
+    onReset: () -> Unit
+) {
+    val noData = stringResource(R.string.user_stats_no_data)
+    val maxTempText = stats.maxTempSeenCelsius?.let { temp ->
+        val formatted = UnitConverter.formatTemperature(temp, tempUnit, roundToInt)
+        if (!stats.maxTempCity.isNullOrBlank()) "$formatted (${stats.maxTempCity})" else formatted
+    } ?: noData
+    val minTempText = stats.minTempSeenCelsius?.let { temp ->
+        val formatted = UnitConverter.formatTemperature(temp, tempUnit, roundToInt)
+        if (!stats.minTempCity.isNullOrBlank()) "$formatted (${stats.minTempCity})" else formatted
+    } ?: noData
+    val maxWindText = stats.maxWindGustSeenMs?.let { gustMs ->
+        val formatted = UnitConverter.formatWind(gustMs, windUnit, roundToInt = true)
+        if (!stats.maxWindCity.isNullOrBlank()) "$formatted (${stats.maxWindCity})" else formatted
+    } ?: noData
+
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.user_stats_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                    Text(
+                        text = stringResource(R.string.user_stats_subtitle),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(onClick = onReset) {
+                    Text(stringResource(R.string.user_stats_reset))
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+            StatRow(stringResource(R.string.user_stats_total_checks), stats.totalChecks.toString())
+            StatRow(stringResource(R.string.user_stats_month_checks), stats.monthlyChecks.toString())
+            StatRow(stringResource(R.string.user_stats_max_temp), maxTempText)
+            StatRow(stringResource(R.string.user_stats_min_temp), minTempText)
+            StatRow(stringResource(R.string.user_stats_max_wind), maxWindText)
+            StatRow(stringResource(R.string.user_stats_icon_bounces), stats.iconBouncesCount.toString())
+        }
+    }
+}
+
+@Composable
+private fun StatRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
 }
