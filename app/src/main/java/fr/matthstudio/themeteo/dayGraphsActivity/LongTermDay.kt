@@ -5,6 +5,7 @@ Copyright (C) 2026  AstralArchitect
 package fr.matthstudio.themeteo.dayGraphsActivity
 
 import android.content.res.Configuration
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.rounded.Air
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Compress
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.Thermostat
 import androidx.compose.material.icons.rounded.WaterDrop
@@ -38,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -62,7 +65,9 @@ import fr.matthstudio.themeteo.data.SynopticStepUI
 import fr.matthstudio.themeteo.data.TemperatureUnit
 import fr.matthstudio.themeteo.data.ThemeMode
 import fr.matthstudio.themeteo.data.WindUnit
+import fr.matthstudio.themeteo.forecastMainActivity.InfoExplanationDialog
 import fr.matthstudio.themeteo.forecastMainActivity.LottieWeatherIcon
+import fr.matthstudio.themeteo.forecastMainActivity.PrecipitationExplanationDialog
 import fr.matthstudio.themeteo.forecastMainActivity.ResponsiveText
 import fr.matthstudio.themeteo.forecastMainActivity.SimpleWeatherWord
 import fr.matthstudio.themeteo.forecastMainActivity.getLottieIconPath
@@ -169,6 +174,16 @@ fun LongTermDayPreview(
         coords?.let { (lat, lon) -> FullSunCalculator(lat, lon, locationZone) }
     }
 
+    var showScenariosInfoDialog by remember { mutableStateOf(false) }
+
+    if (showScenariosInfoDialog) {
+        InfoExplanationDialog(
+            title = stringResource(R.string.scenarios_explanation_title),
+            body = stringResource(R.string.scenarios_explanation_body),
+            onDismiss = { showScenariosInfoDialog = false }
+        )
+    }
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -191,8 +206,22 @@ fun LongTermDayPreview(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                Box(
+                    modifier = Modifier
+                        .clickable { showScenariosInfoDialog = true }
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Info,
+                        contentDescription = stringResource(R.string.info_icon_cd),
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 scenarios.forEachIndexed { index, sc ->
                     val isSelected = activeScenarioIndex == index
                     Surface(
@@ -361,8 +390,8 @@ fun LongTermDayPreview(
 
                 HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
 
-                // --- LIGNE 3 : PRÉCIPITATIONS & PLUIE ---
-                DashboardRowSection(title = "Pluie", icon = Icons.Rounded.WaterDrop) {
+                // --- LIGNE 3 : PRÉCIPITATIONS ---
+                DashboardRowSection(title = "Précipitations", icon = Icons.Rounded.WaterDrop) {
                     scenario.steps.forEach { step ->
                         val mm = step.precipitation
 
@@ -544,6 +573,11 @@ fun DashboardDaySummaryCard(
     val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
     val settings by AppStateManager.userSettings.collectAsState()
     val animate = settings?.enableAnimatedIcons == true && !isBatterySaverActive
+    var showPrecipitationInfoDialog by remember { mutableStateOf(false) }
+
+    if (showPrecipitationInfoDialog) {
+        PrecipitationExplanationDialog(onDismiss = { showPrecipitationInfoDialog = false })
+    }
 
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -624,11 +658,18 @@ fun DashboardDaySummaryCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Pluie synthétique
+                // Précipitations synthétiques
                 Row(
+                    modifier = Modifier.clickable { showPrecipitationInfoDialog = true },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Info,
+                        contentDescription = stringResource(R.string.precipitation_info_cd),
+                        modifier = Modifier.size(14.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Icon(
                         imageVector = Icons.Rounded.WaterDrop,
                         contentDescription = null,
@@ -636,7 +677,7 @@ fun DashboardDaySummaryCard(
                         tint = Color(0xFF64B5F6)
                     )
                     Text(
-                        text = "Pluie: ${if (totalPrecip > 0.1f) String.format(Locale.US, "%.1f mm", totalPrecip) else "0 mm"}",
+                        text = "${stringResource(R.string.precipitation_short_label)} : ${if (totalPrecip > 0.1f) String.format(Locale.US, "%.1f mm", totalPrecip) else "0 mm"}",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = Color(0xFF64B5F6)

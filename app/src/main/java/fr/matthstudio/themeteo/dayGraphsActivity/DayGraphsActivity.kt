@@ -50,6 +50,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -66,7 +67,9 @@ import fr.matthstudio.themeteo.TheMeteo
 import fr.matthstudio.themeteo.WeatherDataState
 import fr.matthstudio.themeteo.data.ThemeMode
 import fr.matthstudio.themeteo.data.WindUnit
+import fr.matthstudio.themeteo.forecastMainActivity.InfoExplanationDialog
 import fr.matthstudio.themeteo.forecastMainActivity.LottieWeatherIcon
+import fr.matthstudio.themeteo.forecastMainActivity.PrecipitationExplanationDialog
 import fr.matthstudio.themeteo.forecastMainActivity.ResponsiveText
 import fr.matthstudio.themeteo.forecastMainActivity.getLottieIconPath
 import fr.matthstudio.themeteo.forecastMainActivity.weatherCodeToSimpleWord
@@ -155,6 +158,40 @@ class DayGraphsActivity : ComponentActivity() {
     }
 }
 
+private enum class GraphInfoHint {
+    PRECIPITATION_SHORT,
+    PRECIPITATION_MEDIUM,
+    PRECIPITATION_PROB,
+    RAIN,
+    SNOWFALL,
+    WIND,
+    DEW_POINT,
+    CLOUD_LAYERS,
+    MEDIUM_TERM_PERCENTILES
+}
+
+@Composable
+private fun GraphTitleWithInfo(
+    text: String,
+    infoContentDescription: String = stringResource(R.string.info_icon_cd),
+    modifier: Modifier = Modifier,
+    onInfoClick: () -> Unit
+) {
+    Row(
+        modifier = modifier.clickable(onClick = onInfoClick),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Info,
+            contentDescription = infoContentDescription,
+            modifier = Modifier.size(18.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(text = text)
+    }
+}
+
 @Composable
 fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initialScenarioIndex: Int = 0) {
 
@@ -168,6 +205,54 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
     val isRolling24h by viewModel.isRolling24h.collectAsState()
 
     val hasScrolled = remember { mutableStateOf(false) }
+    var activeInfoHint by remember { mutableStateOf<GraphInfoHint?>(null) }
+
+    when (activeInfoHint) {
+        GraphInfoHint.PRECIPITATION_SHORT -> PrecipitationExplanationDialog(
+            isShortTerm = true,
+            onDismiss = { activeInfoHint = null }
+        )
+        GraphInfoHint.PRECIPITATION_MEDIUM -> PrecipitationExplanationDialog(
+            isShortTerm = false,
+            onDismiss = { activeInfoHint = null }
+        )
+        GraphInfoHint.PRECIPITATION_PROB -> InfoExplanationDialog(
+            title = stringResource(R.string.precipitation_prob_explanation_title),
+            body = stringResource(R.string.precipitation_prob_explanation_body),
+            onDismiss = { activeInfoHint = null }
+        )
+        GraphInfoHint.RAIN -> InfoExplanationDialog(
+            title = stringResource(R.string.rain_explanation_title),
+            body = stringResource(R.string.rain_explanation_body),
+            onDismiss = { activeInfoHint = null }
+        )
+        GraphInfoHint.SNOWFALL -> InfoExplanationDialog(
+            title = stringResource(R.string.snowfall_explanation_title),
+            body = stringResource(R.string.snowfall_explanation_body),
+            onDismiss = { activeInfoHint = null }
+        )
+        GraphInfoHint.WIND -> InfoExplanationDialog(
+            title = stringResource(R.string.wind_explanation_title),
+            body = stringResource(R.string.wind_explanation_body),
+            onDismiss = { activeInfoHint = null }
+        )
+        GraphInfoHint.DEW_POINT -> InfoExplanationDialog(
+            title = stringResource(R.string.dew_point_explanation_title),
+            body = stringResource(R.string.dew_point_explanation_body),
+            onDismiss = { activeInfoHint = null }
+        )
+        GraphInfoHint.CLOUD_LAYERS -> InfoExplanationDialog(
+            title = stringResource(R.string.cloud_layers_explanation_title),
+            body = stringResource(R.string.cloud_layers_explanation_body),
+            onDismiss = { activeInfoHint = null }
+        )
+        GraphInfoHint.MEDIUM_TERM_PERCENTILES -> InfoExplanationDialog(
+            title = stringResource(R.string.percentiles_explanation_title),
+            body = stringResource(R.string.percentiles_explanation_body),
+            onDismiss = { activeInfoHint = null }
+        )
+        null -> Unit
+    }
     val density = LocalDensity.current
     val contentWidth = when (forecast) {
         is WeatherDataState.SuccessShortTermHourly -> {
@@ -341,7 +426,11 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
 
                             // Precipitation Probability
                             if (hourlyData.any { it.precipitationProbability != null }) {
-                                Text(text = stringResource(R.string.precipitation_prob), modifier = titleModifier)
+                                GraphTitleWithInfo(
+                                    text = stringResource(R.string.precipitation_prob),
+                                    modifier = titleModifier,
+                                    onInfoClick = { activeInfoHint = GraphInfoHint.PRECIPITATION_PROB }
+                                )
                                 GenericGraph(
                                     viewModel = viewModel,
                                     graphType = GraphType.PRECIPITATION_PROB,
@@ -355,7 +444,12 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
 
                             // Precipitation
                             if ((hourlyData.maxOfOrNull { maxOf(it.precipitation, it.precipitationCond, it.precipitationQ90) } ?: 0f) >= 0.02f) {
-                                Text(text = stringResource(R.string.precipitation), modifier = titleModifier)
+                                GraphTitleWithInfo(
+                                    text = stringResource(R.string.precipitation),
+                                    infoContentDescription = stringResource(R.string.precipitation_info_cd),
+                                    modifier = titleModifier,
+                                    onInfoClick = { activeInfoHint = GraphInfoHint.PRECIPITATION_SHORT }
+                                )
                                 GenericGraph(
                                     viewModel = viewModel,
                                     graphType = GraphType.PRECIPITATION,
@@ -369,7 +463,11 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                                 if (hourlyData.any { effectiveSnowfall(it.precipitation, it.snowfall, it.temperature, it.temperature, it.wmoCode) >= 0.02f }) {
                                     // Rain
                                     if (hourlyData.any { effectiveLiquidRain(it.precipitation, it.snowfall, it.temperature, it.temperature, it.wmoCode) >= 0.02f } && settings.expertMode) {
-                                        Text(text = stringResource(R.string.rain), modifier = titleModifier)
+                                        GraphTitleWithInfo(
+                                            text = stringResource(R.string.rain),
+                                            modifier = titleModifier,
+                                            onInfoClick = { activeInfoHint = GraphInfoHint.RAIN }
+                                        )
                                         GenericGraph(
                                             viewModel = viewModel,
                                             graphType = GraphType.RAIN,
@@ -382,7 +480,11 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                                     }
 
                                     // Snowfall
-                                    Text(text = stringResource(R.string.snowfall_cm_h), modifier = titleModifier)
+                                    GraphTitleWithInfo(
+                                        text = stringResource(R.string.snowfall_cm_h),
+                                        modifier = titleModifier,
+                                        onInfoClick = { activeInfoHint = GraphInfoHint.SNOWFALL }
+                                    )
                                     GenericGraph(
                                         viewModel = viewModel,
                                         graphType = GraphType.SNOWFALL,
@@ -416,9 +518,10 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                             }
 
                             // Wind Speed
-                            Text(
+                            GraphTitleWithInfo(
                                 text = stringResource(R.string.wind_speed) + " (${if (settings.windUnit == WindUnit.KPH) "km/h" else "mph"})",
-                                modifier = titleModifier
+                                modifier = titleModifier,
+                                onInfoClick = { activeInfoHint = GraphInfoHint.WIND }
                             )
                             GenericGraph(
                                 viewModel = viewModel,
@@ -442,9 +545,10 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                                 )
                                 Spacer(modifier = Modifier.height(16.dp))
 
-                                Text(
+                                GraphTitleWithInfo(
                                     text = stringResource(R.string.dew_point) + " (${UnitConverter.getSymbolWithDegree(settings.temperatureUnit)})",
-                                    modifier = titleModifier
+                                    modifier = titleModifier,
+                                    onInfoClick = { activeInfoHint = GraphInfoHint.DEW_POINT }
                                 )
                                 GenericGraph(
                                     viewModel = viewModel,
@@ -459,7 +563,11 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                             // Cloud Cover
                             if (settings.expertMode && !(hourlyData.any { it.cloudCoverHigh == -1 } || hourlyData.any { it.cloudCoverMid == -1 } || hourlyData.any { it.cloudCoverLow == -1 })) {
                                 if (hourlyData.any { it.cloudCoverHigh != null }) {
-                                    Text(text = "Nuages hauts (%)", modifier = titleModifier)
+                                    GraphTitleWithInfo(
+                                        text = "Nuages hauts (%)",
+                                        modifier = titleModifier,
+                                        onInfoClick = { activeInfoHint = GraphInfoHint.CLOUD_LAYERS }
+                                    )
                                     GenericGraph(
                                         viewModel = viewModel,
                                         graphType = GraphType.CLOUD_COVER_HIGH,
@@ -472,7 +580,11 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                                 }
 
                                 if (hourlyData.any { it.cloudCoverMid != null }) {
-                                    Text(text = "Nuages moyens (%)", modifier = titleModifier)
+                                    GraphTitleWithInfo(
+                                        text = "Nuages moyens (%)",
+                                        modifier = titleModifier,
+                                        onInfoClick = { activeInfoHint = GraphInfoHint.CLOUD_LAYERS }
+                                    )
                                     GenericGraph(
                                         viewModel = viewModel,
                                         graphType = GraphType.CLOUD_COVER_MID,
@@ -485,7 +597,11 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                                 }
 
                                 if (hourlyData.any { it.cloudCoverLow != null }) {
-                                    Text(text = "Nuages bas (%)", modifier = titleModifier)
+                                    GraphTitleWithInfo(
+                                        text = "Nuages bas (%)",
+                                        modifier = titleModifier,
+                                        onInfoClick = { activeInfoHint = GraphInfoHint.CLOUD_LAYERS }
+                                    )
                                     GenericGraph(
                                         viewModel = viewModel,
                                         graphType = GraphType.CLOUD_COVER_LOW,
@@ -523,6 +639,34 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                             Spacer(modifier = Modifier.height(16.dp))
                         } else if (forecast is WeatherDataState.SuccessMediumTermHourly && (forecast as WeatherDataState.SuccessMediumTermHourly).data.isNotEmpty()) {
                             val mediumData = (forecast as WeatherDataState.SuccessMediumTermHourly).data
+
+                            if (settings.expertMode) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    modifier = Modifier
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        .clickable { activeInfoHint = GraphInfoHint.MEDIUM_TERM_PERCENTILES }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Info,
+                                            contentDescription = stringResource(R.string.info_icon_cd),
+                                            modifier = Modifier.size(16.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.uncertainty_range),
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                            }
 
                             // 1. Temperature
                             Text(
@@ -586,7 +730,11 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
 
                             // 3. Precipitation Probability (%)
                             if (mediumData.any { it.precipitationProbability >= 0 }) {
-                                Text(text = stringResource(R.string.precipitation_prob), modifier = titleModifier)
+                                GraphTitleWithInfo(
+                                    text = stringResource(R.string.precipitation_prob),
+                                    modifier = titleModifier,
+                                    onInfoClick = { activeInfoHint = GraphInfoHint.PRECIPITATION_PROB }
+                                )
                                 GenericGraphGlobal(
                                     fullForecast = forecast,
                                     roundToInt = settings.roundToInt,
@@ -603,7 +751,12 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
 
                             // 4. Total Precipitation (mm/3h)
                             if (mediumData.any { it.totalPrecipitation >= 0.02f }) {
-                                Text(text = stringResource(R.string.precipitation_medium), modifier = titleModifier)
+                                GraphTitleWithInfo(
+                                    text = stringResource(R.string.precipitation_medium),
+                                    infoContentDescription = stringResource(R.string.precipitation_info_cd),
+                                    modifier = titleModifier,
+                                    onInfoClick = { activeInfoHint = GraphInfoHint.PRECIPITATION_MEDIUM }
+                                )
                                 GenericGraphGlobal(
                                     fullForecast = forecast,
                                     roundToInt = false,
@@ -625,7 +778,11 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                                 }
                                 if (hasMediumSnow) {
                                     if (hasMediumRain && settings.expertMode) {
-                                        Text(text = stringResource(R.string.rain_medium), modifier = titleModifier)
+                                        GraphTitleWithInfo(
+                                            text = stringResource(R.string.rain_medium),
+                                            modifier = titleModifier,
+                                            onInfoClick = { activeInfoHint = GraphInfoHint.RAIN }
+                                        )
                                         GenericGraphGlobal(
                                             fullForecast = forecast,
                                             roundToInt = false,
@@ -640,7 +797,11 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                                         Spacer(modifier = Modifier.height(16.dp))
                                     }
 
-                                    Text(text = stringResource(R.string.snowfall_cm_3h), modifier = titleModifier)
+                                    GraphTitleWithInfo(
+                                        text = stringResource(R.string.snowfall_cm_3h),
+                                        modifier = titleModifier,
+                                        onInfoClick = { activeInfoHint = GraphInfoHint.SNOWFALL }
+                                    )
                                     GenericGraphGlobal(
                                         fullForecast = forecast,
                                         roundToInt = false,
@@ -677,9 +838,10 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                             }
 
                             // 5. Wind Speed
-                            Text(
+                            GraphTitleWithInfo(
                                 text = stringResource(R.string.wind_speed) + " (${if (settings.windUnit == WindUnit.KPH) "km/h" else "mph"})",
-                                modifier = titleModifier
+                                modifier = titleModifier,
+                                onInfoClick = { activeInfoHint = GraphInfoHint.WIND }
                             )
                             if (settings.expertMode) {
                                 MediumTermTripleLineGraph(
@@ -707,9 +869,10 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                             Spacer(modifier = Modifier.height(16.dp))
 
                             // 6. Wind Gusts
-                            Text(
+                            GraphTitleWithInfo(
                                 text = "Rafales de vent (${if (settings.windUnit == WindUnit.KPH) "km/h" else "mph"})",
-                                modifier = titleModifier
+                                modifier = titleModifier,
+                                onInfoClick = { activeInfoHint = GraphInfoHint.WIND }
                             )
                             if (settings.expertMode) {
                                 MediumTermTripleLineGraph(

@@ -1060,6 +1060,43 @@ fun RainForecastExplanationDialog(onDismiss: () -> Unit) {
 }
 
 @Composable
+fun InfoExplanationDialog(
+    title: String,
+    body: String,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodyMedium
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.close))
+            }
+        }
+    )
+}
+
+@Composable
+fun PrecipitationExplanationDialog(
+    isShortTerm: Boolean = false,
+    onDismiss: () -> Unit
+) {
+    val body = stringResource(R.string.precipitation_explanation_body) +
+        if (isShortTerm) stringResource(R.string.precipitation_explanation_short_term_extra) else ""
+    InfoExplanationDialog(
+        title = stringResource(R.string.precipitation_explanation_title),
+        body = body,
+        onDismiss = onDismiss
+    )
+}
+
+@Composable
 fun ForcedUpdateDialog(
     onUpdateClick: () -> Unit
 ) {
