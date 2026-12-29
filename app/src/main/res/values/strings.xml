@@ -339,7 +339,8 @@
     <string name="precipitation_info_cd">Precipitation information</string>
     <string name="precipitation_explanation_title">What is precipitation?</string>
     <string name="precipitation_explanation_body">Precipitation includes everything that falls from the sky, both liquid AND solid:\n\n• Liquid: rain, drizzle, showers, freezing rain…\n• Solid: snow, hail, sleet, graupel…\n\nAmounts are expressed in millimeters (mm) (1 mm = 1 L/m²).\n\nTime accumulations: a bar in mm/3h (as in medium term) or mm/6h (as in long term) sums all precipitation over the entire 3- or 6-hour period, so at equal intensity it looks higher than an hourly mm/h bar.</string>
-    <string name="precipitation_explanation_short_term_extra">\n\nReading the short-term chart:\n• Solid bar: expected amount.\n• Translucent dashed bar: shower potential if a cell passes over the area.\n• Dashed line (Expert Mode): high scenario (90% of model scenarios stay below it).</string>
+    <string name="precipitation_explanation_short_term_extra">\n\nReading the short-term chart:\n• Solid bar: expected amount.\n• Translucent dashed bar: shower potential if a cell passes over the area.</string>
+    <string name="precipitation_explanation_short_term_expert_extra">\n• Dashed line (Expert Mode): high scenario (90% of model scenarios stay below it).</string>
     <string name="rain_explanation_title">Liquid Rain</string>
     <string name="rain_explanation_body">This chart isolates liquid rain only (total precipitation minus snowfall), in mm/h (short term) or mm/3h (medium term). It appears in expert mode when snowfall is also forecast.</string>
     <string name="precipitation_prob_explanation_title">Chance of Precipitation (%)</string>

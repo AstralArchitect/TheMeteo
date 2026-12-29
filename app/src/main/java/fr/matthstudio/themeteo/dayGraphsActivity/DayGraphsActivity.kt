@@ -228,10 +228,12 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
     when (activeInfoHint) {
         GraphInfoHint.PRECIPITATION_SHORT -> PrecipitationExplanationDialog(
             isShortTerm = true,
+            isExpertMode = settings.expertMode,
             onDismiss = { activeInfoHint = null }
         )
         GraphInfoHint.PRECIPITATION_MEDIUM -> PrecipitationExplanationDialog(
             isShortTerm = false,
+            isExpertMode = settings.expertMode,
             onDismiss = { activeInfoHint = null }
         )
         GraphInfoHint.PRECIPITATION_PROB -> InfoExplanationDialog(

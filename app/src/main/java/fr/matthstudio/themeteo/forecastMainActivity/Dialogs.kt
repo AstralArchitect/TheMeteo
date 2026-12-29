@@ -857,7 +857,7 @@ fun RainForecastExplanationDialog(onDismiss: () -> Unit) {
             }
         }
     ) {
-        Column {
+        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
             Text(
                 stringResource(R.string.rain_forecast_explanation_1),
                 style = MaterialTheme.typography.bodyMedium
@@ -921,20 +921,26 @@ fun InfoExplanationDialog(
             }
         }
     ) {
-        Text(
-            text = body,
-            style = MaterialTheme.typography.bodyMedium
-        )
+        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
     }
 }
 
 @Composable
 fun PrecipitationExplanationDialog(
     isShortTerm: Boolean = false,
+    isExpertMode: Boolean = false,
     onDismiss: () -> Unit
 ) {
     val body = stringResource(R.string.precipitation_explanation_body) +
-        if (isShortTerm) stringResource(R.string.precipitation_explanation_short_term_extra) else ""
+        if (isShortTerm) {
+            stringResource(R.string.precipitation_explanation_short_term_extra) +
+                if (isExpertMode) stringResource(R.string.precipitation_explanation_short_term_expert_extra) else ""
+        } else ""
     InfoExplanationDialog(
         title = stringResource(R.string.precipitation_explanation_title),
         body = body,
