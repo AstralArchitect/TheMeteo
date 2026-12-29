@@ -4,13 +4,18 @@ Copyright (C) 2026  AstralArchitect
  */
 package fr.matthstudio.themeteo
 
+import fr.matthstudio.themeteo.data.DailyForecastUI
+import fr.matthstudio.themeteo.data.MediumTermStepUI
 import fr.matthstudio.themeteo.data.TemperatureUnit
 import fr.matthstudio.themeteo.data.WindUnit
+import fr.matthstudio.themeteo.data.resolvePrecipitationDisplay
 import fr.matthstudio.themeteo.forecastMainActivity.toUtcLocalDateTime
 import fr.matthstudio.themeteo.utilClasses.AQIIndex
 import fr.matthstudio.themeteo.utilClasses.AirQualityColor
 import fr.matthstudio.themeteo.utilClasses.AirQualityForecastResponse
 import fr.matthstudio.themeteo.utilClasses.AirQualityInfo
+import fr.matthstudio.themeteo.utilClasses.ConfidenceDriver
+import fr.matthstudio.themeteo.utilClasses.ConfidenceVariableStatus
 import fr.matthstudio.themeteo.utilClasses.DailyPollenInfo
 import fr.matthstudio.themeteo.utilClasses.DateInfo
 import fr.matthstudio.themeteo.utilClasses.FullSunCalculator
@@ -21,6 +26,8 @@ import fr.matthstudio.themeteo.utilClasses.PollenColor
 import fr.matthstudio.themeteo.utilClasses.PollenResponse
 import fr.matthstudio.themeteo.utilClasses.PollenTypeInfo
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
+import fr.matthstudio.themeteo.utilClasses.computeMediumTermConfidence
+import fr.matthstudio.themeteo.utilClasses.isNightLocalHour
 import fr.matthstudio.themeteo.utilClasses.mapToEnvironmentalUI
 import fr.matthstudio.themeteo.utilClasses.roundToInt
 import fr.matthstudio.themeteo.utilClasses.roundToLong
@@ -282,5 +289,260 @@ class LogicFixesVerificationTest {
             zoneId = zone
         )
         assertNull(emptyPollenDay.days.first().pollen)
+    }
+
+    @Test
+    fun dailyPrecipitationDisplay_handlesRainSnowAndMixed() {
+        fun daily(precip: Float, rain: Float, snow: Float) = DailyForecastUI(
+            date = LocalDate.of(2026, 12, 29),
+            wmoCode = 73,
+            minTemperature = -2f,
+            maxTemperature = 2f,
+            precipitationSum = precip,
+            precipitationProbability = 80,
+            maxWindSpeed = 4f,
+            dominantWindDirection = 180f,
+            sunrise = "08:30",
+            sunset = "17:00",
+            rainSum = rain,
+            snowfallSum = snow
+        )
+
+        // Rain only
+        val rainOnly = daily(precip = 4.2f, rain = 4.2f, snow = 0f).resolvePrecipitationDisplay()
+        assertEquals(4.2f, rainOnly.rainMm!!, 0.001f)
+        assertNull(rainOnly.snowCm)
+
+        // Snow only
+        val snowOnly = daily(precip = 5.5f, rain = 0f, snow = 5.5f).resolvePrecipitationDisplay()
+        assertNull(snowOnly.rainMm)
+        assertEquals(5.5f, snowOnly.snowCm!!, 0.001f)
+
+        // Both rain and snow
+        val mixed = daily(precip = 6.0f, rain = 3.5f, snow = 2.5f).resolvePrecipitationDisplay()
+        assertEquals(3.5f, mixed.rainMm!!, 0.001f)
+        assertEquals(2.5f, mixed.snowCm!!, 0.001f)
+
+        // Legacy cached entry (rainSum=0, snowfallSum=0, precipitationSum > 0)
+        val legacy = daily(precip = 2.1f, rain = 0f, snow = 0f).resolvePrecipitationDisplay()
+        assertEquals(2.1f, legacy.rainMm!!, 0.001f)
+        assertNull(legacy.snowCm)
+
+        // Dry / negligible day
+        val dry = daily(precip = 0.05f, rain = 0.05f, snow = 0f).resolvePrecipitationDisplay()
+        assertNull(dry.rainMm)
+        assertNull(dry.snowCm)
+
+        // Tiny mixed sum totalling >= 0.1
+        val tinyMixRain = daily(precip = 0.12f, rain = 0.07f, snow = 0.05f).resolvePrecipitationDisplay()
+        assertEquals(0.12f, tinyMixRain.rainMm!!, 0.001f)
+        assertNull(tinyMixRain.snowCm)
+
+        val tinyMixSnow = daily(precip = 0.12f, rain = 0.05f, snow = 0.07f).resolvePrecipitationDisplay()
+        assertNull(tinyMixSnow.rainMm)
+        assertEquals(0.12f, tinyMixSnow.snowCm!!, 0.001f)
+    }
+
+    private fun mediumStep(
+        hour: Int,
+        tempP10: Float = 10f,
+        tempP50: Float = 10.5f,
+        tempP90: Float = 11f,
+        apparentTempP10: Float = 10f,
+        apparentTempP90: Float = 11f,
+        pressureP10: Float = 1013f,
+        pressureP90: Float = 1015f,
+        windP10Kph: Float = 7.2f,
+        windP50Kph: Float = 9.0f,
+        windP90Kph: Float = 10.8f,
+        gustP10Kph: Float = 10.8f,
+        gustP50Kph: Float = 12.6f,
+        gustP90Kph: Float = 14.4f,
+        totalPrecipitation: Float = 0f,
+        precipProb: Int = 10,
+        humidityP10: Int = 55,
+        humidityP90: Int = 65,
+        cloudP10: Int = 10,
+        cloudTotal: Int = 20,
+        cloudP90: Int = 30
+    ) = MediumTermStepUI(
+        time = LocalDateTime.of(2026, 12, 29, hour, 0),
+        wmoCode = 2,
+        tempP10 = tempP10,
+        tempP50 = tempP50,
+        tempP90 = tempP90,
+        apparentTempP10 = apparentTempP10,
+        apparentTempP50 = (apparentTempP10 + apparentTempP90) / 2f,
+        apparentTempP90 = apparentTempP90,
+        pressureP10 = pressureP10,
+        pressureP50 = (pressureP10 + pressureP90) / 2f,
+        pressureP90 = pressureP90,
+        windSpeedP10 = windP10Kph / 3.6f,
+        windSpeedP50 = windP50Kph / 3.6f,
+        windSpeedP90 = windP90Kph / 3.6f,
+        windDirection = 180f,
+        windGustP10 = gustP10Kph / 3.6f,
+        windGustP50 = gustP50Kph / 3.6f,
+        windGustP90 = gustP90Kph / 3.6f,
+        totalPrecipitation = totalPrecipitation,
+        snowPrecipitation = 0f,
+        precipitationProbability = precipProb,
+        instabilityProbability = 0,
+        humidityP10 = humidityP10,
+        humidityP50 = (humidityP10 + humidityP90) / 2,
+        humidityP90 = humidityP90,
+        cloudCoverTotal = cloudTotal,
+        cloudCoverP10 = cloudP10,
+        cloudCoverP90 = cloudP90
+    )
+
+    @Test
+    fun mediumTermConfidence_calmDayAndCloudLock() {
+        val hours = listOf(1, 4, 7, 10, 13, 16, 19, 22)
+
+        // Calm day with cloud spread <= 30 pts -> 5/5
+        val calm = computeMediumTermConfidence(hours.map { mediumStep(hour = it, cloudP10 = 10, cloudTotal = 20, cloudP90 = 30) })
+        assertNotNull(calm)
+        assertEquals(5, calm!!.score)
+        assertTrue(calm.mainDrivers.isEmpty())
+        assertFalse(calm.cloudBlocksMaxConfidence)
+        assertEquals(ConfidenceVariableStatus.RELIABLE, calm.cloudStatus)
+
+        // Calm day with cloud spread > 30 pts -> capped at 4/5 with CLOUD_COVER driver
+        val cloudy = computeMediumTermConfidence(hours.map { mediumStep(hour = it, cloudP10 = 5, cloudTotal = 50, cloudP90 = 95) })
+        assertNotNull(cloudy)
+        assertEquals(4, cloudy!!.score)
+        assertTrue(cloudy.cloudBlocksMaxConfidence)
+        assertEquals(ConfidenceVariableStatus.UNCERTAIN, cloudy.cloudStatus)
+        assertEquals(listOf(ConfidenceDriver.CLOUD_COVER), cloudy.mainDrivers)
+    }
+
+    @Test
+    fun mediumTermConfidence_nightWeightingStartsAt22() {
+        assertTrue(isNightLocalHour(22))
+        assertFalse(isNightLocalHour(21))
+        assertTrue(isNightLocalHour(5))
+        assertFalse(isNightLocalHour(6))
+
+        val hours = listOf(1, 4, 7, 10, 13, 16, 19, 22)
+
+        // 2 uncertain night steps (22h & 1h: weight 0.90) are absorbed by weighted P75 (top 25% = 1.5875)
+        val nightUncertain = hours.map { h ->
+            if (h == 22 || h == 1) {
+                mediumStep(hour = h, tempP10 = 5f, tempP50 = 10f, tempP90 = 15f, pressureP10 = 1005f, pressureP90 = 1019f, windP10Kph = 5f, windP50Kph = 20f, windP90Kph = 35f)
+            } else {
+                mediumStep(hour = h)
+            }
+        }
+        val nightResult = computeMediumTermConfidence(nightUncertain)
+        assertNotNull(nightResult)
+        assertEquals(5, nightResult!!.score)
+
+        // 2 uncertain daytime steps (10h & 13h: weight 2.0) are NOT absorbed
+        val dayUncertain = hours.map { h ->
+            if (h == 10 || h == 13) {
+                mediumStep(hour = h, tempP10 = 5f, tempP50 = 10f, tempP90 = 15f)
+            } else {
+                mediumStep(hour = h)
+            }
+        }
+        val dayResult = computeMediumTermConfidence(dayUncertain)
+        assertNotNull(dayResult)
+        assertEquals(10f, dayResult!!.tempSpreadP75, 0.001f)
+        assertEquals(ConfidenceVariableStatus.UNCERTAIN, dayResult.tempStatus)
+        assertTrue(dayResult.score <= 2)
+    }
+
+    @Test
+    fun mediumTermConfidence_hybridWindAndSevereDivergence() {
+        val hours = listOf(1, 4, 7, 10, 13, 16, 19, 22)
+
+        // 5..35 km/h (P50 = 20 km/h) -> UNCERTAIN wind, low score
+        val lowWindSpread = computeMediumTermConfidence(
+            hours.map {
+                mediumStep(hour = it, windP10Kph = 5f, windP50Kph = 20f, windP90Kph = 35f, gustP10Kph = 5f, gustP50Kph = 20f, gustP90Kph = 35f)
+            }
+        )
+        assertNotNull(lowWindSpread)
+        assertEquals(ConfidenceVariableStatus.UNCERTAIN, lowWindSpread!!.windStatus)
+        assertTrue(lowWindSpread.score <= 2)
+
+        // 100..130 km/h (P50 = 115 km/h) -> MODERATE wind, score >= 4
+        val stormWindSpread = computeMediumTermConfidence(
+            hours.map {
+                mediumStep(hour = it, windP10Kph = 100f, windP50Kph = 115f, windP90Kph = 130f, gustP10Kph = 100f, gustP50Kph = 115f, gustP90Kph = 130f)
+            }
+        )
+        assertNotNull(stormWindSpread)
+        assertEquals(ConfidenceVariableStatus.MODERATE, stormWindSpread!!.windStatus)
+        assertTrue(stormWindSpread.windScoreP75 < lowWindSpread.windScoreP75)
+        assertTrue(stormWindSpread.score >= 4)
+
+        // Severe divergence across all core variables -> 1/5
+        val severe = computeMediumTermConfidence(
+            hours.map {
+                mediumStep(
+                    hour = it,
+                    tempP10 = 5f, tempP50 = 10f, tempP90 = 15f,
+                    pressureP10 = 1000f, pressureP90 = 1020f,
+                    windP10Kph = 5f, windP50Kph = 20f, windP90Kph = 35f
+                )
+            }
+        )
+        assertNotNull(severe)
+        assertEquals(1, severe!!.score)
+        assertEquals(2, severe.mainDrivers.size)
+    }
+
+    @Test
+    fun mediumTermConfidence_legacyCloudPercentilesContextualFlagsAndNanSafety() {
+        val hours = listOf(1, 4, 7, 10, 13, 16, 19, 22)
+
+        // Legacy missing cloud percentiles -> hasCloudPercentiles == false, does not block 5/5
+        val legacy = computeMediumTermConfidence(hours.map { mediumStep(hour = it, cloudP10 = 50, cloudTotal = 50, cloudP90 = 50) })
+        assertNotNull(legacy)
+        assertFalse(legacy!!.hasCloudPercentiles)
+        assertFalse(legacy.cloudBlocksMaxConfidence)
+        assertEquals(5, legacy.score)
+
+        // Contextual flags: freezing transition + uncertain precipitation + nocturnal risk
+        val flags = computeMediumTermConfidence(
+            hours.map { h ->
+                mediumStep(
+                    hour = h,
+                    tempP10 = if (h == 1 || h == 10) -1f else 10f,
+                    tempP50 = if (h == 1 || h == 10) 0.5f else 10.5f,
+                    tempP90 = if (h == 1 || h == 10) 2f else 11f,
+                    totalPrecipitation = if (h == 1 || h == 10) 0.5f else 0f,
+                    precipProb = if (h == 10 || h == 13) 50 else 10
+                )
+            }
+        )
+        assertNotNull(flags)
+        assertTrue(flags!!.hasFreezingTransition)
+        assertTrue(flags.hasUncertainPrecipitation)
+        assertTrue(flags.hasNocturnalRisk)
+
+        // NaN / -1 sentinel safety
+        val nanStep = mediumStep(
+            hour = 12,
+            tempP10 = Float.NaN,
+            tempP90 = Float.NaN,
+            pressureP10 = Float.NaN,
+            pressureP90 = Float.NaN,
+            windP10Kph = Float.NaN,
+            windP50Kph = Float.NaN,
+            windP90Kph = Float.NaN,
+            gustP10Kph = Float.NaN,
+            gustP50Kph = Float.NaN,
+            gustP90Kph = Float.NaN,
+            precipProb = -1
+        )
+        val nanResult = computeMediumTermConfidence(listOf(nanStep))
+        assertNotNull(nanResult)
+        assertEquals(5, nanResult!!.score)
+        assertTrue(nanResult.tempSpreadP75.isFinite())
+        assertTrue(nanResult.windScoreP75.isFinite())
+        assertTrue(nanResult.pressureSpreadP75.isFinite())
     }
 }

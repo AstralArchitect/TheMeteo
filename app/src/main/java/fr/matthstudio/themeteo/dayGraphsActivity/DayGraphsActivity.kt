@@ -4,6 +4,7 @@ Copyright (C) 2026  AstralArchitect
  */
 package fr.matthstudio.themeteo.dayGraphsActivity
 
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
@@ -56,6 +57,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -74,9 +76,13 @@ import fr.matthstudio.themeteo.forecastMainActivity.PrecipitationExplanationDial
 import fr.matthstudio.themeteo.forecastMainActivity.ResponsiveText
 import fr.matthstudio.themeteo.forecastMainActivity.getLottieIconPath
 import fr.matthstudio.themeteo.forecastMainActivity.weatherCodeToSimpleWord
+import fr.matthstudio.themeteo.ui.ConfidenceExplanationDialog
+import fr.matthstudio.themeteo.ui.DayGraphsConfidenceBanner
 import fr.matthstudio.themeteo.ui.TheMeteoBlurHost
 import fr.matthstudio.themeteo.ui.theme.TheMeteoTheme
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
+import fr.matthstudio.themeteo.utilClasses.computeMediumTermConfidence
+import fr.matthstudio.themeteo.utilsActivities.SettingsActivity
 import java.time.Duration
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -171,7 +177,8 @@ private enum class GraphInfoHint {
     WIND,
     DEW_POINT,
     CLOUD_LAYERS,
-    MEDIUM_TERM_PERCENTILES
+    MEDIUM_TERM_PERCENTILES,
+    MEDIUM_TERM_CONFIDENCE
 }
 
 @Composable
@@ -199,6 +206,7 @@ private fun GraphTitleWithInfo(
 @Composable
 fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initialScenarioIndex: Int = 0) {
 
+    val context = LocalContext.current
     val forecast by viewModel.hourlyForecast.collectAsState()
     val scrollState = rememberScrollState()
     val userSettings by viewModel.userSettings.collectAsState()
@@ -207,6 +215,12 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
 
     val verticalScrollState = rememberScrollState()
     val isRolling24h by viewModel.isRolling24h.collectAsState()
+    val mediumConfidence = remember(forecast) {
+        (forecast as? WeatherDataState.SuccessMediumTermHourly)
+            ?.data
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { computeMediumTermConfidence(it) }
+    }
 
     val hasScrolled = remember { mutableStateOf(false) }
     var activeInfoHint by remember { mutableStateOf<GraphInfoHint?>(null) }
@@ -214,10 +228,12 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
     when (activeInfoHint) {
         GraphInfoHint.PRECIPITATION_SHORT -> PrecipitationExplanationDialog(
             isShortTerm = true,
+            isExpertMode = settings.expertMode,
             onDismiss = { activeInfoHint = null }
         )
         GraphInfoHint.PRECIPITATION_MEDIUM -> PrecipitationExplanationDialog(
             isShortTerm = false,
+            isExpertMode = settings.expertMode,
             onDismiss = { activeInfoHint = null }
         )
         GraphInfoHint.PRECIPITATION_PROB -> InfoExplanationDialog(
@@ -255,6 +271,15 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
             body = stringResource(R.string.percentiles_explanation_body),
             onDismiss = { activeInfoHint = null }
         )
+        GraphInfoHint.MEDIUM_TERM_CONFIDENCE -> mediumConfidence?.let { assessment ->
+            ConfidenceExplanationDialog(
+                assessment = assessment,
+                onOpenSettings = {
+                    context.startActivity(Intent(context, SettingsActivity::class.java))
+                },
+                onDismiss = { activeInfoHint = null }
+            )
+        }
         null -> Unit
     }
     val density = LocalDensity.current
@@ -353,6 +378,16 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
                             )
                         }
                     }
+                }
+
+                if (!settings.expertMode && mediumConfidence != null) {
+                    DayGraphsConfidenceBanner(
+                        assessment = mediumConfidence,
+                        onClick = { activeInfoHint = GraphInfoHint.MEDIUM_TERM_CONFIDENCE },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                    )
                 }
 
                 val hasWmo = when (val currentForecast = forecast) {
