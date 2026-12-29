@@ -283,4 +283,56 @@ class LogicFixesVerificationTest {
         )
         assertNull(emptyPollenDay.days.first().pollen)
     }
+
+    @Test
+    fun dailyPrecipitationDisplay_handlesRainSnowAndMixed() {
+        fun daily(precip: Float, rain: Float, snow: Float) = DailyForecastUI(
+            date = LocalDate.of(2026, 12, 29),
+            wmoCode = 73,
+            minTemperature = -2f,
+            maxTemperature = 2f,
+            precipitationSum = precip,
+            precipitationProbability = 80,
+            maxWindSpeed = 4f,
+            dominantWindDirection = 180f,
+            sunrise = "08:30",
+            sunset = "17:00",
+            rainSum = rain,
+            snowfallSum = snow
+        )
+
+        // Rain only
+        val rainOnly = daily(precip = 4.2f, rain = 4.2f, snow = 0f).resolvePrecipitationDisplay()
+        assertEquals(4.2f, rainOnly.rainMm!!, 0.001f)
+        assertNull(rainOnly.snowCm)
+
+        // Snow only
+        val snowOnly = daily(precip = 5.5f, rain = 0f, snow = 5.5f).resolvePrecipitationDisplay()
+        assertNull(snowOnly.rainMm)
+        assertEquals(5.5f, snowOnly.snowCm!!, 0.001f)
+
+        // Both rain and snow
+        val mixed = daily(precip = 6.0f, rain = 3.5f, snow = 2.5f).resolvePrecipitationDisplay()
+        assertEquals(3.5f, mixed.rainMm!!, 0.001f)
+        assertEquals(2.5f, mixed.snowCm!!, 0.001f)
+
+        // Legacy cached entry (rainSum=0, snowfallSum=0, precipitationSum > 0)
+        val legacy = daily(precip = 2.1f, rain = 0f, snow = 0f).resolvePrecipitationDisplay()
+        assertEquals(2.1f, legacy.rainMm!!, 0.001f)
+        assertNull(legacy.snowCm)
+
+        // Dry / negligible day
+        val dry = daily(precip = 0.05f, rain = 0.05f, snow = 0f).resolvePrecipitationDisplay()
+        assertNull(dry.rainMm)
+        assertNull(dry.snowCm)
+
+        // Tiny mixed sum totalling >= 0.1
+        val tinyMixRain = daily(precip = 0.12f, rain = 0.07f, snow = 0.05f).resolvePrecipitationDisplay()
+        assertEquals(0.12f, tinyMixRain.rainMm!!, 0.001f)
+        assertNull(tinyMixRain.snowCm)
+
+        val tinyMixSnow = daily(precip = 0.12f, rain = 0.05f, snow = 0.07f).resolvePrecipitationDisplay()
+        assertNull(tinyMixSnow.rainMm)
+        assertEquals(0.12f, tinyMixSnow.snowCm!!, 0.001f)
+    }
 }

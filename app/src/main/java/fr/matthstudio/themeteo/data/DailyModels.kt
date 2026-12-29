@@ -17,6 +17,8 @@ data class DailyScenario(
     val maxWindSpeed: Float,
     val dominantWindDirection: Float,
     val precipitationSum: Float = 0f,
+    val rainSum: Float = 0f,
+    val snowfallSum: Float = 0f,
 )
 
 @Serializable
@@ -34,7 +36,9 @@ data class DailyForecastUI(
     val sunrise: String,
     val sunset: String,
     val scenario: DailyScenario? = null,
-    val scenarios: List<DailyScenario>? = null
+    val scenarios: List<DailyScenario>? = null,
+    val rainSum: Float = 0f,
+    val snowfallSum: Float = 0f
 )
 
 @Serializable
@@ -43,3 +47,31 @@ data class DailyForecastListUI(
     val longitude: Float,
     val days: List<DailyForecastUI>
 )
+
+data class DailyPrecipitationDisplay(
+    val rainMm: Float?,
+    val snowCm: Float?
+)
+
+fun DailyForecastUI.resolvePrecipitationDisplay(): DailyPrecipitationDisplay {
+    val effectiveRain = if (rainSum == 0f && snowfallSum == 0f && precipitationSum > 0f) {
+        precipitationSum
+    } else {
+        rainSum
+    }
+    val hasRain = effectiveRain >= 0.1f
+    val hasSnow = snowfallSum >= 0.1f
+    return when {
+        hasRain && hasSnow -> DailyPrecipitationDisplay(rainMm = effectiveRain, snowCm = snowfallSum)
+        hasSnow -> DailyPrecipitationDisplay(rainMm = null, snowCm = snowfallSum)
+        hasRain -> DailyPrecipitationDisplay(rainMm = effectiveRain, snowCm = null)
+        precipitationSum >= 0.1f -> {
+            if (snowfallSum > effectiveRain) {
+                DailyPrecipitationDisplay(rainMm = null, snowCm = precipitationSum)
+            } else {
+                DailyPrecipitationDisplay(rainMm = precipitationSum, snowCm = null)
+            }
+        }
+        else -> DailyPrecipitationDisplay(rainMm = null, snowCm = null)
+    }
+}

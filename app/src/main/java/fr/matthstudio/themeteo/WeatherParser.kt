@@ -12,6 +12,8 @@ import fr.matthstudio.themeteo.data.ForecastTechnicalInfo
 import fr.matthstudio.themeteo.data.R2TierDebugInfo
 import fr.matthstudio.themeteo.data.GpsCoordinates
 import fr.matthstudio.themeteo.data.MediumTermStepUI
+import fr.matthstudio.themeteo.dayGraphsActivity.effectiveLiquidRain
+import fr.matthstudio.themeteo.dayGraphsActivity.effectiveSnowfall
 import fr.matthstudio.themeteo.telemetry.TelemetryManager
 import fr.matthstudio.themeteo.utilClasses.AirQualityForecastResponse
 import fr.matthstudio.themeteo.utilClasses.AirQualityInfo
@@ -710,6 +712,12 @@ class WeatherParser(
                     val minTemp = effectiveSteps.minOf { it.temperature }
                     val maxTemp = effectiveSteps.maxOf { it.temperature }
                     val precipSum = effectiveSteps.sumOf { it.precipitation.toDouble() }.toFloat()
+                    val snowSum = effectiveSteps.sumOf {
+                        effectiveSnowfall(it.precipitation, it.snowfall, it.temperature, it.temperature, it.wmoCode).toDouble()
+                    }.toFloat()
+                    val rainSum = effectiveSteps.sumOf {
+                        effectiveLiquidRain(it.precipitation, it.snowfall, it.temperature, it.temperature, it.wmoCode).toDouble()
+                    }.toFloat()
                     val precipProb = effectiveSteps.mapNotNull { it.precipitationProbability }.maxOrNull()?.coerceAtLeast(0) ?: 0
                     val maxWind = effectiveSteps.maxOf { it.windSpeed }
                     val maxGust = effectiveSteps.maxOfOrNull { it.windGust } ?: maxWind
@@ -731,7 +739,9 @@ class WeatherParser(
                         maxWindGust = maxGust,
                         dominantWindDirection = windDir,
                         sunrise = sunriseStr,
-                        sunset = sunsetStr
+                        sunset = sunsetStr,
+                        rainSum = rainSum,
+                        snowfallSum = snowSum
                     )
                 }
 
@@ -739,6 +749,12 @@ class WeatherParser(
                     val minTemp = mediumSteps.minOf { it.tempP50.toDouble() }.toFloat()
                     val maxTemp = mediumSteps.maxOf { it.tempP50.toDouble() }.toFloat()
                     val precipSum = mediumSteps.sumOf { it.totalPrecipitation.toDouble() }.toFloat()
+                    val snowSum = mediumSteps.sumOf {
+                        effectiveSnowfall(it.totalPrecipitation, it.snowPrecipitation, it.tempP50, it.tempP90, it.wmoCode).toDouble()
+                    }.toFloat()
+                    val rainSum = mediumSteps.sumOf {
+                        effectiveLiquidRain(it.totalPrecipitation, it.snowPrecipitation, it.tempP50, it.tempP90, it.wmoCode).toDouble()
+                    }.toFloat()
                     val precipProb = mediumSteps.maxOf { it.precipitationProbability.coerceAtLeast(0) }
                     val maxWind = mediumSteps.maxOf { it.windSpeedP50 }
                     val maxGust = mediumSteps.maxOfOrNull { it.windGustP50 } ?: maxWind
@@ -760,7 +776,9 @@ class WeatherParser(
                         maxWindGust = maxGust,
                         dominantWindDirection = windDir,
                         sunrise = sunriseStr,
-                        sunset = sunsetStr
+                        sunset = sunsetStr,
+                        rainSum = rainSum,
+                        snowfallSum = snowSum
                     )
                 }
 
@@ -772,6 +790,16 @@ class WeatherParser(
                         val precipProb = if (steps.isNotEmpty()) steps.maxOf { it.precipitationProbability.coerceAtLeast(0) } else 0
                         val maxWind = if (steps.isNotEmpty()) steps.maxOf { it.windSpeedP50 } else 0f
                         val windDir = steps.maxByOrNull { it.windSpeedP50 }?.windDirection ?: 0f
+                        val snowSum = if (steps.isNotEmpty()) {
+                            steps.sumOf {
+                                effectiveSnowfall(it.precipitation, 0f, it.tempP50, it.tempP90, it.wmoCode).toDouble()
+                            }.toFloat()
+                        } else 0f
+                        val rainSum = if (steps.isNotEmpty()) {
+                            steps.sumOf {
+                                effectiveLiquidRain(it.precipitation, 0f, it.tempP50, it.tempP90, it.wmoCode).toDouble()
+                            }.toFloat()
+                        } else scenarioItem.precipitationSum
 
                         val scenarioWmo = if (steps.isNotEmpty()) {
                             computeDailyWmoCode(
@@ -791,7 +819,9 @@ class WeatherParser(
                             precipitationProbability = precipProb,
                             maxWindSpeed = maxWind,
                             dominantWindDirection = windDir,
-                            precipitationSum = scenarioItem.precipitationSum
+                            precipitationSum = scenarioItem.precipitationSum,
+                            rainSum = rainSum,
+                            snowfallSum = snowSum
                         )
                     }
 
@@ -813,7 +843,9 @@ class WeatherParser(
                         sunrise = sunriseStr,
                         sunset = sunsetStr,
                         scenario = mainScenario,
-                        scenarios = allScenarios
+                        scenarios = allScenarios,
+                        rainSum = mainScenario.rainSum,
+                        snowfallSum = mainScenario.snowfallSum
                     )
                 }
 
@@ -821,6 +853,12 @@ class WeatherParser(
                     val minTemp = mediumSteps.minOf { it.tempP50.toDouble() }.toFloat()
                     val maxTemp = mediumSteps.maxOf { it.tempP50.toDouble() }.toFloat()
                     val precipSum = mediumSteps.sumOf { it.totalPrecipitation.toDouble() }.toFloat()
+                    val snowSum = mediumSteps.sumOf {
+                        effectiveSnowfall(it.totalPrecipitation, it.snowPrecipitation, it.tempP50, it.tempP90, it.wmoCode).toDouble()
+                    }.toFloat()
+                    val rainSum = mediumSteps.sumOf {
+                        effectiveLiquidRain(it.totalPrecipitation, it.snowPrecipitation, it.tempP50, it.tempP90, it.wmoCode).toDouble()
+                    }.toFloat()
                     val precipProb = mediumSteps.maxOf { it.precipitationProbability.coerceAtLeast(0) }
                     val maxWind = mediumSteps.maxOf { it.windSpeedP50 }
                     val maxGust = mediumSteps.maxOfOrNull { it.windGustP50 } ?: maxWind
@@ -842,7 +880,9 @@ class WeatherParser(
                         maxWindGust = maxGust,
                         dominantWindDirection = windDir,
                         sunrise = sunriseStr,
-                        sunset = sunsetStr
+                        sunset = sunsetStr,
+                        rainSum = rainSum,
+                        snowfallSum = snowSum
                     )
                 }
 
@@ -851,6 +891,12 @@ class WeatherParser(
                     val minTemp = effectiveSteps.minOf { it.temperature }
                     val maxTemp = effectiveSteps.maxOf { it.temperature }
                     val precipSum = effectiveSteps.sumOf { it.precipitation.toDouble() }.toFloat()
+                    val snowSum = effectiveSteps.sumOf {
+                        effectiveSnowfall(it.precipitation, it.snowfall, it.temperature, it.temperature, it.wmoCode).toDouble()
+                    }.toFloat()
+                    val rainSum = effectiveSteps.sumOf {
+                        effectiveLiquidRain(it.precipitation, it.snowfall, it.temperature, it.temperature, it.wmoCode).toDouble()
+                    }.toFloat()
                     val precipProb = effectiveSteps.mapNotNull { it.precipitationProbability }.maxOrNull()?.coerceAtLeast(0) ?: 0
                     val maxWind = effectiveSteps.maxOf { it.windSpeed }
                     val maxGust = effectiveSteps.maxOfOrNull { it.windGust } ?: maxWind
@@ -872,7 +918,9 @@ class WeatherParser(
                         maxWindGust = maxGust,
                         dominantWindDirection = windDir,
                         sunrise = sunriseStr,
-                        sunset = sunsetStr
+                        sunset = sunsetStr,
+                        rainSum = rainSum,
+                        snowfallSum = snowSum
                     )
                 }
 

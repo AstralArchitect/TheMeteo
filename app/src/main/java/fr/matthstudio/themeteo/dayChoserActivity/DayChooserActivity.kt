@@ -32,8 +32,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.AccessTime
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -71,6 +73,7 @@ import fr.matthstudio.themeteo.R
 import fr.matthstudio.themeteo.TheMeteo
 import fr.matthstudio.themeteo.WeatherDataState
 import fr.matthstudio.themeteo.data.DailyForecastUI
+import fr.matthstudio.themeteo.data.resolvePrecipitationDisplay
 import fr.matthstudio.themeteo.data.ThemeMode
 import fr.matthstudio.themeteo.dayGraphsActivity.DayGraphsActivity
 import fr.matthstudio.themeteo.utilClasses.toSmartString
@@ -606,7 +609,9 @@ fun SingleDailyForecastCard(
             } else {
                 // Affichage classique pour les jours déterministes
                 val weatherWord = weatherCodeToSimpleWord(dayReading.wmoCode)
-                val totalPrecipitation = dayReading.precipitationSum
+                val precipDisplay = dayReading.resolvePrecipitationDisplay()
+                val rainColor = if (isDark) Color(0xFF64B5F6) else Color(0xFF356486)
+                val snowColor = if (isDark) Color(0xFFE3F2FD) else Color(0xFF455A64)
 
                 val tempText = buildAnnotatedString {
                     withStyle(
@@ -625,19 +630,6 @@ fun SingleDailyForecastCard(
                         )
                     ) {
                         append(UnitConverter.formatCompactTemperature(dayReading.minTemperature, settings.temperatureUnit, true))
-                    }
-                }
-                val precipitationText = buildAnnotatedString {
-                    withStyle(
-                        style = SpanStyle(
-                            fontWeight = FontWeight.Bold
-                        )
-                    ) {
-                        if (totalPrecipitation > 0f) {
-                            append("${totalPrecipitation.toSmartString()} mm")
-                        } else {
-                            append("${dayReading.precipitationProbability}%")
-                        }
                     }
                 }
                 val windText = buildAnnotatedString {
@@ -676,10 +668,54 @@ fun SingleDailyForecastCard(
                             text = tempText,
                             style = MaterialTheme.typography.labelLarge
                         )
-                        ResponsiveText(
-                            text = precipitationText,
-                            style = MaterialTheme.typography.labelSmall
-                        )
+                        if (precipDisplay.rainMm != null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                Icon(
+                                    Icons.Rounded.WaterDrop,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp),
+                                    tint = rainColor
+                                )
+                                Spacer(Modifier.width(2.dp))
+                                ResponsiveText(
+                                    text = "${precipDisplay.rainMm.toSmartString()} mm",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = rainColor
+                                )
+                            }
+                        }
+                        if (precipDisplay.snowCm != null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                Icon(
+                                    Icons.Rounded.AcUnit,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp),
+                                    tint = snowColor
+                                )
+                                Spacer(Modifier.width(2.dp))
+                                ResponsiveText(
+                                    text = "${precipDisplay.snowCm.toSmartString()} cm",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = snowColor
+                                )
+                            }
+                        }
+                        if (precipDisplay.rainMm == null && precipDisplay.snowCm == null) {
+                            ResponsiveText(
+                                text = buildAnnotatedString {
+                                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                                        append("${dayReading.precipitationProbability}%")
+                                    }
+                                },
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
                         ResponsiveText(
                             text = windText,
                             style = MaterialTheme.typography.labelSmall

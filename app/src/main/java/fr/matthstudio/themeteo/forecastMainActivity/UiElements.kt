@@ -140,6 +140,7 @@ import fr.matthstudio.themeteo.WeatherService
 import fr.matthstudio.themeteo.ui.TheMeteoDialog
 import fr.matthstudio.themeteo.ui.rememberCanUseBlur
 import fr.matthstudio.themeteo.data.DailyForecastUI
+import fr.matthstudio.themeteo.data.resolvePrecipitationDisplay
 import fr.matthstudio.themeteo.data.GpsCoordinates
 import fr.matthstudio.themeteo.data.SavedLocation
 import fr.matthstudio.themeteo.data.TemperatureUnit
@@ -482,26 +483,93 @@ fun DailyForecastRow(
             }
 
             // Précipitations
-            Row(
-                modifier = Modifier
-                    .padding(start = 12.dp)
-                    .width(72.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Start
-            ) {
-                Icon(
-                    Icons.Rounded.WaterDrop,
-                    contentDescription = null,
-                    modifier = Modifier.size(22.dp),
-                    tint = if (isDark) Color(0xFF64B5F6) else Color(0xFF356486)
-                )
-                Spacer(Modifier.width(2.dp))
-                ResponsiveText(
-                    text = if (dayReading.precipitationSum >= 0.1) "${dayReading.precipitationSum.toSmartString()}mm"
-                           else "${dayReading.precipitationProbability.toSmartString()}%",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (isDark) Color(0xFF64B5F6) else Color(0xFF356486)
-                )
+            val precipDisplay = dayReading.resolvePrecipitationDisplay()
+            val rainColor = if (isDark) Color(0xFF64B5F6) else Color(0xFF356486)
+            val snowColor = if (isDark) Color(0xFFE3F2FD) else Color(0xFF455A64)
+            when {
+                precipDisplay.rainMm != null && precipDisplay.snowCm != null -> {
+                    Column(
+                        modifier = Modifier
+                            .padding(start = 12.dp)
+                            .width(72.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        horizontalAlignment = Alignment.Start
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Rounded.WaterDrop,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                                tint = rainColor
+                            )
+                            Spacer(Modifier.width(2.dp))
+                            ResponsiveText(
+                                text = "${precipDisplay.rainMm.toSmartString()}mm",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = rainColor
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Rounded.AcUnit,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                                tint = snowColor
+                            )
+                            Spacer(Modifier.width(2.dp))
+                            ResponsiveText(
+                                text = "${precipDisplay.snowCm.toSmartString()}cm",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = snowColor
+                            )
+                        }
+                    }
+                }
+                precipDisplay.snowCm != null -> {
+                    Row(
+                        modifier = Modifier
+                            .padding(start = 12.dp)
+                            .width(72.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Start
+                    ) {
+                        Icon(
+                            Icons.Rounded.AcUnit,
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp),
+                            tint = snowColor
+                        )
+                        Spacer(Modifier.width(2.dp))
+                        ResponsiveText(
+                            text = "${precipDisplay.snowCm.toSmartString()}cm",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = snowColor
+                        )
+                    }
+                }
+                else -> {
+                    Row(
+                        modifier = Modifier
+                            .padding(start = 12.dp)
+                            .width(72.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Start
+                    ) {
+                        Icon(
+                            Icons.Rounded.WaterDrop,
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp),
+                            tint = rainColor
+                        )
+                        Spacer(Modifier.width(2.dp))
+                        ResponsiveText(
+                            text = if (precipDisplay.rainMm != null) "${precipDisplay.rainMm.toSmartString()}mm"
+                            else "${dayReading.precipitationProbability.toSmartString()}%",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = rainColor
+                        )
+                    }
+                }
             }
 
             // Vent
