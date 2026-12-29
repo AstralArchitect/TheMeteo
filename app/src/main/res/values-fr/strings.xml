@@ -439,4 +439,38 @@
     <string name="user_stats_icon_bounces">Icônes rebondies</string>
     <string name="user_stats_reset">Réinitialiser</string>
     <string name="user_stats_no_data">--</string>
+
+    <!-- Indice de confiance moyen terme -->
+    <string name="confidence_index_title">Indice de confiance</string>
+    <string name="confidence_fraction">%1$d/5</string>
+    <string name="confidence_level_5">Confiance très élevée</string>
+    <string name="confidence_level_4">Confiance élevée</string>
+    <string name="confidence_level_3">Confiance moyenne</string>
+    <string name="confidence_level_2">Confiance faible</string>
+    <string name="confidence_level_1">Confiance très faible</string>
+    <string name="confidence_banner_all_good">Scénarios globalement concordants</string>
+    <string name="confidence_banner_cloud_only">Nébulosité incertaine, autres paramètres fiables</string>
+    <string name="confidence_banner_main_driver">Facteur principal : %1$s</string>
+    <string name="confidence_banner_main_drivers">Facteurs d\'incertitude : %1$s</string>
+    <string name="confidence_banner_freezing_short">passage 0 °C</string>
+    <string name="confidence_summary_5">Les différents scénarios météo concordent bien pour cette journée.</string>
+    <string name="confidence_summary_4">La prévision est globalement fiable, avec une incertitude limitée sur certains paramètres.</string>
+    <string name="confidence_summary_4_cloud">Température, vent et pression sont fiables, mais la nébulosité reste incertaine.</string>
+    <string name="confidence_summary_3">Certains paramètres restent incertains pour cette journée (%1$s).</string>
+    <string name="confidence_summary_2">Les scénarios divergent nettement pour cette journée (%1$s).</string>
+    <string name="confidence_summary_1">Les scénarios divergent fortement sur plusieurs paramètres (%1$s).</string>
+    <string name="confidence_var_temperature">Température</string>
+    <string name="confidence_var_wind">Vent et rafales</string>
+    <string name="confidence_var_pressure">Pression</string>
+    <string name="confidence_var_clouds">Nébulosité</string>
+    <string name="confidence_status_reliable">Fiable</string>
+    <string name="confidence_status_moderate">Modérée</string>
+    <string name="confidence_status_uncertain">Incertaine</string>
+    <string name="confidence_note_apparent_temp">Le ressenti thermique reste plus incertain.</string>
+    <string name="confidence_note_humidity">L\'humidité relative présente un écart important.</string>
+    <string name="confidence_note_precip_prob">Le risque de précipitations reste indécis.</string>
+    <string name="confidence_note_freezing">Températures proches de 0 °C : transition pluie/neige ou gel incertaine.</string>
+    <string name="confidence_note_nocturnal">Risque ou écart notable en période nocturne (22h–06h).</string>
+    <string name="confidence_expert_mode_hint">Envie d\'aller plus loin ? Activez le Mode Expert dans les Paramètres pour afficher directement les courbes d\'incertitude détaillées (centiles P10–P90) et les couches nuageuses.</string>
+    <string name="open_settings">Ouvrir les paramètres</string>
 </resources>

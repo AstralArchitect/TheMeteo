@@ -38,7 +38,8 @@ data class DailyForecastUI(
     val scenario: DailyScenario? = null,
     val scenarios: List<DailyScenario>? = null,
     val rainSum: Float = 0f,
-    val snowfallSum: Float = 0f
+    val snowfallSum: Float = 0f,
+    val confidenceScore: Int? = null
 )
 
 @Serializable

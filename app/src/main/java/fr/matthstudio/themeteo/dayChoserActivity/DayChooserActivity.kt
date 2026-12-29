@@ -74,6 +74,7 @@ import fr.matthstudio.themeteo.TheMeteo
 import fr.matthstudio.themeteo.WeatherDataState
 import fr.matthstudio.themeteo.data.DailyForecastUI
 import fr.matthstudio.themeteo.data.resolvePrecipitationDisplay
+import fr.matthstudio.themeteo.ui.ConfidenceFractionBadge
 import fr.matthstudio.themeteo.data.ThemeMode
 import fr.matthstudio.themeteo.dayGraphsActivity.DayGraphsActivity
 import fr.matthstudio.themeteo.utilClasses.toSmartString
@@ -513,6 +514,12 @@ fun SingleDailyForecastCard(
                 text = dayReading.date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault()) + " " + dayReading.date.format(dateFormatter),
                 style = MaterialTheme.typography.labelLarge
             )
+            if (scenariosList.isNullOrEmpty() && !settings.expertMode && dayReading.confidenceScore != null) {
+                ConfidenceFractionBadge(
+                    score = dayReading.confidenceScore,
+                    modifier = Modifier.padding(top = 3.dp)
+                )
+            }
 
             if (!scenariosList.isNullOrEmpty()) {
                 // Affichage des scénarios à l'horizontale pour les jours long terme

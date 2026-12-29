@@ -24,6 +24,7 @@ import fr.matthstudio.themeteo.utilClasses.MoonCalculator
 import fr.matthstudio.themeteo.utilClasses.MoonData
 import fr.matthstudio.themeteo.utilClasses.PollenResponse
 import fr.matthstudio.themeteo.utilClasses.VigilanceInfos
+import fr.matthstudio.themeteo.utilClasses.computeMediumTermConfidence
 import fr.matthstudio.themeteo.utilClasses.round
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -764,6 +765,9 @@ class WeatherParser(
                         zoneId,
                         sunData
                     )
+                    val confidenceScore = computeMediumTermConfidence(mediumSteps) {
+                        it.time.atZone(ZoneOffset.UTC).withZoneSameInstant(zoneId).hour
+                    }?.score
 
                     DailyForecastUI(
                         date = currentDate,
@@ -778,7 +782,8 @@ class WeatherParser(
                         sunrise = sunriseStr,
                         sunset = sunsetStr,
                         rainSum = rainSum,
-                        snowfallSum = snowSum
+                        snowfallSum = snowSum,
+                        confidenceScore = confidenceScore
                     )
                 }
 
@@ -868,6 +873,9 @@ class WeatherParser(
                         zoneId,
                         sunData
                     )
+                    val confidenceScore = computeMediumTermConfidence(mediumSteps) {
+                        it.time.atZone(ZoneOffset.UTC).withZoneSameInstant(zoneId).hour
+                    }?.score
 
                     DailyForecastUI(
                         date = currentDate,
@@ -882,7 +890,8 @@ class WeatherParser(
                         sunrise = sunriseStr,
                         sunset = sunsetStr,
                         rainSum = rainSum,
-                        snowfallSum = snowSum
+                        snowfallSum = snowSum,
+                        confidenceScore = confidenceScore
                     )
                 }
 

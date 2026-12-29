@@ -137,6 +137,7 @@ import fr.matthstudio.themeteo.TheMeteo
 import fr.matthstudio.themeteo.UserSettings
 import fr.matthstudio.themeteo.WeatherDataState
 import fr.matthstudio.themeteo.WeatherService
+import fr.matthstudio.themeteo.ui.ConfidenceFractionBadge
 import fr.matthstudio.themeteo.ui.TheMeteoDialog
 import fr.matthstudio.themeteo.ui.rememberCanUseBlur
 import fr.matthstudio.themeteo.data.DailyForecastUI
@@ -457,9 +458,10 @@ fun DailyForecastRow(
         ) {
             // Jour
             val locale = LocalConfiguration.current.locales[0]
-            Box(
+            Column(
                 modifier = Modifier.width(44.dp),
-                contentAlignment = Alignment.CenterStart
+                horizontalAlignment = Alignment.Start,
+                verticalArrangement = Arrangement.Center
             ) {
                 ResponsiveText(
                     text = if (dayReading.date == LocalDate.now()) stringResource(R.string.today)
@@ -467,6 +469,10 @@ fun DailyForecastRow(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
+                if (!userSettings.expertMode && dayReading.confidenceScore != null) {
+                    Spacer(Modifier.height(2.dp))
+                    ConfidenceFractionBadge(score = dayReading.confidenceScore)
+                }
             }
 
             // Icône météo

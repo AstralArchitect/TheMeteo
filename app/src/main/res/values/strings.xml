@@ -465,4 +465,38 @@
     <string name="user_stats_icon_bounces">Icons bounced</string>
     <string name="user_stats_reset">Reset stats</string>
     <string name="user_stats_no_data">--</string>
+
+    <!-- Medium-term confidence index -->
+    <string name="confidence_index_title">Confidence Index</string>
+    <string name="confidence_fraction">%1$d/5</string>
+    <string name="confidence_level_5">Very high confidence</string>
+    <string name="confidence_level_4">High confidence</string>
+    <string name="confidence_level_3">Moderate confidence</string>
+    <string name="confidence_level_2">Low confidence</string>
+    <string name="confidence_level_1">Very low confidence</string>
+    <string name="confidence_banner_all_good">Forecast scenarios are broadly consistent</string>
+    <string name="confidence_banner_cloud_only">Cloud cover uncertain, other parameters reliable</string>
+    <string name="confidence_banner_main_driver">Main factor: %1$s</string>
+    <string name="confidence_banner_main_drivers">Uncertainty factors: %1$s</string>
+    <string name="confidence_banner_freezing_short">0 °C transition</string>
+    <string name="confidence_summary_5">Forecast scenarios agree closely for this day.</string>
+    <string name="confidence_summary_4">Forecast is mostly reliable, with minor spread on some parameters.</string>
+    <string name="confidence_summary_4_cloud">Temperature, wind, and pressure are reliable, but cloud cover remains uncertain.</string>
+    <string name="confidence_summary_3">Some parameters remain uncertain for this day (%1$s).</string>
+    <string name="confidence_summary_2">Model scenarios diverge noticeably for this day (%1$s).</string>
+    <string name="confidence_summary_1">Model scenarios diverge strongly across multiple parameters (%1$s).</string>
+    <string name="confidence_var_temperature">Temperature</string>
+    <string name="confidence_var_wind">Wind &amp; gusts</string>
+    <string name="confidence_var_pressure">Pressure</string>
+    <string name="confidence_var_clouds">Cloud cover</string>
+    <string name="confidence_status_reliable">Reliable</string>
+    <string name="confidence_status_moderate">Moderate</string>
+    <string name="confidence_status_uncertain">Uncertain</string>
+    <string name="confidence_note_apparent_temp">Feels-like temperature is more uncertain.</string>
+    <string name="confidence_note_humidity">Relative humidity spread is wide.</string>
+    <string name="confidence_note_precip_prob">Precipitation timing or occurrence remains uncertain.</string>
+    <string name="confidence_note_freezing">Temperatures straddle 0 °C: rain/snow or frost transition uncertain.</string>
+    <string name="confidence_note_nocturnal">Notable uncertainty during nighttime hours (22:00–06:00).</string>
+    <string name="confidence_expert_mode_hint">Want more detail? Enable Expert Mode in Settings to view the full uncertainty curves (P10–P90 percentiles) and cloud layers directly on the charts.</string>
+    <string name="open_settings">Open Settings</string>
 </resources>
