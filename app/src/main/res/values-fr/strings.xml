@@ -478,4 +478,7 @@
     <string name="confidence_note_nocturnal">Risque ou écart notable en période nocturne (22h–06h).</string>
     <string name="confidence_expert_mode_hint">Envie d\'aller plus loin ? Activez le Mode Expert dans les Paramètres pour afficher directement les courbes d\'incertitude détaillées (centiles P10–P90) et les couches nuageuses.</string>
     <string name="open_settings">Ouvrir les paramètres</string>
+
+    <!-- Google Maps -->
+    <string name="map_picker_radar_badge">Radar : %1$s</string>
 </resources>

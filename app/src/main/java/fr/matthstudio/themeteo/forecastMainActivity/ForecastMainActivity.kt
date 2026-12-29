@@ -485,6 +485,7 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
             MapPickerScreen(
                 initialLocation = userLocation,
                 weatherService = viewModel.weatherService,
+                initialRadarPreview = latestRadarPreview,
                 onLocationSelected = { coords, name ->
                     viewModel.addLocationFromMap(coords, name)
                     showMapPicker = false

@@ -23,6 +23,7 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.decode.SvgDecoder
 import coil.disk.DiskCache
+import com.google.android.gms.maps.MapsApiSettings
 import fr.matthstudio.themeteo.data.AppContainer
 import fr.matthstudio.themeteo.data.AppDataContainer
 import fr.matthstudio.themeteo.data.TemperatureUnit
@@ -62,6 +63,11 @@ class TheMeteo : Application(), ImageLoaderFactory, Configuration.Provider {
         super.onCreate()
         instance = this
         container = AppDataContainer(this)
+        runCatching {
+            MapsApiSettings.addInternalUsageAttributionId(this, "gmp_git_agentskills_v1")
+        }.onFailure { e ->
+            Log.w("TheMeteo", "Failed to register Maps usage attribution ID", e)
+        }
 
         setupWorkManager()
         setupAppStateManager()

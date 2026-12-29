@@ -14,6 +14,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Build
 import android.view.Surface as ViewSurface
+import android.util.Log
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
@@ -110,6 +111,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -124,11 +126,22 @@ import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.isGranted
 import com.google.accompanist.permissions.rememberMultiplePermissionsState
 import com.google.accompanist.permissions.rememberPermissionState
+import com.google.android.gms.maps.GoogleMap as GmsGoogleMap
+import com.google.android.gms.maps.GoogleMapOptions
+import com.google.android.gms.maps.model.BitmapDescriptorFactory
 import com.google.android.gms.maps.model.CameraPosition
 import com.google.android.gms.maps.model.LatLng
+import com.google.android.gms.maps.model.LatLngBounds
+import com.google.android.gms.maps.model.MapColorScheme
+import com.google.maps.android.compose.ComposeMapColorScheme
 import com.google.maps.android.compose.GoogleMap
+import com.google.maps.android.compose.GroundOverlay
+import com.google.maps.android.compose.GroundOverlayPosition
+import com.google.maps.android.compose.MapProperties
+import com.google.maps.android.compose.MapType
 import com.google.maps.android.compose.rememberCameraPositionState
 import fr.matthstudio.themeteo.AppStateManager
+import fr.matthstudio.themeteo.BuildConfig
 import fr.matthstudio.themeteo.SearchState
 import fr.matthstudio.themeteo.LocationIdentifier
 import fr.matthstudio.themeteo.R
@@ -152,6 +165,7 @@ import fr.matthstudio.themeteo.dayGraphsActivity.GraphType
 import fr.matthstudio.themeteo.dayGraphsActivity.WeatherIconGraphGlobal
 import fr.matthstudio.themeteo.dayGraphsActivity.effectiveSnowfall
 import fr.matthstudio.themeteo.matchesLocation
+import fr.matthstudio.themeteo.rainMapActivity.RadarPreviewData
 import fr.matthstudio.themeteo.utilClasses.FullSunData
 import fr.matthstudio.themeteo.utilClasses.PhaseType
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
@@ -159,13 +173,16 @@ import fr.matthstudio.themeteo.utilClasses.toSmartString
 import fr.matthstudio.themeteo.widget.DailyWeatherWidget
 import fr.matthstudio.themeteo.widget.TodayTomorrowWeatherWidget
 import fr.matthstudio.themeteo.widget.WeatherWidget
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
+import java.util.Date
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -1124,10 +1141,29 @@ fun MapPickerScreen(
     initialLocation: GpsCoordinates?,
     weatherService: WeatherService,
     onLocationSelected: (GpsCoordinates, String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    initialRadarPreview: RadarPreviewData? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val mapProperties = remember { MapProperties(mapType = MapType.TERRAIN) }
+    var fetchedRadarPreview by remember { mutableStateOf<RadarPreviewData?>(null) }
+
+    LaunchedEffect(initialRadarPreview) {
+        if (initialRadarPreview == null && fetchedRadarPreview == null && BuildConfig.BUILD_TYPE != "foss") {
+            try {
+                val radarRepository = (context.applicationContext as? TheMeteo)?.container?.radarRepository
+                fetchedRadarPreview = radarRepository?.fetchLatestRadarFrame()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("MapPickerScreen", "Failed to load latest radar preview: ${e.message}")
+            }
+        }
+    }
+
+    val radarPreview = initialRadarPreview ?: fetchedRadarPreview
+
     // Position initiale : GPS, fallback Paris
     val cameraPositionState = rememberCameraPositionState {
         position = CameraPosition.fromLatLngZoom(
@@ -1142,8 +1178,64 @@ fun MapPickerScreen(
     Box(modifier = Modifier.fillMaxSize()) {
         GoogleMap(
             modifier = Modifier.fillMaxSize(),
-            cameraPositionState = cameraPositionState
-        )
+            cameraPositionState = cameraPositionState,
+            googleMapOptionsFactory = {
+                GoogleMapOptions()
+                    .mapType(GmsGoogleMap.MAP_TYPE_TERRAIN)
+                    .mapColorScheme(MapColorScheme.DARK)
+                    .backgroundColor(0xFF121212.toInt())
+            },
+            properties = mapProperties,
+            mapColorScheme = ComposeMapColorScheme.DARK
+        ) {
+            radarPreview?.let { preview ->
+                val bounds = preview.bounds
+                val bitmap = preview.bitmap
+                if (!bitmap.isRecycled && bounds.north > bounds.south && bounds.east > bounds.west) {
+                    val radarDescriptor = remember(bitmap) {
+                        runCatching { BitmapDescriptorFactory.fromBitmap(bitmap) }.getOrNull()
+                    }
+                    val overlayPosition = remember(bounds) {
+                        GroundOverlayPosition.create(
+                            latLngBounds = LatLngBounds(
+                                LatLng(bounds.south, bounds.west),
+                                LatLng(bounds.north, bounds.east)
+                            )
+                        )
+                    }
+                    if (radarDescriptor != null) {
+                        GroundOverlay(
+                            position = overlayPosition,
+                            image = radarDescriptor,
+                            transparency = 0.2f,
+                            clickable = false,
+                            zIndex = 1f
+                        )
+                    }
+                }
+            }
+        }
+
+        radarPreview?.let { preview ->
+            val locale = LocalLocale.current.platformLocale
+            val timeStr = remember(preview.timestamp, locale) {
+                SimpleDateFormat("HH:mm", locale).format(Date(preview.timestamp * 1000L))
+            }
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(12.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = Color(0xCC121212)
+            ) {
+                Text(
+                    text = stringResource(R.string.map_picker_radar_badge, timeStr),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+        }
 
         // Indicateur visuel au centre de la carte (une épingle fixe)
         Icon(

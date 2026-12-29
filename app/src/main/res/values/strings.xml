@@ -504,4 +504,7 @@
     <string name="confidence_note_nocturnal">Notable uncertainty during nighttime hours (22:00–06:00).</string>
     <string name="confidence_expert_mode_hint">Want more detail? Enable Expert Mode in Settings to view the full uncertainty curves (P10–P90 percentiles) and cloud layers directly on the charts.</string>
     <string name="open_settings">Open Settings</string>
+
+    <!-- Google Maps -->
+    <string name="map_picker_radar_badge">Radar: %1$s</string>
 </resources>
