@@ -469,7 +469,7 @@ fun DailyForecastRow(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
-                if (!userSettings.expertMode && dayReading.confidenceScore != null) {
+                if (dayReading.confidenceScore != null) {
                     Spacer(Modifier.height(2.dp))
                     ConfidenceFractionBadge(score = dayReading.confidenceScore)
                 }

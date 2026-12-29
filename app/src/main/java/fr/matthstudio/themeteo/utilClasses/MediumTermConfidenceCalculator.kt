@@ -21,8 +21,11 @@ enum class ConfidenceDriver {
 
 data class MediumTermConfidenceAssessment(
     val score: Int,
+    val combinedScore: Float,
     val tempSpreadP75: Float,
+    val tempScore: Float,
     val pressureSpreadP75: Float,
+    val pressureScore: Float,
     val windScoreP75: Float,
     val cloudSpreadP75: Float,
     val hasCloudPercentiles: Boolean,
@@ -91,8 +94,8 @@ private fun computeGustScore(step: MediumTermStepUI): Float? {
     }
     val p50Kph = (step.windGustP50 * MPS_TO_KPH).coerceAtLeast(0f)
     val spreadKph = ((step.windGustP90 - step.windGustP10) * MPS_TO_KPH).coerceAtLeast(0f)
-    val low = maxOf(12f, 0.25f * p50Kph)
-    val high = maxOf(24f, 0.45f * p50Kph)
+    val low = maxOf(15f, 0.30f * p50Kph)
+    val high = maxOf(32f, 0.55f * p50Kph)
     return normalizeSpread(spreadKph, low, high)
 }
 
@@ -102,8 +105,8 @@ private fun computeMeanWindScore(step: MediumTermStepUI): Float? {
     }
     val p50Kph = (step.windSpeedP50 * MPS_TO_KPH).coerceAtLeast(0f)
     val spreadKph = ((step.windSpeedP90 - step.windSpeedP10) * MPS_TO_KPH).coerceAtLeast(0f)
-    val low = maxOf(8f, 0.25f * p50Kph)
-    val high = maxOf(16f, 0.45f * p50Kph)
+    val low = maxOf(10f, 0.30f * p50Kph)
+    val high = maxOf(22f, 0.55f * p50Kph)
     return normalizeSpread(spreadKph, low, high)
 }
 
@@ -134,7 +137,7 @@ fun computeMediumTermConfidence(
         }
     }
     val tempSpreadP75 = weightedPercentile(tempSamples, 0.75f)
-    val tempScore = normalizeSpread(tempSpreadP75, 2.0f, 4.0f)
+    val tempScore = normalizeSpread(tempSpreadP75, 3.0f, 6.0f)
 
     // Wind & gusts (hybrid per-step rule in km/h)
     val windStepSamples = steps.mapNotNull { step ->
@@ -152,7 +155,7 @@ fun computeMediumTermConfidence(
         }
     }
     val pressureSpreadP75 = weightedPercentile(pressureSamples, 0.75f)
-    val pressureScore = normalizeSpread(pressureSpreadP75, 4.0f, 8.0f)
+    val pressureScore = normalizeSpread(pressureSpreadP75, 6.0f, 12.0f)
 
     // Cloud cover (pts of %, lock-only rule)
     val hasCloudPercentiles = !(
@@ -170,7 +173,7 @@ fun computeMediumTermConfidence(
     } else {
         0f
     }
-    val cloudBlocksMaxConfidence = hasCloudPercentiles && cloudSpreadP75 > 30f
+    val cloudBlocksMaxConfidence = hasCloudPercentiles && cloudSpreadP75 > 35f
     val cloudStatus = if (cloudBlocksMaxConfidence) {
         ConfidenceVariableStatus.UNCERTAIN
     } else {
@@ -181,13 +184,13 @@ fun computeMediumTermConfidence(
     val coreScores = listOf(tempScore, windScoreP75, pressureScore)
     val maxCore = coreScores.max()
     val avgCore = coreScores.average().toFloat()
-    val combined = 0.6f * maxCore + 0.4f * avgCore
+    val combined = 0.45f * maxCore + 0.55f * avgCore
     val score = when {
         maxCore <= 1.0f && !cloudBlocksMaxConfidence -> 5
         maxCore <= 1.0f -> 4
         maxCore <= 1.5f && combined <= 1.35f -> 4
-        maxCore < 2.0f && combined < 1.80f -> 3
-        combined < 2.35f -> 2
+        combined < 1.80f -> 3
+        combined < 2.60f -> 2
         else -> 1
     }
 
@@ -249,8 +252,11 @@ fun computeMediumTermConfidence(
 
     return MediumTermConfidenceAssessment(
         score = score,
+        combinedScore = combined,
         tempSpreadP75 = tempSpreadP75,
+        tempScore = tempScore,
         pressureSpreadP75 = pressureSpreadP75,
+        pressureScore = pressureScore,
         windScoreP75 = windScoreP75,
         cloudSpreadP75 = cloudSpreadP75,
         hasCloudPercentiles = hasCloudPercentiles,

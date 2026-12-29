@@ -79,7 +79,8 @@ private fun confidenceStatusLabel(status: ConfidenceVariableStatus): String = wh
 @Composable
 fun ConfidenceFractionBadge(
     score: Int,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showLabel: Boolean = false
 ) {
     val safeScore = score.coerceIn(1, 5)
     val isDark = isSystemInDarkTheme()
@@ -91,12 +92,19 @@ fun ConfidenceFractionBadge(
         color = tint.copy(alpha = 0.14f)
     ) {
         Text(
-            text = stringResource(R.string.confidence_fraction, safeScore),
+            text = if (showLabel) {
+                stringResource(R.string.confidence_labeled_fraction, safeScore)
+            } else {
+                stringResource(R.string.confidence_fraction, safeScore)
+            },
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Bold,
             color = tint,
             maxLines = 1,
-            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+            modifier = Modifier.padding(
+                horizontal = if (showLabel) 8.dp else 5.dp,
+                vertical = if (showLabel) 2.dp else 1.dp
+            )
         )
     }
 }

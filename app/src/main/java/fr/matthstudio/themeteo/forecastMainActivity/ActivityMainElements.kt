@@ -97,6 +97,7 @@ import fr.matthstudio.themeteo.dayGraphsActivity.DayGraphsActivity
 import fr.matthstudio.themeteo.dayGraphsActivity.GenericGraphGlobal
 import fr.matthstudio.themeteo.dayGraphsActivity.GraphType
 import fr.matthstudio.themeteo.dayGraphsActivity.WeatherIconGraphGlobal
+import fr.matthstudio.themeteo.ui.ConfidenceFractionBadge
 import fr.matthstudio.themeteo.ui.theme.LocalSeasonalTheme
 import fr.matthstudio.themeteo.ui.theme.SeasonalCardOverlay
 import fr.matthstudio.themeteo.utilClasses.AirQualityUI
@@ -1243,6 +1244,15 @@ fun DailyForecastCard(
                                         }
                                     }
                                 }
+                            }
+
+                            if (dayReading.confidenceScore != null) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                ConfidenceFractionBadge(
+                                    score = dayReading.confidenceScore,
+                                    showLabel = true,
+                                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                                )
                             }
 
                             Spacer(modifier = Modifier.height(12.dp))

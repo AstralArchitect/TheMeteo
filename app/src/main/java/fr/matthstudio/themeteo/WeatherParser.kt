@@ -765,9 +765,37 @@ class WeatherParser(
                         zoneId,
                         sunData
                     )
-                    val confidenceScore = computeMediumTermConfidence(mediumSteps) {
+                    val confidenceAssessment = computeMediumTermConfidence(mediumSteps) {
                         it.time.atZone(ZoneOffset.UTC).withZoneSameInstant(zoneId).hour
-                    }?.score
+                    }
+                    confidenceAssessment?.let { assessment ->
+                        Log.d(
+                            "MediumTermConfidence",
+                            String.format(
+                                java.util.Locale.US,
+                                "[%.3f,%.3f] %s (J+%d): score=%d/5 combined=%.2f | T=%.1f°C (s=%.2f,%s) W=(s=%.2f,%s) P=%.1fhPa (s=%.2f,%s) C=%.0f%% (hasP=%b,%s) drivers=%s",
+                                lat,
+                                lon,
+                                currentDate,
+                                daysDiff,
+                                assessment.score,
+                                assessment.combinedScore,
+                                assessment.tempSpreadP75,
+                                assessment.tempScore,
+                                assessment.tempStatus,
+                                assessment.windScoreP75,
+                                assessment.windStatus,
+                                assessment.pressureSpreadP75,
+                                assessment.pressureScore,
+                                assessment.pressureStatus,
+                                assessment.cloudSpreadP75,
+                                assessment.hasCloudPercentiles,
+                                assessment.cloudStatus,
+                                assessment.mainDrivers
+                            )
+                        )
+                    }
+                    val confidenceScore = confidenceAssessment?.score
 
                     DailyForecastUI(
                         date = currentDate,
@@ -873,9 +901,37 @@ class WeatherParser(
                         zoneId,
                         sunData
                     )
-                    val confidenceScore = computeMediumTermConfidence(mediumSteps) {
+                    val confidenceAssessment = computeMediumTermConfidence(mediumSteps) {
                         it.time.atZone(ZoneOffset.UTC).withZoneSameInstant(zoneId).hour
-                    }?.score
+                    }
+                    confidenceAssessment?.let { assessment ->
+                        Log.d(
+                            "MediumTermConfidence",
+                            String.format(
+                                java.util.Locale.US,
+                                "[%.3f,%.3f] %s (J+%d,fallback): score=%d/5 combined=%.2f | T=%.1f°C (s=%.2f,%s) W=(s=%.2f,%s) P=%.1fhPa (s=%.2f,%s) C=%.0f%% (hasP=%b,%s) drivers=%s",
+                                lat,
+                                lon,
+                                currentDate,
+                                daysDiff,
+                                assessment.score,
+                                assessment.combinedScore,
+                                assessment.tempSpreadP75,
+                                assessment.tempScore,
+                                assessment.tempStatus,
+                                assessment.windScoreP75,
+                                assessment.windStatus,
+                                assessment.pressureSpreadP75,
+                                assessment.pressureScore,
+                                assessment.pressureStatus,
+                                assessment.cloudSpreadP75,
+                                assessment.hasCloudPercentiles,
+                                assessment.cloudStatus,
+                                assessment.mainDrivers
+                            )
+                        )
+                    }
+                    val confidenceScore = confidenceAssessment?.score
 
                     DailyForecastUI(
                         date = currentDate,

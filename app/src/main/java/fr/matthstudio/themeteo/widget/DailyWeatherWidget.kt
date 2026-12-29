@@ -65,6 +65,7 @@ import fr.matthstudio.themeteo.data.TemperatureUnit
 import fr.matthstudio.themeteo.data.WindUnit
 import fr.matthstudio.themeteo.forecastMainActivity.SimpleWeatherWord
 import fr.matthstudio.themeteo.forecastMainActivity.weatherCodeToSimpleWord
+import fr.matthstudio.themeteo.ui.confidenceScoreColor
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
 import fr.matthstudio.themeteo.utilClasses.toSmartString
 import fr.matthstudio.themeteo.utilsActivities.LauncherActivity
@@ -188,10 +189,10 @@ class DailyWeatherWidget : GlanceAppWidget() {
         val today = LocalDate.now()
         val sampleDays = listOf(
             DailyForecastUI(today, 0, 15f, 24f, 0f, 5, 3.3f, 5f, 180f, "", ""),
-            DailyForecastUI(today.plusDays(1), 2, 14f, 22f, 0f, 45, 4.2f, 6f, 200f, "", ""),
-            DailyForecastUI(today.plusDays(2), 61, 12f, 19f, 3.2f, 80, 5.5f, 8f, 220f, "", ""),
-            DailyForecastUI(today.plusDays(3), 3, 13f, 20f, 0f, 15, 2.8f, 4f, 190f, "", ""),
-            DailyForecastUI(today.plusDays(4), 1, 15f, 23f, 0f, 10, 3.1f, 5f, 170f, "", "")
+            DailyForecastUI(today.plusDays(1), 2, 14f, 22f, 0f, 45, 4.2f, 6f, 200f, "", "", confidenceScore = 5),
+            DailyForecastUI(today.plusDays(2), 61, 12f, 19f, 3.2f, 80, 5.5f, 8f, 220f, "", "", confidenceScore = 3),
+            DailyForecastUI(today.plusDays(3), 3, 13f, 20f, 0f, 15, 2.8f, 4f, 190f, "", "", confidenceScore = 4),
+            DailyForecastUI(today.plusDays(4), 1, 15f, 23f, 0f, 10, 3.1f, 5f, 170f, "", "", confidenceScore = 2)
         )
         val distinctWords = sampleDays
             .map { weatherCodeToSimpleWord(it.wmoCode) ?: SimpleWeatherWord.SUNNY }
@@ -451,7 +452,9 @@ class DailyWeatherWidget : GlanceAppWidget() {
                                                 iconProvider = iconProviders[weatherCodeToSimpleWord(day.wmoCode) ?: SimpleWeatherWord.SUNNY],
                                                 rainIconProvider = rainIconProvider,
                                                 windIconProvider = windIconProvider,
-                                                selectedLocation = selectedLocation
+                                                selectedLocation = selectedLocation,
+                                                theme = theme,
+                                                transparency = transparency
                                             )
                                             if (day.date != lastDate) {
                                                 Spacer(modifier = GlanceModifier.height(6.dp))
@@ -501,7 +504,9 @@ class DailyWeatherWidget : GlanceAppWidget() {
         iconProvider: ImageProvider?,
         rainIconProvider: ImageProvider,
         windIconProvider: ImageProvider,
-        selectedLocation: LocationIdentifier
+        selectedLocation: LocationIdentifier,
+        theme: String,
+        transparency: Int
     ) {
         val context = LocalContext.current
         val locale = remember { Locale.getDefault() }
@@ -527,6 +532,13 @@ class DailyWeatherWidget : GlanceAppWidget() {
             "${day.precipitationProbability}%"
         }
         val windText = UnitConverter.formatWind(day.maxWindSpeed, windUnit, roundToInt = roundToInt)
+        val confidenceText = day.confidenceScore?.let {
+            context.getString(R.string.confidence_fraction, it.coerceIn(1, 5))
+        }
+        val confidenceColors = day.confidenceScore?.let {
+            confidenceBadgeColors(score = it, theme = theme, transparency = transparency)
+        }
+        val confidenceTextSize = (smallTextSize.value - 1f).coerceAtLeast(8.5f).sp
 
         Row(
             modifier = GlanceModifier
@@ -543,7 +555,7 @@ class DailyWeatherWidget : GlanceAppWidget() {
                 ),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // 1. Day name & date
+            // 1. Day name & date (+ confidence badge on normal/wide widths)
             Column(
                 modifier = GlanceModifier.width(if (isWide) 84.dp else if (isCompactWidth) 25.dp else 62.dp),
                 horizontalAlignment = Alignment.Start
@@ -557,15 +569,65 @@ class DailyWeatherWidget : GlanceAppWidget() {
                     ),
                     maxLines = 1
                 )
-                Text(
-                    text = dateText,
-                    style = TextStyle(
-                        color = textColorVariant,
-                        fontSize = smallTextSize,
-                        fontWeight = FontWeight.Normal
-                    ),
-                    maxLines = 1
-                )
+                if (isWide && confidenceText != null && confidenceColors != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = dateText,
+                            style = TextStyle(
+                                color = textColorVariant,
+                                fontSize = smallTextSize,
+                                fontWeight = FontWeight.Normal
+                            ),
+                            maxLines = 1
+                        )
+                        Spacer(modifier = GlanceModifier.width(4.dp))
+                        Box(
+                            modifier = GlanceModifier
+                                .cornerRadius(4.dp)
+                                .background(confidenceColors.second)
+                                .padding(horizontal = 3.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = confidenceText,
+                                style = TextStyle(
+                                    color = confidenceColors.first,
+                                    fontSize = confidenceTextSize,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = dateText,
+                        style = TextStyle(
+                            color = textColorVariant,
+                            fontSize = smallTextSize,
+                            fontWeight = FontWeight.Normal
+                        ),
+                        maxLines = 1
+                    )
+                    if (!isCompactWidth && confidenceText != null && confidenceColors != null) {
+                        Spacer(modifier = GlanceModifier.height(2.dp))
+                        Box(
+                            modifier = GlanceModifier
+                                .cornerRadius(4.dp)
+                                .background(confidenceColors.second)
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = confidenceText,
+                                style = TextStyle(
+                                    color = confidenceColors.first,
+                                    fontSize = confidenceTextSize,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
             }
 
             //Spacer(modifier = GlanceModifier.width(4.dp))
@@ -654,6 +716,25 @@ class DailyWeatherWidget : GlanceAppWidget() {
                         ),
                         maxLines = 1
                     )
+                    if (confidenceText != null && confidenceColors != null) {
+                        Spacer(modifier = GlanceModifier.height(2.dp))
+                        Box(
+                            modifier = GlanceModifier
+                                .cornerRadius(4.dp)
+                                .background(confidenceColors.second)
+                                .padding(horizontal = 3.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = confidenceText,
+                                style = TextStyle(
+                                    color = confidenceColors.first,
+                                    fontSize = confidenceTextSize,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -684,6 +765,43 @@ class DailyWeatherWidget : GlanceAppWidget() {
                         ),
                         maxLines = 1
                     )
+                }
+            }
+        }
+    }
+
+    @SuppressLint("RestrictedApi")
+    private fun confidenceBadgeColors(
+        score: Int,
+        theme: String,
+        transparency: Int
+    ): Pair<ColorProvider, ColorProvider> {
+        val lightText = confidenceScoreColor(score, isDark = false)
+        val darkText = confidenceScoreColor(score, isDark = true)
+        val lightBg = lightText.copy(alpha = 0.16f)
+        val darkBg = darkText.copy(alpha = 0.18f)
+        return when (theme) {
+            WidgetUtils.THEME_DARK -> ColorProvider(darkText) to ColorProvider(darkBg)
+            WidgetUtils.THEME_LIGHT -> ColorProvider(lightText) to ColorProvider(lightBg)
+            WidgetUtils.THEME_BLUE, WidgetUtils.THEME_GREEN, WidgetUtils.THEME_WARM -> {
+                if (transparency < 50) ColorProvider(lightText) to ColorProvider(lightBg)
+                else ColorProvider(darkText) to ColorProvider(darkBg)
+            }
+            WidgetUtils.THEME_SYSTEM_INVERTED -> {
+                if (transparency > 75) {
+                    androidx.glance.color.ColorProvider(lightText, darkText) to
+                        androidx.glance.color.ColorProvider(lightBg, darkBg)
+                } else {
+                    androidx.glance.color.ColorProvider(darkText, lightText) to
+                        androidx.glance.color.ColorProvider(darkBg, lightBg)
+                }
+            }
+            else -> {
+                if (transparency < 75) {
+                    androidx.glance.color.ColorProvider(lightText, darkText) to
+                        androidx.glance.color.ColorProvider(lightBg, darkBg)
+                } else {
+                    ColorProvider(darkText) to ColorProvider(darkBg)
                 }
             }
         }

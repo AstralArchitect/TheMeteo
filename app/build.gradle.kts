@@ -31,7 +31,7 @@ android {
         applicationId = "fr.matthstudio.themeteo"
         minSdk = 26
         targetSdk = 37
-        versionCode = 833
+        versionCode = 834
         versionName = "3.1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -114,6 +114,14 @@ android {
         val protoKotlinDir = layout.buildDirectory.dir("generated/source/proto/$name/kotlin")
         addJavaSourceFoldersToModel(protoJavaDir.get().asFile)
         addJavaSourceFoldersToModel(protoKotlinDir.get().asFile)
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.hostTests[com.android.build.api.variant.HostTestBuilder.UNIT_TEST_TYPE]
+            ?.manifestPlaceholders
+            ?.put("MAPS_API_KEY", "")
     }
 }
 

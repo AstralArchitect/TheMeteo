@@ -470,6 +470,10 @@
     <!-- Medium-term confidence index -->
     <string name="confidence_index_title">Confidence Index</string>
     <string name="confidence_fraction">%1$d/5</string>
+    <string name="confidence_labeled_fraction">Confidence: %1$d/5</string>
+    <string name="precip_type_rain">Rain</string>
+    <string name="precip_type_snow">Snow</string>
+    <string name="gusts_short_label">Gust</string>
     <string name="confidence_level_5">Very high confidence</string>
     <string name="confidence_level_4">High confidence</string>
     <string name="confidence_level_3">Moderate confidence</string>

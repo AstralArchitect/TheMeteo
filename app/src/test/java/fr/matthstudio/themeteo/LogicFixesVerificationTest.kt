@@ -400,15 +400,15 @@ class LogicFixesVerificationTest {
     fun mediumTermConfidence_calmDayAndCloudLock() {
         val hours = listOf(1, 4, 7, 10, 13, 16, 19, 22)
 
-        // Calm day with cloud spread <= 30 pts -> 5/5
-        val calm = computeMediumTermConfidence(hours.map { mediumStep(hour = it, cloudP10 = 10, cloudTotal = 20, cloudP90 = 30) })
+        // Calm day with cloud spread <= 35 pts -> 5/5
+        val calm = computeMediumTermConfidence(hours.map { mediumStep(hour = it, cloudP10 = 10, cloudTotal = 25, cloudP90 = 45) })
         assertNotNull(calm)
         assertEquals(5, calm!!.score)
         assertTrue(calm.mainDrivers.isEmpty())
         assertFalse(calm.cloudBlocksMaxConfidence)
         assertEquals(ConfidenceVariableStatus.RELIABLE, calm.cloudStatus)
 
-        // Calm day with cloud spread > 30 pts -> capped at 4/5 with CLOUD_COVER driver
+        // Calm day with cloud spread > 35 pts -> capped at 4/5 with CLOUD_COVER driver
         val cloudy = computeMediumTermConfidence(hours.map { mediumStep(hour = it, cloudP10 = 5, cloudTotal = 50, cloudP90 = 95) })
         assertNotNull(cloudy)
         assertEquals(4, cloudy!!.score)
@@ -467,16 +467,62 @@ class LogicFixesVerificationTest {
         assertEquals(ConfidenceVariableStatus.UNCERTAIN, lowWindSpread!!.windStatus)
         assertTrue(lowWindSpread.score <= 2)
 
-        // 100..130 km/h (P50 = 115 km/h) -> MODERATE wind, score >= 4
+        // 100..130 km/h (P50 = 115 km/h) -> RELIABLE wind with relaxed storm thresholds, score >= 4
         val stormWindSpread = computeMediumTermConfidence(
             hours.map {
                 mediumStep(hour = it, windP10Kph = 100f, windP50Kph = 115f, windP90Kph = 130f, gustP10Kph = 100f, gustP50Kph = 115f, gustP90Kph = 130f)
             }
         )
         assertNotNull(stormWindSpread)
-        assertEquals(ConfidenceVariableStatus.MODERATE, stormWindSpread!!.windStatus)
+        assertEquals(ConfidenceVariableStatus.RELIABLE, stormWindSpread!!.windStatus)
         assertTrue(stormWindSpread.windScoreP75 < lowWindSpread.windScoreP75)
         assertTrue(stormWindSpread.score >= 4)
+
+        // Moderate divergence across core variables -> 3/5 (not prematurely collapsed to 1/5)
+        val moderate = computeMediumTermConfidence(
+            hours.map {
+                mediumStep(
+                    hour = it,
+                    tempP10 = 7.5f, tempP50 = 10f, tempP90 = 12.5f,
+                    pressureP10 = 1008f, pressureP90 = 1018f,
+                    windP10Kph = 10f, windP50Kph = 19f, windP90Kph = 28f,
+                    gustP10Kph = 15f, gustP50Kph = 27f, gustP90Kph = 39f
+                )
+            }
+        )
+        assertNotNull(moderate)
+        assertEquals(3, moderate!!.score)
+        assertEquals(ConfidenceVariableStatus.MODERATE, moderate.tempStatus)
+        assertEquals(ConfidenceVariableStatus.MODERATE, moderate.pressureStatus)
+
+        // One borderline uncertain variable (score = 2.0) with reliable others -> 3/5 (no cliff to 2/5)
+        val oneBorderlineUncertain = computeMediumTermConfidence(
+            hours.map {
+                mediumStep(
+                    hour = it,
+                    tempP10 = 8.5f, tempP50 = 10f, tempP90 = 11.5f, // spread 3.0 -> score 1.0
+                    pressureP10 = 1010f, pressureP90 = 1016f, // spread 6.0 -> score 1.0
+                    windP10Kph = 10f, windP50Kph = 20f, windP90Kph = 32f // spread 22.0 (high=22) -> score 2.0
+                )
+            }
+        )
+        assertNotNull(oneBorderlineUncertain)
+        assertEquals(ConfidenceVariableStatus.UNCERTAIN, oneBorderlineUncertain!!.windStatus)
+        assertEquals(3, oneBorderlineUncertain.score)
+        assertEquals(listOf(ConfidenceDriver.WIND), oneBorderlineUncertain.mainDrivers)
+
+        // Single severe variable with calm others -> 2/5 instead of 1/5
+        val singleSevere = computeMediumTermConfidence(
+            hours.map {
+                mediumStep(
+                    hour = it,
+                    tempP10 = 5f, tempP50 = 10f, tempP90 = 15f
+                )
+            }
+        )
+        assertNotNull(singleSevere)
+        assertEquals(2, singleSevere!!.score)
+        assertEquals(listOf(ConfidenceDriver.TEMPERATURE), singleSevere.mainDrivers)
 
         // Severe divergence across all core variables -> 1/5
         val severe = computeMediumTermConfidence(

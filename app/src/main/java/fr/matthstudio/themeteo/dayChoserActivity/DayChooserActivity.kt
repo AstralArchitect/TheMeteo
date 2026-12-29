@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.AccessTime
+import androidx.compose.material.icons.rounded.Air
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material3.Card
@@ -73,6 +74,7 @@ import fr.matthstudio.themeteo.R
 import fr.matthstudio.themeteo.TheMeteo
 import fr.matthstudio.themeteo.WeatherDataState
 import fr.matthstudio.themeteo.data.DailyForecastUI
+import fr.matthstudio.themeteo.data.WindUnit
 import fr.matthstudio.themeteo.data.resolvePrecipitationDisplay
 import fr.matthstudio.themeteo.ui.ConfidenceFractionBadge
 import fr.matthstudio.themeteo.data.ThemeMode
@@ -514,12 +516,6 @@ fun SingleDailyForecastCard(
                 text = dayReading.date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault()) + " " + dayReading.date.format(dateFormatter),
                 style = MaterialTheme.typography.labelLarge
             )
-            if (scenariosList.isNullOrEmpty() && !settings.expertMode && dayReading.confidenceScore != null) {
-                ConfidenceFractionBadge(
-                    score = dayReading.confidenceScore,
-                    modifier = Modifier.padding(top = 3.dp)
-                )
-            }
 
             if (!scenariosList.isNullOrEmpty()) {
                 // Affichage des scénarios à l'horizontale pour les jours long terme
@@ -617,8 +613,14 @@ fun SingleDailyForecastCard(
                 // Affichage classique pour les jours déterministes
                 val weatherWord = weatherCodeToSimpleWord(dayReading.wmoCode)
                 val precipDisplay = dayReading.resolvePrecipitationDisplay()
-                val rainColor = if (isDark) Color(0xFF64B5F6) else Color(0xFF356486)
-                val snowColor = if (isDark) Color(0xFFE3F2FD) else Color(0xFF455A64)
+                val rainColor = if (isDark) Color(0xFF64B5F6) else Color(0xFF1565C0)
+                val snowColor = if (isDark) Color(0xFFE3F2FD) else Color(0xFF37474F)
+                val windColor = if (isDark) Color(0xFF80CBC4) else Color(0xFF00695C)
+                val subtlePillBg = if (isDark) {
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.28f)
+                } else {
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.45f)
+                }
 
                 val tempText = buildAnnotatedString {
                     withStyle(
@@ -639,94 +641,236 @@ fun SingleDailyForecastCard(
                         append(UnitConverter.formatCompactTemperature(dayReading.minTemperature, settings.temperatureUnit, true))
                     }
                 }
-                val windText = buildAnnotatedString {
-                    withStyle(
-                        style = SpanStyle(
-                            fontWeight = FontWeight.Bold
-                        )
-                    ) {
-                        append(UnitConverter.formatWind(dayReading.maxWindSpeed, settings.windUnit, settings.roundToInt))
-                    }
+
+                val windKph = UnitConverter.convertWind(dayReading.maxWindSpeed, WindUnit.KPH)
+                val rawGustMs = if (dayReading.maxWindGust > dayReading.maxWindSpeed) dayReading.maxWindGust else dayReading.maxWindSpeed
+                val gustKph = UnitConverter.convertWind(rawGustMs, WindUnit.KPH)
+                val isWindy = gustKph >= 45f || windKph >= 30f
+                val windSymbol = when (settings.windUnit) {
+                    WindUnit.KPH -> "km/h"
+                    WindUnit.MPH -> "mph"
                 }
+                val windDisplayVal = UnitConverter.convertWind(dayReading.maxWindSpeed, settings.windUnit)
+                val gustDisplayVal = UnitConverter.convertWind(rawGustMs, settings.windUnit)
+                val windValStr = if (settings.roundToInt) {
+                    kotlin.math.round(windDisplayVal).toInt().toString()
+                } else {
+                    windDisplayVal.toSmartString()
+                }
+                val gustValStr = if (settings.roundToInt) {
+                    kotlin.math.round(gustDisplayVal).toInt().toString()
+                } else {
+                    gustDisplayVal.toSmartString()
+                }
+                val hasDistinctGust = dayReading.maxWindGust > 0f && gustValStr != windValStr && gustDisplayVal > windDisplayVal
+                val gustShortLabel = stringResource(R.string.gusts_short_label)
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                val hasRain = precipDisplay.rainMm != null
+                val hasSnow = precipDisplay.snowCm != null
+                val precipPillBg = when {
+                    hasRain && hasSnow -> rainColor.copy(alpha = if (isDark) 0.16f else 0.12f)
+                    hasSnow -> snowColor.copy(alpha = if (isDark) 0.16f else 0.12f)
+                    hasRain -> rainColor.copy(alpha = if (isDark) 0.16f else 0.12f)
+                    dayReading.precipitationProbability >= 20 -> subtlePillBg
+                    else -> Color.Transparent
+                }
+                val windPillBg = if (isWindy) {
+                    windColor.copy(alpha = if (isDark) 0.18f else 0.14f)
+                } else {
+                    subtlePillBg
+                }
+                val windTint = if (isWindy) windColor else MaterialTheme.colorScheme.onSurfaceVariant
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
-                    val animated = settings.enableAnimatedIcons && !isBatterySaverActive
-
-                    if (weatherWord != null) {
-                        LottieWeatherIcon(
-                            iconPath = getLottieIconPath(weatherWord, darkTheme = isDark),
-                            animate = animated,
-                            modifier = Modifier
-                                .size(110.dp)
-                                .padding(bottom = 4.dp)
-                        )
-                    }
-
-                    Column(
-                        horizontalAlignment = Alignment.End,
-                        verticalArrangement = Arrangement.Bottom
+                    // Upper row: Weather icon + Temperatures & Confidence badge
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        ResponsiveText(
-                            text = tempText,
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                        if (precipDisplay.rainMm != null) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.End
-                            ) {
-                                Icon(
-                                    Icons.Rounded.WaterDrop,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(14.dp),
-                                    tint = rainColor
-                                )
-                                Spacer(Modifier.width(2.dp))
-                                ResponsiveText(
-                                    text = "${precipDisplay.rainMm.toSmartString()} mm",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = rainColor
-                                )
+                        val animated = settings.enableAnimatedIcons && !isBatterySaverActive
+
+                        if (weatherWord != null) {
+                            LottieWeatherIcon(
+                                iconPath = getLottieIconPath(weatherWord, darkTheme = isDark),
+                                animate = animated,
+                                modifier = Modifier.size(88.dp)
+                            )
+                        } else {
+                            Spacer(Modifier.size(88.dp))
+                        }
+
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            ResponsiveText(
+                                text = tempText,
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            if (dayReading.confidenceScore != null) {
+                                ConfidenceFractionBadge(score = dayReading.confidenceScore)
                             }
                         }
-                        if (precipDisplay.snowCm != null) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.End
-                            ) {
-                                Icon(
-                                    Icons.Rounded.AcUnit,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(14.dp),
-                                    tint = snowColor
-                                )
-                                Spacer(Modifier.width(2.dp))
+                    }
+
+                    // Precipitation row (with explicit type)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(precipPillBg, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        when {
+                            hasRain && hasSnow -> {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.WaterDrop,
+                                        contentDescription = stringResource(R.string.precip_type_rain),
+                                        modifier = Modifier.size(14.dp),
+                                        tint = rainColor
+                                    )
+                                    ResponsiveText(
+                                        text = "${precipDisplay.rainMm.toSmartString()} mm",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = rainColor
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.AcUnit,
+                                        contentDescription = stringResource(R.string.precip_type_snow),
+                                        modifier = Modifier.size(14.dp),
+                                        tint = snowColor
+                                    )
+                                    ResponsiveText(
+                                        text = "${precipDisplay.snowCm.toSmartString()} cm",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = snowColor
+                                    )
+                                }
+                            }
+                            hasSnow -> {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.AcUnit,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                        tint = snowColor
+                                    )
+                                    ResponsiveText(
+                                        text = stringResource(R.string.precip_type_snow),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = snowColor
+                                    )
+                                }
                                 ResponsiveText(
                                     text = "${precipDisplay.snowCm.toSmartString()} cm",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = snowColor
                                 )
                             }
+                            hasRain -> {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.WaterDrop,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                        tint = rainColor
+                                    )
+                                    ResponsiveText(
+                                        text = stringResource(R.string.precip_type_rain),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = rainColor
+                                    )
+                                }
+                                ResponsiveText(
+                                    text = "${precipDisplay.rainMm.toSmartString()} mm",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = rainColor
+                                )
+                            }
+                            else -> {
+                                val probActive = dayReading.precipitationProbability >= 20
+                                val probColor = if (probActive) rainColor else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.WaterDrop,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(13.dp),
+                                        tint = probColor
+                                    )
+                                    ResponsiveText(
+                                        text = stringResource(R.string.precipitation_short_label),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = probColor
+                                    )
+                                }
+                                ResponsiveText(
+                                    text = "${dayReading.precipitationProbability}%",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (probActive) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = probColor
+                                )
+                            }
                         }
-                        if (precipDisplay.rainMm == null && precipDisplay.snowCm == null) {
+                    }
+
+                    // Wind & Gusts row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(windPillBg, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Air,
+                                contentDescription = stringResource(R.string.wind_speed),
+                                modifier = Modifier.size(14.dp),
+                                tint = windTint
+                            )
                             ResponsiveText(
-                                text = buildAnnotatedString {
-                                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                                        append("${dayReading.precipitationProbability}%")
-                                    }
-                                },
-                                style = MaterialTheme.typography.labelSmall
+                                text = if (hasDistinctGust) windValStr else "$windValStr $windSymbol",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (isWindy) windColor else MaterialTheme.colorScheme.onSurface
                             )
                         }
-                        ResponsiveText(
-                            text = windText,
-                            style = MaterialTheme.typography.labelSmall
-                        )
+                        if (hasDistinctGust) {
+                            ResponsiveText(
+                                text = "$gustShortLabel $gustValStr $windSymbol",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = windTint
+                            )
+                        }
                     }
                 }
             }

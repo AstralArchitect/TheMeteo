@@ -444,6 +444,10 @@
     <!-- Indice de confiance moyen terme -->
     <string name="confidence_index_title">Indice de confiance</string>
     <string name="confidence_fraction">%1$d/5</string>
+    <string name="confidence_labeled_fraction">Confiance : %1$d/5</string>
+    <string name="precip_type_rain">Pluie</string>
+    <string name="precip_type_snow">Neige</string>
+    <string name="gusts_short_label">Raf.</string>
     <string name="confidence_level_5">Confiance très élevée</string>
     <string name="confidence_level_4">Confiance élevée</string>
     <string name="confidence_level_3">Confiance moyenne</string>
