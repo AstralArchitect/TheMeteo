@@ -128,17 +128,14 @@ import com.google.accompanist.permissions.rememberMultiplePermissionsState
 import com.google.accompanist.permissions.rememberPermissionState
 import com.google.android.gms.maps.GoogleMap as GmsGoogleMap
 import com.google.android.gms.maps.GoogleMapOptions
-import com.google.android.gms.maps.model.BitmapDescriptorFactory
 import com.google.android.gms.maps.model.CameraPosition
 import com.google.android.gms.maps.model.LatLng
-import com.google.android.gms.maps.model.LatLngBounds
 import com.google.android.gms.maps.model.MapColorScheme
 import com.google.maps.android.compose.ComposeMapColorScheme
 import com.google.maps.android.compose.GoogleMap
-import com.google.maps.android.compose.GroundOverlay
-import com.google.maps.android.compose.GroundOverlayPosition
 import com.google.maps.android.compose.MapProperties
 import com.google.maps.android.compose.MapType
+import com.google.maps.android.compose.TileOverlay
 import com.google.maps.android.compose.rememberCameraPositionState
 import fr.matthstudio.themeteo.AppStateManager
 import fr.matthstudio.themeteo.BuildConfig
@@ -165,6 +162,7 @@ import fr.matthstudio.themeteo.dayGraphsActivity.GraphType
 import fr.matthstudio.themeteo.dayGraphsActivity.WeatherIconGraphGlobal
 import fr.matthstudio.themeteo.dayGraphsActivity.effectiveSnowfall
 import fr.matthstudio.themeteo.matchesLocation
+import fr.matthstudio.themeteo.rainMapActivity.RadarBitmapTileProvider
 import fr.matthstudio.themeteo.rainMapActivity.RadarPreviewData
 import fr.matthstudio.themeteo.utilClasses.FullSunData
 import fr.matthstudio.themeteo.utilClasses.PhaseType
@@ -1192,26 +1190,15 @@ fun MapPickerScreen(
                 val bounds = preview.bounds
                 val bitmap = preview.bitmap
                 if (!bitmap.isRecycled && bounds.north > bounds.south && bounds.east > bounds.west) {
-                    val radarDescriptor = remember(bitmap) {
-                        runCatching { BitmapDescriptorFactory.fromBitmap(bitmap) }.getOrNull()
+                    val tileProvider = remember(bitmap, bounds) {
+                        RadarBitmapTileProvider(bitmap = bitmap, bounds = bounds)
                     }
-                    val overlayPosition = remember(bounds) {
-                        GroundOverlayPosition.create(
-                            latLngBounds = LatLngBounds(
-                                LatLng(bounds.south, bounds.west),
-                                LatLng(bounds.north, bounds.east)
-                            )
-                        )
-                    }
-                    if (radarDescriptor != null) {
-                        GroundOverlay(
-                            position = overlayPosition,
-                            image = radarDescriptor,
-                            transparency = 0.2f,
-                            clickable = false,
-                            zIndex = 1f
-                        )
-                    }
+                    TileOverlay(
+                        tileProvider = tileProvider,
+                        fadeIn = true,
+                        transparency = 0.2f,
+                        zIndex = 1f
+                    )
                 }
             }
         }
