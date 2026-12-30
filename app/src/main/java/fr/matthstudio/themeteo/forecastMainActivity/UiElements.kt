@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -47,6 +48,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragHandle
@@ -55,10 +58,12 @@ import androidx.compose.material.icons.filled.House
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.Air
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.ExploreOff
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.Flood
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SevereCold
 import androidx.compose.material.icons.rounded.Terrain
 import androidx.compose.material.icons.rounded.Thermostat
@@ -71,6 +76,7 @@ import androidx.compose.material.icons.rounded.WbTwilight
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -80,6 +86,8 @@ import androidx.compose.material3.SheetState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -88,6 +96,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -111,10 +120,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLocale
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -126,6 +138,7 @@ import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.isGranted
 import com.google.accompanist.permissions.rememberMultiplePermissionsState
 import com.google.accompanist.permissions.rememberPermissionState
+import com.google.android.gms.maps.CameraUpdateFactory
 import com.google.android.gms.maps.GoogleMap as GmsGoogleMap
 import com.google.android.gms.maps.GoogleMapOptions
 import com.google.android.gms.maps.model.CameraPosition
@@ -139,6 +152,7 @@ import com.google.maps.android.compose.TileOverlay
 import com.google.maps.android.compose.rememberCameraPositionState
 import fr.matthstudio.themeteo.AppStateManager
 import fr.matthstudio.themeteo.BuildConfig
+import fr.matthstudio.themeteo.GeocodingResult
 import fr.matthstudio.themeteo.SearchState
 import fr.matthstudio.themeteo.LocationIdentifier
 import fr.matthstudio.themeteo.R
@@ -172,6 +186,7 @@ import fr.matthstudio.themeteo.widget.DailyWeatherWidget
 import fr.matthstudio.themeteo.widget.TodayTomorrowWeatherWidget
 import fr.matthstudio.themeteo.widget.WeatherWidget
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -1144,8 +1159,18 @@ fun MapPickerScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val networkErrorText = stringResource(R.string.network_error)
     val mapProperties = remember { MapProperties(mapType = MapType.TERRAIN) }
     var fetchedRadarPreview by remember { mutableStateOf<RadarPreviewData?>(null) }
+
+    var searchQuery by remember { mutableStateOf("") }
+    var searchState by remember { mutableStateOf<SearchState>(SearchState.Idle) }
+    var showSuggestions by remember { mutableStateOf(false) }
+    var lastQueryToSkip by remember { mutableStateOf<String?>(null) }
+    var immediateSearch by remember { mutableStateOf(false) }
+    var searchTrigger by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(initialRadarPreview) {
         if (initialRadarPreview == null && fetchedRadarPreview == null && BuildConfig.BUILD_TYPE != "foss") {
@@ -1157,6 +1182,36 @@ fun MapPickerScreen(
             } catch (e: Exception) {
                 Log.w("MapPickerScreen", "Failed to load latest radar preview: ${e.message}")
             }
+        }
+    }
+
+    LaunchedEffect(searchQuery, searchTrigger) {
+        val skipped = lastQueryToSkip
+        if (skipped != null && searchQuery == skipped) {
+            lastQueryToSkip = null
+            return@LaunchedEffect
+        }
+        lastQueryToSkip = null
+
+        val trimmed = searchQuery.trim()
+        if (trimmed.length < 2) {
+            immediateSearch = false
+            searchState = SearchState.Idle
+            return@LaunchedEffect
+        }
+
+        val shouldDebounce = !immediateSearch
+        immediateSearch = false
+        if (shouldDebounce) {
+            delay(300L)
+        }
+
+        searchState = SearchState.Loading
+        val results = weatherService.searchCity(trimmed)
+        searchState = when {
+            results == null -> SearchState.Error(networkErrorText)
+            results.isEmpty() -> SearchState.Empty
+            else -> SearchState.Success(results)
         }
     }
 
@@ -1173,6 +1228,26 @@ fun MapPickerScreen(
         )
     }
 
+    val jumpToCity: (GeocodingResult) -> Unit = { result ->
+        lastQueryToSkip = if (searchQuery != result.name) result.name else null
+        searchQuery = result.name
+        showSuggestions = false
+        searchState = SearchState.Idle
+        focusManager.clearFocus()
+        keyboardController?.hide()
+        scope.launch {
+            cameraPositionState.animate(
+                update = CameraUpdateFactory.newLatLngZoom(
+                    LatLng(result.latitude, result.longitude),
+                    11f
+                ),
+                durationMs = 600
+            )
+        }
+    }
+
+    val isDarkTheme = isSystemInDarkTheme()
+
     Box(modifier = Modifier.fillMaxSize()) {
         GoogleMap(
             modifier = Modifier.fillMaxSize(),
@@ -1180,11 +1255,16 @@ fun MapPickerScreen(
             googleMapOptionsFactory = {
                 GoogleMapOptions()
                     .mapType(GmsGoogleMap.MAP_TYPE_TERRAIN)
-                    .mapColorScheme(MapColorScheme.DARK)
-                    .backgroundColor(0xFF121212.toInt())
+                    .mapColorScheme(MapColorScheme.FOLLOW_SYSTEM)
+                    .backgroundColor(if (isDarkTheme) 0xFF121212.toInt() else 0xFFFFFFFF.toInt())
             },
             properties = mapProperties,
-            mapColorScheme = ComposeMapColorScheme.DARK
+            mapColorScheme = ComposeMapColorScheme.FOLLOW_SYSTEM,
+            onMapClick = {
+                showSuggestions = false
+                focusManager.clearFocus()
+                keyboardController?.hide()
+            }
         ) {
             radarPreview?.let { preview ->
                 val bounds = preview.bounds
@@ -1203,24 +1283,188 @@ fun MapPickerScreen(
             }
         }
 
-        radarPreview?.let { preview ->
-            val locale = LocalLocale.current.platformLocale
-            val timeStr = remember(preview.timestamp, locale) {
-                SimpleDateFormat("HH:mm", locale).format(Date(preview.timestamp * 1000L))
-            }
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .padding(12.dp)
+        ) {
             Surface(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(12.dp),
+                modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
-                color = Color(0xCC121212)
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                shadowElevation = 4.dp
             ) {
-                Text(
-                    text = stringResource(R.string.map_picker_radar_badge, timeStr),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                TextField(
+                    value = searchQuery,
+                    onValueChange = { newValue ->
+                        searchQuery = newValue
+                        showSuggestions = newValue.trim().length >= 2
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text(stringResource(R.string.search_city)) },
+                    singleLine = true,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null
+                        )
+                    },
+                    trailingIcon = {
+                        if (searchState is SearchState.Loading && showSuggestions) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else if (searchQuery.isNotEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    lastQueryToSkip = null
+                                    searchQuery = ""
+                                    searchState = SearchState.Idle
+                                    showSuggestions = false
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = stringResource(R.string.close)
+                                )
+                            }
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(
+                        onSearch = {
+                            val currentState = searchState
+                            if (currentState is SearchState.Success && currentState.results.isNotEmpty()) {
+                                jumpToCity(currentState.results.first())
+                            } else if (searchQuery.trim().length >= 2) {
+                                showSuggestions = true
+                                immediateSearch = true
+                                searchTrigger++
+                            }
+                        }
+                    ),
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        disabledContainerColor = Color.Transparent,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                        disabledIndicatorColor = Color.Transparent
+                    )
                 )
+            }
+
+            if (showSuggestions && searchQuery.trim().length >= 2 && searchState !is SearchState.Idle) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                    shadowElevation = 6.dp
+                ) {
+                    when (val state = searchState) {
+                        is SearchState.Loading -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(24.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            }
+                        }
+                        is SearchState.Success -> {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 220.dp)
+                            ) {
+                                items(state.results.size) { index ->
+                                    val result = state.results[index]
+                                    val countryName = result.country ?: result.countryCode
+                                    val regionName = result.region?.takeIf {
+                                        it.isNotBlank() && !it.equals(result.name, ignoreCase = true)
+                                    }
+                                    val displayName = listOfNotNull(
+                                        result.name,
+                                        regionName,
+                                        countryName?.takeIf { it.isNotBlank() }
+                                    ).joinToString(", ")
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { jumpToCity(result) }
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.LocationOn,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Text(
+                                            text = displayName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (index < state.results.lastIndex) {
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(horizontal = 16.dp),
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        is SearchState.Empty -> {
+                            Text(
+                                text = stringResource(R.string.no_results),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(16.dp)
+                            )
+                        }
+                        is SearchState.Error -> {
+                            Text(
+                                text = state.message,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(16.dp)
+                            )
+                        }
+                        is SearchState.Idle -> {}
+                    }
+                }
+            } else {
+                radarPreview?.let { preview ->
+                    val locale = LocalLocale.current.platformLocale
+                    val timeStr = remember(preview.timestamp, locale) {
+                        SimpleDateFormat("HH:mm", locale).format(Date(preview.timestamp * 1000L))
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xCC121212)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.map_picker_radar_badge, timeStr),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
             }
         }
 

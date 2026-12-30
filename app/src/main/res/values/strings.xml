@@ -507,4 +507,5 @@
 
     <!-- Google Maps -->
     <string name="map_picker_radar_badge">Radar: %1$s</string>
+    <string name="network_error">Network error</string>
 </resources>
