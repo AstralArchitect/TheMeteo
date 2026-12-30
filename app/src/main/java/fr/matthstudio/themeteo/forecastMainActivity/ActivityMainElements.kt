@@ -106,7 +106,7 @@ import fr.matthstudio.themeteo.utilClasses.PollenUI
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
 import fr.matthstudio.themeteo.utilClasses.toPrecipString
 import java.time.ZoneId
-import fr.matthstudio.themeteo.utilClasses.toSmartString
+import fr.matthstudio.themeteo.utilClasses.toDailyPrecipString
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -1292,7 +1292,7 @@ fun DailyForecastCard(
                                     )
 
                                     val percentage = dayReading.precipitationProbability
-                                    val sum = dayReading.precipitationSum.toSmartString()
+                                    val sum = dayReading.precipitationSum.toDailyPrecipString()
 
                                     Text(
                                         text = if (dayReading.precipitationSum > 0f) "$sum mm / $percentage%" else "$percentage%",

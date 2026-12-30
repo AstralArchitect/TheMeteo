@@ -1101,6 +1101,8 @@ fun MediumTermTripleLineGraph(
     val maxVal = if (valueRange != null) max(valueRange.endInclusive, max) else max
     val range = (maxVal - minVal).coerceAtLeast(1.5f)
 
+    val effectiveHeight = if (isExpertMode && contentHeight < 168.dp) 168.dp else contentHeight
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1109,11 +1111,11 @@ fun MediumTermTripleLineGraph(
         Canvas(
             modifier = Modifier
                 .width(contentWidth)
-                .height(contentHeight)
+                .height(effectiveHeight)
         ) {
             val xPadding = 20.dp.toPx()
-            val yPaddingTop = 26.dp.toPx()
-            val yPaddingBottom = (if (isExpertMode) 38.dp else 28.dp).toPx()
+            val yPaddingTop = (if (isExpertMode) 46.dp else 26.dp).toPx()
+            val yPaddingBottom = (if (isExpertMode) 44.dp else 28.dp).toPx()
             val xStep = (size.width - 2 * xPadding) / (steps.size - 1).coerceAtLeast(1)
             val yScale = (size.height - (yPaddingTop + yPaddingBottom)) / range
 
@@ -1197,15 +1199,12 @@ fun MediumTermTripleLineGraph(
             val p50TextPx = 17.dp.toPx()
             val sideTextPx = 13.dp.toPx()
             val dateTextPx = 17.dp.toPx()
-            val minYGap = 15.dp.toPx()
-            val y90Offset = 5.dp.toPx()
+            val y90Offset = 6.dp.toPx()
             val y50Offset = 6.dp.toPx()
-            val y10Offset = 14.dp.toPx()
+            val labelVerticalPad = 4.dp.toPx()
             val timeBaselineY = size.height - 6.dp.toPx()
             val dotRadiusP50 = 2.5.dp.toPx()
             val dotRadiusSide = 1.8.dp.toPx()
-            val sideTopFloor = sideTextPx + 2.dp.toPx()
-            val p50TopFloor = p50TextPx + 2.dp.toPx()
 
             drawIntoCanvas { canvas ->
                 val p50Paint = Paint().apply {
@@ -1236,6 +1235,35 @@ fun MediumTermTripleLineGraph(
                     isAntiAlias = true
                 }
 
+                val numericSample = "-0123456789.,"
+                val p90Bounds = android.graphics.Rect().also { p90Paint.getTextBounds(numericSample, 0, numericSample.length, it) }
+                val p50Bounds = android.graphics.Rect().also { p50Paint.getTextBounds(numericSample, 0, numericSample.length, it) }
+                val p10Bounds = android.graphics.Rect().also { p10Paint.getTextBounds(numericSample, 0, numericSample.length, it) }
+                val dateBounds = android.graphics.Rect().also { datePaint.getTextBounds("00h", 0, 3, it) }
+
+                val p90Ascent = max(-p90Bounds.top, 0).toFloat()
+                val p90Descent = max(p90Bounds.bottom, 0).toFloat()
+                val p50Ascent = max(-p50Bounds.top, 0).toFloat()
+                val p50Descent = max(p50Bounds.bottom, 0).toFloat()
+                val p10Ascent = max(-p10Bounds.top, 0).toFloat()
+                val dateAscent = max(-dateBounds.top, 0).toFloat()
+
+                val minGap50Above90 = p50Descent + p90Ascent + 1.5.dp.toPx()
+                val minGap90To10 = p90Descent + p10Ascent + labelVerticalPad
+                val y10Offset = p10Ascent + 5.dp.toPx()
+
+                val p50TopFloor = p50Ascent + 2.dp.toPx()
+                val bottomCeiling = (timeBaselineY - dateAscent - 5.dp.toPx()).coerceAtLeast(
+                    p50TopFloor + minGap50Above90 + minGap90To10
+                )
+
+                val roundToInt = userSettingsState?.roundToInt ?: true
+                fun formatPoint(v: Float): String = when {
+                    roundToInt -> v.roundToInt().let { if (it == 0) 0 else it }.toString()
+                    isTemperature -> UnitConverter.formatHalfStepValue(v)
+                    else -> v.toSmartString()
+                }
+
                 steps.forEachIndexed { i, step ->
                     val x = xPadding + i * xStep
                     val y10 = getY(p10s[i])
@@ -1250,29 +1278,40 @@ fun MediumTermTripleLineGraph(
                         drawCircle(p10Color, radius = dotRadiusSide, center = Offset(x, y10))
                     }
 
-                    val y90Text = (y90 - y90Offset).coerceAtLeast(sideTopFloor)
-                    var y50Text = y50 - y50Offset
-                    if (isExpertMode && y50Text < y90Text + minYGap) {
-                        y50Text = y90Text + minYGap
-                    }
-                    y50Text = y50Text.coerceAtLeast(p50TopFloor)
-                    var y10Text = y10 + y10Offset
-                    if (y10Text < y50Text + minYGap) {
-                        y10Text = y50Text + minYGap
-                    }
+                    if (isExpertMode) {
+                        // Comme avant 1da989b : P90 près de sa courbe, P50 toujours au-dessus de P90, P10 en dessous
+                        var y90Text = y90 - y90Offset
+                        var y50Text = minOf(y50 - y50Offset, y90Text - minGap50Above90)
+                        var y10Text = maxOf(y10 + y10Offset, y90Text + minGap90To10)
 
-                    val roundToInt = userSettingsState?.roundToInt ?: true
-                    fun formatPoint(v: Float): String = when {
-                        roundToInt -> v.roundToInt().let { if (it == 0) 0 else it }.toString()
-                        isTemperature -> UnitConverter.formatHalfStepValue(v)
-                        else -> v.toSmartString()
-                    }
-                    if (isExpertMode) {
+                        // Passe haut -> bas : évite tout dépassement en haut et tout chevauchement
+                        if (y50Text < p50TopFloor) {
+                            y50Text = p50TopFloor
+                        }
+                        if (y90Text < y50Text + minGap50Above90) {
+                            y90Text = y50Text + minGap50Above90
+                        }
+                        if (y10Text < y90Text + minGap90To10) {
+                            y10Text = y90Text + minGap90To10
+                        }
+
+                        // Passe bas -> haut : évite tout chevauchement avec l'heure en bas
+                        if (y10Text > bottomCeiling) {
+                            y10Text = bottomCeiling
+                        }
+                        if (y90Text > y10Text - minGap90To10) {
+                            y90Text = y10Text - minGap90To10
+                        }
+                        if (y50Text > y90Text - minGap50Above90) {
+                            y50Text = y90Text - minGap50Above90
+                        }
+
                         canvas.nativeCanvas.drawText(formatPoint(p90s[i]), x, y90Text, p90Paint)
-                    }
-                    canvas.nativeCanvas.drawText(formatPoint(p50s[i]), x, y50Text, p50Paint)
-                    if (isExpertMode) {
+                        canvas.nativeCanvas.drawText(formatPoint(p50s[i]), x, y50Text, p50Paint)
                         canvas.nativeCanvas.drawText(formatPoint(p10s[i]), x, y10Text, p10Paint)
+                    } else {
+                        val y50Text = (y50 - y50Offset).coerceAtLeast(p50TopFloor)
+                        canvas.nativeCanvas.drawText(formatPoint(p50s[i]), x, y50Text, p50Paint)
                     }
 
                     val timeLabel = step.time.format(DateTimeFormatter.ofPattern("HH'h'"))

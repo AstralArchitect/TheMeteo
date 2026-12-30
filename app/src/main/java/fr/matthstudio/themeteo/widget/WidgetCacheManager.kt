@@ -261,7 +261,7 @@ class WidgetCacheManager(private val context: Context) {
                 val newMultiDayUpdated = if (includeMultiDay) {
                     nowEpoch
                 } else {
-                    if (sameCoords && isSameDay) current.lastMultiDayUpdatedEpochSeconds ?: 0L else 0L
+                    if (sameCoords && isSameDay) current.lastMultiDayUpdatedEpochSeconds else 0L
                 }
                 val newData = WidgetWeatherData(
                     hourly = finalHourly,

@@ -97,6 +97,7 @@ import fr.matthstudio.themeteo.forecastMainActivity.getLottieIconPath
 import fr.matthstudio.themeteo.ui.TheMeteoBlurHost
 import fr.matthstudio.themeteo.ui.theme.TheMeteoTheme
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
+import fr.matthstudio.themeteo.utilClasses.toDailyPrecipString
 import fr.matthstudio.themeteo.utilClasses.toPrecipString
 import fr.matthstudio.themeteo.widget.DailyWeatherWidget
 import fr.matthstudio.themeteo.widget.TodayTomorrowWeatherWidget
@@ -1185,7 +1186,7 @@ fun TodayTomorrowPreviewCard(
                     minStr = tMin,
                     highlightMax = true,
                     highlightMin = false,
-                    rainStr = "${1.8f.toPrecipString()} mm",
+                    rainStr = "${1.8f.toDailyPrecipString()} mm",
                     windStr = todayWindStr,
                     sunStr = "07:55–17:15",
                     cardBg = todayCardBg,
@@ -1202,7 +1203,7 @@ fun TodayTomorrowPreviewCard(
                     minStr = tmrwMin,
                     highlightMax = false,
                     highlightMin = true,
-                    rainStr = "${4.8f.toPrecipString()} mm",
+                    rainStr = "${4.8f.toDailyPrecipString()} mm",
                     windStr = tmrwWindStr,
                     sunStr = "07:57–17:14",
                     cardBg = tomorrowCardBg,

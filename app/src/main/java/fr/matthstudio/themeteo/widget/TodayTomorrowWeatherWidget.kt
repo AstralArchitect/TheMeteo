@@ -66,6 +66,7 @@ import fr.matthstudio.themeteo.data.WindUnit
 import fr.matthstudio.themeteo.forecastMainActivity.SimpleWeatherWord
 import fr.matthstudio.themeteo.forecastMainActivity.weatherCodeToSimpleWord
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
+import fr.matthstudio.themeteo.utilClasses.toDailyPrecipString
 import fr.matthstudio.themeteo.utilClasses.toPrecipString
 import fr.matthstudio.themeteo.utilsActivities.LauncherActivity
 import fr.matthstudio.themeteo.widget.WidgetUtils.withAlpha
@@ -741,7 +742,7 @@ class TodayTomorrowWeatherWidget : GlanceAppWidget() {
         val rainMmVal = daily?.precipitationSum ?: 0f
         val rainProb = daily?.precipitationProbability ?: 0
         val rainText = if (rainMmVal >= .1f) {
-            "${rainMmVal.toPrecipString()} mm"
+            "${rainMmVal.toDailyPrecipString()} mm"
         } else {
             "$rainProb%"
         }

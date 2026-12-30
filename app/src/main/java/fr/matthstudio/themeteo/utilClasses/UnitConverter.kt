@@ -244,3 +244,20 @@ fun Number.toPrecipString(): String {
     }
     return UnitConverter.formatValue(v)
 }
+
+/**
+ * Formate un cumul journalier de précipitations (pluie en mm ou neige en cm) :
+ * - > 2 : arrondi à l'entier le plus proche
+ * - <= 2 : formatage standard à 1 décimale
+ */
+fun Number.toDailyPrecipString(): String {
+    val v = this.toDouble()
+    if (!v.isFinite()) {
+        return "--"
+    }
+    return if (v > 2.0) {
+        v.roundToInt().toString()
+    } else {
+        UnitConverter.formatValue(v)
+    }
+}

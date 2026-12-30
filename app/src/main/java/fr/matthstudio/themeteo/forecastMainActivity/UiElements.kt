@@ -181,6 +181,7 @@ import fr.matthstudio.themeteo.rainMapActivity.RadarPreviewData
 import fr.matthstudio.themeteo.utilClasses.FullSunData
 import fr.matthstudio.themeteo.utilClasses.PhaseType
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
+import fr.matthstudio.themeteo.utilClasses.toDailyPrecipString
 import fr.matthstudio.themeteo.utilClasses.toSmartString
 import fr.matthstudio.themeteo.widget.DailyWeatherWidget
 import fr.matthstudio.themeteo.widget.TodayTomorrowWeatherWidget
@@ -540,7 +541,7 @@ fun DailyForecastRow(
                             )
                             Spacer(Modifier.width(2.dp))
                             ResponsiveText(
-                                text = "${precipDisplay.rainMm.toSmartString()}mm",
+                                text = "${precipDisplay.rainMm.toDailyPrecipString()}mm",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = rainColor
                             )
@@ -554,7 +555,7 @@ fun DailyForecastRow(
                             )
                             Spacer(Modifier.width(2.dp))
                             ResponsiveText(
-                                text = "${precipDisplay.snowCm.toSmartString()}cm",
+                                text = "${precipDisplay.snowCm.toDailyPrecipString()}cm",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = snowColor
                             )
@@ -577,7 +578,7 @@ fun DailyForecastRow(
                         )
                         Spacer(Modifier.width(2.dp))
                         ResponsiveText(
-                            text = "${precipDisplay.snowCm.toSmartString()}cm",
+                            text = "${precipDisplay.snowCm.toDailyPrecipString()}cm",
                             style = MaterialTheme.typography.labelMedium,
                             color = snowColor
                         )
@@ -599,7 +600,7 @@ fun DailyForecastRow(
                         )
                         Spacer(Modifier.width(2.dp))
                         ResponsiveText(
-                            text = if (precipDisplay.rainMm != null) "${precipDisplay.rainMm.toSmartString()}mm"
+                            text = if (precipDisplay.rainMm != null) "${precipDisplay.rainMm.toDailyPrecipString()}mm"
                             else "${dayReading.precipitationProbability.toSmartString()}%",
                             style = MaterialTheme.typography.labelMedium,
                             color = rainColor
@@ -1276,7 +1277,7 @@ fun MapPickerScreen(
                     TileOverlay(
                         tileProvider = tileProvider,
                         fadeIn = true,
-                        transparency = 0.2f,
+                        transparency = 0.5f,
                         zIndex = 1f
                     )
                 }

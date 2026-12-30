@@ -67,7 +67,7 @@ import fr.matthstudio.themeteo.forecastMainActivity.SimpleWeatherWord
 import fr.matthstudio.themeteo.forecastMainActivity.weatherCodeToSimpleWord
 import fr.matthstudio.themeteo.ui.confidenceScoreColor
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
-import fr.matthstudio.themeteo.utilClasses.toSmartString
+import fr.matthstudio.themeteo.utilClasses.toDailyPrecipString
 import fr.matthstudio.themeteo.utilsActivities.LauncherActivity
 import fr.matthstudio.themeteo.widget.WidgetUtils.withAlpha
 import kotlinx.coroutines.flow.first
@@ -527,7 +527,7 @@ class DailyWeatherWidget : GlanceAppWidget() {
 
         val hasRain = day.precipitationSum >= 0.1f || day.precipitationProbability >= 20
         val rainText = if (day.precipitationSum >= 0.1f) {
-            "${day.precipitationSum.toSmartString()} mm"
+            "${day.precipitationSum.toDailyPrecipString()} mm"
         } else {
             "${day.precipitationProbability}%"
         }

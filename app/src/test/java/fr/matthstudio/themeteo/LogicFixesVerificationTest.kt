@@ -23,6 +23,8 @@ import fr.matthstudio.themeteo.utilClasses.IndexInfo
 import fr.matthstudio.themeteo.utilClasses.MapUtils
 import fr.matthstudio.themeteo.utilClasses.MoonCalculator
 import fr.matthstudio.themeteo.utilClasses.PollenColor
+import fr.matthstudio.themeteo.utilClasses.toDailyPrecipString
+import java.text.DecimalFormatSymbols
 import fr.matthstudio.themeteo.utilClasses.PollenResponse
 import fr.matthstudio.themeteo.utilClasses.PollenTypeInfo
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
@@ -341,6 +343,21 @@ class LogicFixesVerificationTest {
         val tinyMixSnow = daily(precip = 0.12f, rain = 0.05f, snow = 0.07f).resolvePrecipitationDisplay()
         assertNull(tinyMixSnow.rainMm)
         assertEquals(0.12f, tinyMixSnow.snowCm!!, 0.001f)
+    }
+
+    @Test
+    fun dailyPrecipString_roundsAboveTwoMillimeters() {
+        val sep = DecimalFormatSymbols.getInstance(Locale.getDefault()).decimalSeparator
+        assertEquals("0", 0f.toDailyPrecipString())
+        assertEquals("0${sep}1", 0.1f.toDailyPrecipString())
+        assertEquals("1${sep}4", 1.4f.toDailyPrecipString())
+        assertEquals("2", 2.0f.toDailyPrecipString())
+        assertEquals("2", 2.04f.toDailyPrecipString())
+        assertEquals("2", 2.4f.toDailyPrecipString())
+        assertEquals("3", 2.5f.toDailyPrecipString())
+        assertEquals("13", 12.7f.toDailyPrecipString())
+        assertEquals("--", Float.NaN.toDailyPrecipString())
+        assertEquals("--", Float.POSITIVE_INFINITY.toDailyPrecipString())
     }
 
     private fun mediumStep(

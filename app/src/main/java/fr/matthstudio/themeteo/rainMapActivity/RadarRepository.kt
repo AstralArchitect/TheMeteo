@@ -99,7 +99,7 @@ class RadarRepository(private val appContext: Context) {
     ): List<RadarFile> {
         val formatter = DateTimeFormatter.ofPattern("yyyyMMddHHmm")
 
-        var latestTime = currentTime.minusMinutes(4)
+        var latestTime = currentTime.minusMinutes(3)
         val roundedMinute = (latestTime.minute / 15) * 15
         latestTime = latestTime.withMinute(roundedMinute).withSecond(0).withNano(0)
 

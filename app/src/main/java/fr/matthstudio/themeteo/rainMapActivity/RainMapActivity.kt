@@ -331,7 +331,7 @@ fun RainMapContent(
 
         // 1. Configurer les calques radar, masque d'écran et contour
         radarOverlay.setPosition(GeoPoint(bounds.north, bounds.west), GeoPoint(bounds.south, bounds.east))
-        radarOverlay.setTransparency(0.2f)
+        radarOverlay.setTransparency(0.3f)
         if (!map.overlays.contains(radarOverlay)) {
             map.overlays.add(0, radarOverlay)
         }

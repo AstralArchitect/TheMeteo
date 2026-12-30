@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -50,7 +51,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,7 +59,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
@@ -74,12 +73,10 @@ import fr.matthstudio.themeteo.R
 import fr.matthstudio.themeteo.TheMeteo
 import fr.matthstudio.themeteo.WeatherDataState
 import fr.matthstudio.themeteo.data.DailyForecastUI
+import fr.matthstudio.themeteo.data.ThemeMode
 import fr.matthstudio.themeteo.data.WindUnit
 import fr.matthstudio.themeteo.data.resolvePrecipitationDisplay
-import fr.matthstudio.themeteo.ui.ConfidenceFractionBadge
-import fr.matthstudio.themeteo.data.ThemeMode
 import fr.matthstudio.themeteo.dayGraphsActivity.DayGraphsActivity
-import fr.matthstudio.themeteo.utilClasses.toSmartString
 import fr.matthstudio.themeteo.forecastMainActivity.ForecastMainActivity
 import fr.matthstudio.themeteo.forecastMainActivity.LocationManagementSheet
 import fr.matthstudio.themeteo.forecastMainActivity.LottieWeatherIcon
@@ -88,8 +85,8 @@ import fr.matthstudio.themeteo.forecastMainActivity.ResponsiveText
 import fr.matthstudio.themeteo.forecastMainActivity.SimpleWeatherWord
 import fr.matthstudio.themeteo.forecastMainActivity.getLottieIconPath
 import fr.matthstudio.themeteo.forecastMainActivity.weatherCodeToSimpleWord
-import androidx.compose.foundation.layout.PaddingValues
 import fr.matthstudio.themeteo.ui.BindSheetBlur
+import fr.matthstudio.themeteo.ui.ConfidenceFractionBadge
 import fr.matthstudio.themeteo.ui.TheMeteoBlurHost
 import fr.matthstudio.themeteo.ui.TheMeteoDialog
 import fr.matthstudio.themeteo.ui.theme.LocalSeasonalTheme
@@ -97,9 +94,10 @@ import fr.matthstudio.themeteo.ui.theme.SeasonalCardOverlay
 import fr.matthstudio.themeteo.ui.theme.SeasonalTopGarland
 import fr.matthstudio.themeteo.ui.theme.TheMeteoTheme
 import fr.matthstudio.themeteo.utilClasses.UnitConverter
+import fr.matthstudio.themeteo.utilClasses.toDailyPrecipString
+import fr.matthstudio.themeteo.utilClasses.toSmartString
 import fr.matthstudio.themeteo.utilsActivities.SettingsActivity
 import fr.matthstudio.themeteo.widget.WidgetUtils
-import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
@@ -144,7 +142,7 @@ class DayChooserActivity : ComponentActivity() {
             val currentWmo by weatherViewModel.currentWmo.collectAsState()
 
             TheMeteoTheme(
-                themeMode = userSettings.themeMode ?: ThemeMode.FIXED,
+                themeMode = userSettings.themeMode,
                 currentWmoCode = currentWmo,
                 isNight = isNight
             ) {
@@ -741,7 +739,7 @@ fun SingleDailyForecastCard(
                                         tint = rainColor
                                     )
                                     ResponsiveText(
-                                        text = "${precipDisplay.rainMm.toSmartString()} mm",
+                                        text = "${precipDisplay.rainMm.toDailyPrecipString()} mm",
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                         color = rainColor
                                     )
@@ -757,7 +755,7 @@ fun SingleDailyForecastCard(
                                         tint = snowColor
                                     )
                                     ResponsiveText(
-                                        text = "${precipDisplay.snowCm.toSmartString()} cm",
+                                        text = "${precipDisplay.snowCm.toDailyPrecipString()} cm",
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                         color = snowColor
                                     )
@@ -781,7 +779,7 @@ fun SingleDailyForecastCard(
                                     )
                                 }
                                 ResponsiveText(
-                                    text = "${precipDisplay.snowCm.toSmartString()} cm",
+                                    text = "${precipDisplay.snowCm.toDailyPrecipString()} cm",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = snowColor
                                 )
@@ -804,7 +802,7 @@ fun SingleDailyForecastCard(
                                     )
                                 }
                                 ResponsiveText(
-                                    text = "${precipDisplay.rainMm.toSmartString()} mm",
+                                    text = "${precipDisplay.rainMm.toDailyPrecipString()} mm",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = rainColor
                                 )
