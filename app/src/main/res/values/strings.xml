@@ -508,4 +508,8 @@
     <!-- Google Maps -->
     <string name="map_picker_radar_badge">Radar: %1$s</string>
     <string name="network_error">Network error</string>
+    <string name="map_layers_button">Map layers</string>
+    <string name="map_layer_terrain">Terrain</string>
+    <string name="map_layer_normal">Map</string>
+    <string name="map_layer_satellite">Satellite</string>
 </resources>

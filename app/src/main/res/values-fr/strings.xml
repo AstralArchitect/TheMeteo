@@ -482,4 +482,8 @@
     <!-- Google Maps -->
     <string name="map_picker_radar_badge">Radar : %1$s</string>
     <string name="network_error">Erreur réseau</string>
+    <string name="map_layers_button">Calques de carte</string>
+    <string name="map_layer_terrain">Terrain</string>
+    <string name="map_layer_normal">Plan</string>
+    <string name="map_layer_satellite">Satellite</string>
 </resources>
