@@ -281,15 +281,16 @@ fun weatherCodeToSimpleWord(code: Int?): SimpleWeatherWord? {
         64, 65 -> SimpleWeatherWord.RAINY2       // Pluie forte continue
         66, 67 -> SimpleWeatherWord.RAINY2       // Pluie congelante
         68, 69 -> SimpleWeatherWord.SNOWY_MIX    // Pluie et neige mêlées
-        70, 71 -> SimpleWeatherWord.SNOWY1            // Light Snow
-        72, 73 -> SimpleWeatherWord.SNOWY2            // Snow
-        74, 75 -> SimpleWeatherWord.SNOWY3            // Heavy Snow
-        in 76..79 -> SimpleWeatherWord.SNOWY_MIX // Snow Grains
-        80 -> SimpleWeatherWord.RAIN_SHOWER1     // Averse faible
-        81 -> SimpleWeatherWord.RAIN_SHOWER1     // Averse modérée
-        82 -> SimpleWeatherWord.RAIN_SHOWER2     // Forte averse / grain
-        83, 84 -> SimpleWeatherWord.SNOWY_MIX         // Rain and snow mixed showers
-        85, 86 -> SimpleWeatherWord.SNOWY3            // Snow showers
+        70, 71 -> SimpleWeatherWord.SNOWY1            // Neige continue faible (intermittente/continue)
+        72, 73 -> SimpleWeatherWord.SNOWY2            // Neige continue modérée (intermittente/continue)
+        74, 75 -> SimpleWeatherWord.SNOWY3            // Neige continue forte (intermittente/continue)
+        in 76..79 -> SimpleWeatherWord.SNOWY_MIX      // Cristaux de glace / neige en grains / grésil
+        80 -> SimpleWeatherWord.RAIN_SHOWER1          // Averse de pluie faible
+        81 -> SimpleWeatherWord.RAIN_SHOWER1          // Averse de pluie modérée
+        82 -> SimpleWeatherWord.RAIN_SHOWER2          // Forte averse de pluie / grain
+        83, 84 -> SimpleWeatherWord.SNOWY_MIX         // Averses de pluie et neige mêlées
+        85 -> SimpleWeatherWord.SNOWY1                // Averse de neige faible
+        86 -> SimpleWeatherWord.SNOWY3                // Averse de neige modérée/forte
         in 87..90 -> SimpleWeatherWord.HAIL      // Hail showers
         in 91..94 -> SimpleWeatherWord.STORMY    // Thunderstorm with rain
         95 -> SimpleWeatherWord.STORMY
