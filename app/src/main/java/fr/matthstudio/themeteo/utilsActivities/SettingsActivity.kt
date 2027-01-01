@@ -1033,12 +1033,32 @@ fun WindUnitSetting(
             Box(modifier = Modifier
                 .fillMaxHeight()
                 .width(1.dp)
-                .background(Color.White.copy(alpha = 0.5f)))
+                .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)))
             SegmentItem(
                 label = stringResource(R.string.mph),
                 isSelected = selectedIndex == 1,
                 modifier = Modifier.weight(1f),
                 onClick = { onUnitSelected(WindUnit.MPH) }
+            )
+            Box(modifier = Modifier
+                .fillMaxHeight()
+                .width(1.dp)
+                .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)))
+            SegmentItem(
+                label = stringResource(R.string.ms),
+                isSelected = selectedIndex == 2,
+                modifier = Modifier.weight(1f),
+                onClick = { onUnitSelected(WindUnit.MS) }
+            )
+            Box(modifier = Modifier
+                .fillMaxHeight()
+                .width(1.dp)
+                .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)))
+            SegmentItem(
+                label = stringResource(R.string.kts),
+                isSelected = selectedIndex == 3,
+                modifier = Modifier.weight(1f),
+                onClick = { onUnitSelected(WindUnit.KTS) }
             )
         }
     }

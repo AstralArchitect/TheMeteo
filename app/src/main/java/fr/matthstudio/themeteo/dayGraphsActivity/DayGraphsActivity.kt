@@ -558,7 +558,7 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
 
                             // Wind Speed
                             GraphTitleWithInfo(
-                                text = stringResource(R.string.wind_speed) + " (${if (settings.windUnit == WindUnit.KPH) "km/h" else "mph"})",
+                                text = stringResource(R.string.wind_speed) + " (${UnitConverter.getWindSymbol(settings.windUnit)})",
                                 modifier = titleModifier,
                                 onInfoClick = { activeInfoHint = GraphInfoHint.WIND }
                             )
@@ -878,7 +878,7 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
 
                             // 5. Wind Speed
                             GraphTitleWithInfo(
-                                text = stringResource(R.string.wind_speed) + " (${if (settings.windUnit == WindUnit.KPH) "km/h" else "mph"})",
+                                text = stringResource(R.string.wind_speed) + " (${UnitConverter.getWindSymbol(settings.windUnit)})",
                                 modifier = titleModifier,
                                 onInfoClick = { activeInfoHint = GraphInfoHint.WIND }
                             )
@@ -909,7 +909,7 @@ fun GraphsScreen(viewModel: WeatherViewModel, fullPeriod: Boolean = false, initi
 
                             // 6. Wind Gusts
                             GraphTitleWithInfo(
-                                text = "Rafales de vent (${if (settings.windUnit == WindUnit.KPH) "km/h" else "mph"})",
+                                text = "Rafales de vent (${UnitConverter.getWindSymbol(settings.windUnit)})",
                                 modifier = titleModifier,
                                 onInfoClick = { activeInfoHint = GraphInfoHint.WIND }
                             )

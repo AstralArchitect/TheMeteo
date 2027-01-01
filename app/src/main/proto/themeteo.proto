@@ -149,3 +149,40 @@ message ExtendedForecastPointPayload {
     repeated LongTermForecast long_term_days = 5;      // J+8 à J+14 (3 Scénarios par jour)
     repeated float medium_term_daily_precipitation = 6 [deprecated = true]; // [DEPRECATED - ignoré dès v4] Cumuls quotidiens médians conditionnels pour J+2 à J+8 (7 jours)
 }
+
+
+// =============================================================================
+// 5. PROFIL VERTICAL ALTITUDE — BLOC MÉTÉO / ÉMAGRAMME (arome_alt.bin)
+//    Placé en 1re position dans chaque point des sections LOW (0.025°) et HIGH (0.1°).
+//    Fenêtre fixe : H00 à H+51 par rapport au 00:00 UTC du jour du run (52 pas horaires).
+//    Taille strictement fixe = accès HTTP Range O(1) garanti.
+// =============================================================================
+
+message AltProfileMeteoPayload {
+    // Header fixe (16 octets little-endian, format '<ffIHBB') :
+    //  [0..3]   float32  latitude (°N)
+    //  [4..7]   float32  longitude (°E)
+    //  [8..11]  uint32   run_timestamp_utc (secondes Unix UTC du run AROME source)
+    //  [12..13] uint16   model_orog_m (altitude relief SP2, m AMSL, 65535=NaN)
+    //  [14]     uint8    first_step_hour (0 pour H00..H+51 par rapport au 00z)
+    //  [15]     uint8    flags :
+    //                      bit0: 0=LOW (0.025° AGL), 1=HIGH (0.1° PL)
+    //                      bit1: has_orog_m
+    //                      bit2: has_cc
+    //                      bit3: has_aero_suffix (Msg 2 présent juste après)
+    bytes header = 1;
+
+    // Cube aplati [n_hours][n_levels][5 octets] en ordre time-major (n_hours = 52).
+    // Les niveaux exacts et échelles de vent sont déclarés dans arome_alt_metadata.json.
+    // Disposition d'un niveau (5 octets) :
+    //  0  int8   u_kt    (composante U en kt : échelle wind_scale_kt dans metadata, -128=NaN)
+    //  1  int8   v_kt    (composante V en kt : échelle wind_scale_kt dans metadata, -128=NaN)
+    //  2  uint8  t_q     (T = -80.0 + val * 0.5 °C [-80.0..+47.0 °C], 255=NaN)
+    //  3  uint8  rh_pct  (humidité relative 0..100 %, 255=NaN)
+    //  4  uint8  cc_pct  (fraction nuageuse 0..100 %, 255=NaN)
+    //
+    // Tailles wire exactes pour n_hours = 52 :
+    //  - LOW  (12 niv. AGL) : 18 + 3 + (52 * 12 * 5) = 3 141 octets
+    //  - HIGH ( 9 niv. PL ) : 18 + 3 + (52 *  9 * 5) = 2 361 octets
+    bytes profile_cube = 2;
+}

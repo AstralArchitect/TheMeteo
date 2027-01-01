@@ -112,9 +112,11 @@
     <string name="fahrenheit" translatable="false">Fahrenheit</string>
     <string name="kelvin" translatable="false">Kelvin</string>
     <string name="wind_unit_title">Wind Speed Unit</string>
-    <string name="wind_unit_desc">Choose between Kilometers per hour and Miles per hour.</string>
-    <string name="kph">km/h</string>
-    <string name="mph">mph</string>
+    <string name="wind_unit_desc">Choose between km/h, mph, m/s and knots (kt).</string>
+    <string name="kph" translatable="false">km/h</string>
+    <string name="mph" translatable="false">mph</string>
+    <string name="ms" translatable="false">m/s</string>
+    <string name="kts" translatable="false">kt</string>
 
     <string name="aqi_index_title">Air Quality Index (AQI)</string>
     <string name="aqi_index_desc">Choose between the European index (standard in Europe) or the Universal index (standardized by Google).</string>
@@ -508,4 +510,55 @@
     <!-- Google Maps -->
     <string name="map_picker_radar_badge">Radar: %1$s</string>
     <string name="network_error">Network error</string>
+    <string name="map_layers_button">Map layers</string>
+    <string name="map_layer_terrain">Terrain</string>
+    <string name="map_layer_normal">Map</string>
+    <string name="map_layer_satellite">Satellite</string>
+
+    <!-- Emagram -->
+    <string name="emagram_title">Emagram</string>
+    <string name="emagram_loading">Loading vertical sounding…</string>
+    <string name="emagram_unavailable">Vertical sounding temporarily unavailable for this point.</string>
+    <string name="emagram_retry">Retry</string>
+    <string name="emagram_mode_simple">Simple</string>
+    <string name="emagram_mode_expert">Expert+</string>
+    <string name="emagram_pos_grid_format">Pos. %1$d m · Grid %2$d m</string>
+    <string name="emagram_pos_only_format">Grid %1$d m AMSL</string>
+    <string name="emagram_grid_label">Grid %1$d m</string>
+    <string name="emagram_pos_label">Pos. %1$d m</string>
+    <string name="emagram_iso0">Iso 0°C</string>
+    <string name="emagram_lcl">LCL</string>
+    <string name="emagram_ccl">CCL</string>
+    <string name="emagram_tcon">Tcon</string>
+    <string name="emagram_clouds">Clouds</string>
+    <string name="emagram_clouds_chip">Clouds %</string>
+    <string name="emagram_clouds_header">CLD %</string>
+    <string name="emagram_clouds_max_sub">Clouds %1$d%%</string>
+    <string name="emagram_cape">CAPE</string>
+    <string name="emagram_cin_sub">CIN %1$d</string>
+    <string name="emagram_shear">Shear</string>
+    <string name="emagram_shear_range">0–6 km</string>
+    <string name="emagram_zoom_low">Zoom 0–3 km</string>
+    <string name="emagram_parcel_chip">Parcel</string>
+    <string name="emagram_hodo_chip">Hodo</string>
+    <string name="emagram_mixing_chip">Mix (w)</string>
+    <string name="emagram_offset_label">ΔT sim.</string>
+    <string name="emagram_offset_reset">Reset 0°</string>
+    <string name="emagram_offset_active_badge">SIM %1$s</string>
+    <string name="emagram_help_title">Understanding the Emagram</string>
+    <string name="emagram_help_subtitle">Quick guide • w, LCL/CCL, Tcon, ΔT simulation &amp; AMSL</string>
+    <string name="emagram_help_mixing_title">Iso-mixing-ratio lines (w), LCL, CCL &amp; Tcon</string>
+    <string name="emagram_help_mixing_body">Iso-mixing-ratio lines (dashed violet) trace constant water vapour rising with altitude. The LCL is where the dry adiabat from T crosses the w line from Td (cloud base by mechanical lift, where the parcel switches to the moist adiabat). The CCL is where the surface w line crosses the T curve (solar cumulus base), requiring surface temperature Tcon.</string>
+    <string name="emagram_help_cursor_title">Cursor snapped to T &amp; ΔT simulation</string>
+    <string name="emagram_help_cursor_body">Dragging vertically locks the cursor onto the real temperature curve T(z) so you never probe empty space. Use the − / + ΔT controls (−5°C to +5°C) to test local heating (e.g. sunlit slope or forecast error): LCL, CIN, LFC, CAPE, EL and the parcel path update in real time. A badge highlights any active offset, with one-tap reset to 0°C.</string>
+    <string name="emagram_help_amsl_title">AMSL altitude • Grid vs Position</string>
+    <string name="emagram_help_amsl_body">AMSL = altitude Above Mean Sea Level. The hatched base shows the smoothed AROME grid elevation; the dashed line shows your actual selected elevation (when available).</string>
+    <string name="emagram_help_iso_title">0°C isotherm &amp; 0–6 km shear</string>
+    <string name="emagram_help_iso_body">Iso 0°C marks the freezing level (snow typically ~300 m below). 0–6 km shear is the vector wind difference between the ground and ~6 km: &lt; 35 km/h weak • 35–70 moderate • &gt; 70 strong.</string>
+    <string name="emagram_help_clouds_title">Cloud cover (%)</string>
+    <string name="emagram_help_clouds_body">Displayed strictly in percentage (0% clear, 25–50% scattered, 75% broken, 100% overcast) along each altitude layer.</string>
+    <string name="emagram_help_tip">Tip: wind speeds follow your unit setting in Settings (km/h, mph, m/s, kt).</string>
+    <string name="emagram_wind_header">WIND (%1$s)</string>
+    <string name="emagram_hodo_header">HODO (%1$s)</string>
+    <string name="emagram_close">Close</string>
 </resources>

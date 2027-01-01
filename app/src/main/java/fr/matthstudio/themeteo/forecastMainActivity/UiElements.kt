@@ -58,11 +58,15 @@ import androidx.compose.material.icons.filled.House
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.Air
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.ExploreOff
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.Flood
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Map
+import androidx.compose.material.icons.rounded.SatelliteAlt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SevereCold
 import androidx.compose.material.icons.rounded.Terrain
@@ -75,6 +79,8 @@ import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.WbTwilight
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -1164,7 +1170,9 @@ fun MapPickerScreen(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val networkErrorText = stringResource(R.string.network_error)
-    val mapProperties = remember { MapProperties(mapType = MapType.TERRAIN) }
+    var selectedMapType by remember { mutableStateOf(MapType.TERRAIN) }
+    var showLayerMenu by remember { mutableStateOf(false) }
+    val mapProperties = remember(selectedMapType) { MapProperties(mapType = selectedMapType) }
     var fetchedRadarPreview by remember { mutableStateOf<RadarPreviewData?>(null) }
 
     var searchQuery by remember { mutableStateOf("") }
@@ -1264,6 +1272,7 @@ fun MapPickerScreen(
             mapColorScheme = ComposeMapColorScheme.FOLLOW_SYSTEM,
             onMapClick = {
                 showSuggestions = false
+                showLayerMenu = false
                 focusManager.clearFocus()
                 keyboardController?.hide()
             }
@@ -1449,22 +1458,103 @@ fun MapPickerScreen(
                     }
                 }
             } else {
-                radarPreview?.let { preview ->
-                    val locale = LocalLocale.current.platformLocale
-                    val timeStr = remember(preview.timestamp, locale) {
-                        SimpleDateFormat("HH:mm", locale).format(Date(preview.timestamp * 1000L))
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    if (radarPreview != null) {
+                        val locale = LocalLocale.current.platformLocale
+                        val timeStr = remember(radarPreview.timestamp, locale) {
+                            SimpleDateFormat("HH:mm", locale).format(Date(radarPreview.timestamp * 1000L))
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color(0xCC121212)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.map_picker_radar_badge, timeStr),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.width(1.dp))
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = Color(0xCC121212)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.map_picker_radar_badge, timeStr),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
+
+                    val activeLayerLabel = when (selectedMapType) {
+                        MapType.NORMAL -> stringResource(R.string.map_layer_normal)
+                        MapType.HYBRID, MapType.SATELLITE -> stringResource(R.string.map_layer_satellite)
+                        else -> stringResource(R.string.map_layer_terrain)
+                    }
+
+                    Box {
+                        Surface(
+                            onClick = { showLayerMenu = true },
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                            shadowElevation = 4.dp
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Layers,
+                                    contentDescription = stringResource(R.string.map_layers_button),
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = activeLayerLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+
+                        DropdownMenu(
+                            expanded = showLayerMenu,
+                            onDismissRequest = { showLayerMenu = false }
+                        ) {
+                            val layerOptions = listOf(
+                                Triple(MapType.TERRAIN, R.string.map_layer_terrain, Icons.Rounded.Terrain),
+                                Triple(MapType.NORMAL, R.string.map_layer_normal, Icons.Rounded.Map),
+                                Triple(MapType.HYBRID, R.string.map_layer_satellite, Icons.Rounded.SatelliteAlt)
+                            )
+                            layerOptions.forEach { (type, labelRes, icon) ->
+                                val isSelected = selectedMapType == type
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(labelRes)) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = icon,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    },
+                                    trailingIcon = if (isSelected) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    onClick = {
+                                        selectedMapType = type
+                                        showLayerMenu = false
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             }

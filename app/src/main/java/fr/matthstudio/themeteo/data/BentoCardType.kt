@@ -16,6 +16,7 @@ enum class BentoCardType {
     POLLEN,
     SUN_DETAILS,
     RAIN_RADAR,
+    EMAGRAM,
     ADDITIONAL_INFOS;
 
     /**
@@ -27,9 +28,13 @@ enum class BentoCardType {
     /**
      * Source unique de vérité pour savoir si cette carte peut être réorganisée.
      */
-    fun isReorderable(isRadarAvailable: Boolean = true): Boolean {
+    fun isReorderable(
+        isRadarAvailable: Boolean = true,
+        isEmagramAvailable: Boolean = true
+    ): Boolean {
         if (isFixedPosition) return false
         if (this == RAIN_RADAR && !isRadarAvailable) return false
+        if (this == EMAGRAM && !isEmagramAvailable) return false
         return true
     }
 
@@ -55,6 +60,10 @@ enum class BentoCardType {
                     RAIN_WITHIN_HOUR -> {
                         val vigilanceIndex = result.indexOf(VIGILANCE)
                         if (vigilanceIndex != -1) result.add(vigilanceIndex + 1, missingCard) else result.add(missingCard)
+                    }
+                    EMAGRAM -> {
+                        val additionalIndex = result.indexOf(ADDITIONAL_INFOS)
+                        if (additionalIndex != -1) result.add(additionalIndex, missingCard) else result.add(missingCard)
                     }
                     else -> result.add(missingCard)
                 }

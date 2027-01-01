@@ -644,10 +644,7 @@ fun SingleDailyForecastCard(
                 val rawGustMs = if (dayReading.maxWindGust > dayReading.maxWindSpeed) dayReading.maxWindGust else dayReading.maxWindSpeed
                 val gustKph = UnitConverter.convertWind(rawGustMs, WindUnit.KPH)
                 val isWindy = gustKph >= 45f || windKph >= 30f
-                val windSymbol = when (settings.windUnit) {
-                    WindUnit.KPH -> "km/h"
-                    WindUnit.MPH -> "mph"
-                }
+                val windSymbol = UnitConverter.getWindSymbol(settings.windUnit)
                 val windDisplayVal = UnitConverter.convertWind(dayReading.maxWindSpeed, settings.windUnit)
                 val gustDisplayVal = UnitConverter.convertWind(rawGustMs, settings.windUnit)
                 val windValStr = if (settings.roundToInt) {

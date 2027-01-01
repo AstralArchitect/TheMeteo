@@ -172,15 +172,26 @@ object UnitConverter {
     )
 
     /**
-     * Convertit une vitesse de vent de m/s vers l'unité cible (km/h ou mph).
+     * Convertit une vitesse de vent de m/s vers l'unité cible (km/h, mph, m/s ou kt).
      */
     fun convertWind(ms: Float, to: WindUnit): Float {
         if (!ms.isFinite()) return Float.NaN
-        val kph = ms * 3.6f
         return when (to) {
-            WindUnit.KPH -> kph
-            WindUnit.MPH -> kph * 0.621371f
+            WindUnit.KPH -> ms * 3.6f
+            WindUnit.MPH -> ms * 2.2369363f
+            WindUnit.MS -> ms
+            WindUnit.KTS -> ms * 1.9438445f
         }
+    }
+
+    /**
+     * Retourne le symbole d'unité de vent standardisé.
+     */
+    fun getWindSymbol(unit: WindUnit): String = when (unit) {
+        WindUnit.KPH -> "km/h"
+        WindUnit.MPH -> "mph"
+        WindUnit.MS -> "m/s"
+        WindUnit.KTS -> "kt"
     }
 
     /**
@@ -194,11 +205,7 @@ object UnitConverter {
         } else {
             formatValue(converted)
         }
-        val symbol = when (unit) {
-            WindUnit.KPH -> "km/h"
-            WindUnit.MPH -> "mph"
-        }
-        return "$formatted $symbol"
+        return "$formatted ${getWindSymbol(unit)}"
     }
 
     /**
