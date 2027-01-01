@@ -99,6 +99,8 @@ import fr.matthstudio.themeteo.LocationIdentifier
 import fr.matthstudio.themeteo.R
 import fr.matthstudio.themeteo.TheMeteo
 import fr.matthstudio.themeteo.WeatherDataState
+import fr.matthstudio.themeteo.emagram.EmagramActivity
+import fr.matthstudio.themeteo.emagram.EmagramBentoCard
 import fr.matthstudio.themeteo.rainMapActivity.RadarPreviewData
 import fr.matthstudio.themeteo.rainMapActivity.RainMapActivity
 import fr.matthstudio.themeteo.data.BentoCardType
@@ -258,6 +260,43 @@ fun BentoCardContent(
             }
         }
         BentoCardType.RAIN_WITHIN_HOUR -> RainWithinHourCard(viewModel)
+        BentoCardType.EMAGRAM -> {
+            val isEmagramAvailable by viewModel.isEmagramAvailable.collectAsState()
+            if (isEmagramAvailable) {
+                val sounding by viewModel.emagramSounding.collectAsState()
+                val isLoading by viewModel.isEmagramLoading.collectAsState()
+                val settings by viewModel.userSettings.collectAsState()
+                val location by viewModel.selectedLocation.collectAsState()
+                val userLocation by viewModel.userLocation.collectAsState()
+                val isNight by viewModel.isNight.collectAsState()
+                val coords = when (val loc = location) {
+                    is LocationIdentifier.CurrentUserLocation -> userLocation
+                    is LocationIdentifier.Saved -> fr.matthstudio.themeteo.data.GpsCoordinates(loc.location.latitude, loc.location.longitude)
+                }
+                val locationName = when (val loc = location) {
+                    is LocationIdentifier.Saved -> loc.location.name
+                    is LocationIdentifier.CurrentUserLocation -> viewModel.currentCityName.collectAsState().value ?: ""
+                }
+                val currentWmo = AppStateManager.currentWmoCode.collectAsState().value
+                EmagramBentoCard(
+                    sounding = sounding,
+                    isLoading = isLoading,
+                    temperatureUnit = settings?.temperatureUnit ?: fr.matthstudio.themeteo.data.TemperatureUnit.CELSIUS,
+                    onClick = {
+                        coords?.let {
+                            val intent = Intent(context, EmagramActivity::class.java).apply {
+                                putExtra(EmagramActivity.EXTRA_LAT, it.latitude)
+                                putExtra(EmagramActivity.EXTRA_LON, it.longitude)
+                                putExtra(EmagramActivity.EXTRA_LOCATION_NAME, locationName)
+                                if (currentWmo != null) putExtra(EmagramActivity.EXTRA_CURRENT_WMO, currentWmo)
+                                putExtra(EmagramActivity.EXTRA_IS_NIGHT, isNight)
+                            }
+                            context.startActivity(intent)
+                        }
+                    }
+                )
+            }
+        }
         BentoCardType.ADDITIONAL_INFOS -> AdditionalInfos(viewModel, context)
     }
 }
@@ -271,6 +310,7 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
     val isNight by viewModel.isNight.collectAsState()
     val isBatterySaverActive by AppStateManager.isBatterySaverActive.collectAsState()
     val isRadarAvailable by viewModel.isRainRadarAvailable.collectAsState()
+    val isEmagramAvailable by viewModel.isEmagramAvailable.collectAsState()
     val latestRadarPreview by viewModel.latestRadarPreview.collectAsState()
     val isRefreshing by viewModel.isRefreshing.collectAsState()
     val userSettings by viewModel.userSettings.collectAsState()
@@ -524,7 +564,7 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                 val reorderState = rememberBentoReorderState(
                     lazyListState = lazyListState,
                     currentOrder = tempOrder,
-                    isCardDraggable = { cardType -> cardType.isReorderable(isRadarAvailable) },
+                    isCardDraggable = { cardType -> cardType.isReorderable(isRadarAvailable, isEmagramAvailable) },
                     onMove = { fromIndex, toIndex ->
                         tempOrder = BentoReorderEngine.moveCard(tempOrder, fromIndex, toIndex)
                     },
@@ -645,14 +685,14 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                             label = "elevation"
                         )
 
-                        val isDraggable = cardType.isReorderable(isRadarAvailable)
+                        val isDraggable = cardType.isReorderable(isRadarAvailable, isEmagramAvailable)
                         val cardIndex = tempOrder.indexOf(cardType)
                         val moveUpTarget = if (isDraggable) {
                             BentoReorderEngine.findAdjacentReorderIndex(
                                 order = tempOrder,
                                 currentIndex = cardIndex,
                                 direction = -1,
-                                isCardDraggable = { it.isReorderable(isRadarAvailable) }
+                                isCardDraggable = { it.isReorderable(isRadarAvailable, isEmagramAvailable) }
                             )
                         } else null
                         val moveDownTarget = if (isDraggable) {
@@ -660,7 +700,7 @@ fun ForecastMainActivityScreen(viewModel: WeatherViewModel, isLauncherActivity: 
                                 order = tempOrder,
                                 currentIndex = cardIndex,
                                 direction = 1,
-                                isCardDraggable = { it.isReorderable(isRadarAvailable) }
+                                isCardDraggable = { it.isReorderable(isRadarAvailable, isEmagramAvailable) }
                             )
                         } else null
 

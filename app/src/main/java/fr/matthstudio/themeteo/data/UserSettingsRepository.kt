@@ -31,7 +31,9 @@ enum class TemperatureUnit {
 
 enum class WindUnit {
     KPH,
-    MPH
+    MPH,
+    MS,
+    KTS
 }
 
 enum class ThemeMode {

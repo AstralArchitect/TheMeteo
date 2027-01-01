@@ -459,7 +459,7 @@ fun LongTermDayPreview(
                         val windP10Text = fmtWind(step.windSpeedP10)
                         val windP90Text = fmtWind(step.windSpeedP90)
                         val gustP90Text = fmtWind(step.windGustP90)
-                        val speedUnitLabel = if (windUnit == WindUnit.KPH) "km/h" else "mph"
+                        val speedUnitLabel = UnitConverter.getWindSymbol(windUnit)
 
                         Column(
                             modifier = Modifier.weight(1f),

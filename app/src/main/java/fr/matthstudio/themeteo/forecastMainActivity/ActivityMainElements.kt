@@ -503,7 +503,7 @@ fun HourlyForecastCardContent(
                                 ChosenVar.TEMPERATURE -> stringResource(R.string.temperature_unit) + " " + UnitConverter.getSymbolWithDegree(tempUnit)
                                 ChosenVar.APPARENT_TEMPERATURE -> stringResource(R.string.a_temperature_unit) + " " + UnitConverter.getSymbolWithDegree(tempUnit)
                                 ChosenVar.PRECIPITATION -> stringResource(R.string.precipitation_unit)
-                                ChosenVar.WIND -> stringResource(R.string.wind_speed_unit) + if (windUnit == WindUnit.MPH) " mph" else if (windUnit == WindUnit.KPH) " kph" else ""
+                                ChosenVar.WIND -> stringResource(R.string.wind_speed_unit) + " " + UnitConverter.getWindSymbol(windUnit)
                             },
                             style = MaterialTheme.typography.labelSmall
                         )
@@ -1073,7 +1073,7 @@ fun DailyForecastCard(
                                                         ChosenVar.TEMPERATURE -> stringResource(R.string.temperature_unit) + " " + UnitConverter.getSymbolWithDegree(userSettings.temperatureUnit)
                                                         ChosenVar.APPARENT_TEMPERATURE -> stringResource(R.string.a_temperature_unit) + " " + UnitConverter.getSymbolWithDegree(userSettings.temperatureUnit)
                                                         ChosenVar.PRECIPITATION -> stringResource(R.string.precipitation_unit)
-                                                        ChosenVar.WIND -> stringResource(R.string.wind_speed_unit) + if (userSettings.windUnit == WindUnit.MPH) " mph" else if (userSettings.windUnit == WindUnit.KPH) " kph" else ""
+                                                        ChosenVar.WIND -> stringResource(R.string.wind_speed_unit) + " " + UnitConverter.getWindSymbol(userSettings.windUnit)
                                                     },
                                                     style = MaterialTheme.typography.labelSmall
                                                 )
@@ -1170,7 +1170,7 @@ fun DailyForecastCard(
                                                     when (buttonVariable) {
                                                         ChosenVar.TEMPERATURE -> stringResource(R.string.temperature_unit) + " " + UnitConverter.getSymbolWithDegree(userSettings.temperatureUnit)
                                                         ChosenVar.APPARENT_TEMPERATURE -> stringResource(R.string.a_temperature_unit) + " " + UnitConverter.getSymbolWithDegree(userSettings.temperatureUnit)
-                                                        ChosenVar.WIND -> stringResource(R.string.wind_speed_unit) + if (userSettings.windUnit == WindUnit.MPH) " mph" else if (userSettings.windUnit == WindUnit.KPH) " kph" else ""
+                                                        ChosenVar.WIND -> stringResource(R.string.wind_speed_unit) + " " + UnitConverter.getWindSymbol(userSettings.windUnit)
                                                         ChosenVar.PRECIPITATION -> ""
                                                     },
                                                     style = MaterialTheme.typography.labelSmall

@@ -30,6 +30,8 @@ import fr.matthstudio.themeteo.data.UserSettingsRepository
 import fr.matthstudio.themeteo.data.WindUnit
 import fr.matthstudio.themeteo.data.sameCoordinatesAs
 import fr.matthstudio.themeteo.matchesLocation
+import fr.matthstudio.themeteo.emagram.EmagramRepository
+import fr.matthstudio.themeteo.emagram.EmagramSounding
 import fr.matthstudio.themeteo.rainMapActivity.RadarPreviewData
 import fr.matthstudio.themeteo.rainMapActivity.RadarRepository
 import fr.matthstudio.themeteo.telemetry.TelemetryManager
@@ -89,6 +91,7 @@ class WeatherViewModel(
 
     val weatherService: WeatherService = (appContext as TheMeteo).container.weatherService
     private val radarRepository: RadarRepository = (appContext as TheMeteo).container.radarRepository
+    private val emagramRepository: EmagramRepository = (appContext as TheMeteo).container.emagramRepository
 
     // --- 1. ÉTATS PRINCIPAUX EXPOSÉS À L'UI VIA APPSTATEMANAGER ---
 
@@ -328,6 +331,74 @@ class WeatherViewModel(
                 false
             }
         }
+    )
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val isEmagramAvailable: StateFlow<Boolean> = combine(
+        selectedLocation,
+        AppStateManager.currentGpsPosition,
+        refreshCounter
+    ) { loc, gps, _ ->
+        resolveCoords(loc, gps)
+    }.distinctUntilChanged().flatMapLatest { coords ->
+        if (coords != null) {
+            flow {
+                emit(emagramRepository.isAvailableAt(coords.latitude, coords.longitude))
+            }.trackAuxiliaryLoad()
+        } else {
+            flowOf(false)
+        }
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        run {
+            val initialCoords = resolveCoords(AppStateManager.selectedLocation.value, AppStateManager.currentGpsPosition.value)
+            if (initialCoords != null) {
+                emagramRepository.isAvailableAtSync(initialCoords.latitude, initialCoords.longitude)
+            } else {
+                false
+            }
+        }
+    )
+
+    private val _isEmagramLoading = MutableStateFlow(false)
+    val isEmagramLoading: StateFlow<Boolean> = _isEmagramLoading.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val emagramSounding: StateFlow<EmagramSounding?> = combine(
+        selectedLocation,
+        AppStateManager.currentGpsPosition,
+        _refreshEvent,
+        isEmagramAvailable
+    ) { loc, gps, refresh, available ->
+        Triple(resolveCoords(loc, gps), refresh, available)
+    }.distinctUntilChanged().flatMapLatest { (coords, refresh, available) ->
+        if (coords != null && available) {
+            flow {
+                val cached = emagramRepository.getCachedSounding(coords.latitude, coords.longitude)
+                if (cached != null && !refresh.forceRefresh) {
+                    _isEmagramLoading.value = false
+                    emit(cached)
+                } else {
+                    _isEmagramLoading.value = true
+                    emit(cached)
+                    val loaded = emagramRepository.loadSounding(
+                        lat = coords.latitude,
+                        lon = coords.longitude,
+                        forceRefresh = refresh.forceRefresh
+                    )
+                    _isEmagramLoading.value = false
+                    emit(loaded)
+                }
+            }.trackAuxiliaryLoad()
+        } else {
+            _isEmagramLoading.value = false
+            flowOf(null)
+        }
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        null
     )
 
     @OptIn(ExperimentalCoroutinesApi::class)

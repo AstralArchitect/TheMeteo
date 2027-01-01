@@ -11,7 +11,9 @@ import fr.matthstudio.themeteo.data.CityNameDiskCache
 import fr.matthstudio.themeteo.data.LocalDateSerializer
 import fr.matthstudio.themeteo.data.LocalDateTimeSerializer
 import fr.matthstudio.themeteo.data.VigilanceDomainProvider
+import fr.matthstudio.themeteo.emagram.AromeAltMetadata
 import fr.matthstudio.themeteo.forecastMainActivity.toUtcLocalDateTime
+import fr.matthstudio.themeteo.proto.AltProfileMeteoPayload
 import fr.matthstudio.themeteo.proto.ExtendedForecastPointPayload
 import fr.matthstudio.themeteo.proto.ShortTermPointPayload
 import fr.matthstudio.themeteo.telemetry.TelemetryManager
@@ -60,6 +62,8 @@ import fr.matthstudio.themeteo.utilClasses.roundToInt
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.sqrt
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -468,6 +472,8 @@ class WeatherService(
         const val IFS_SHORT_META_FILE = "ifs_short_term_0p1_metadata.json"
         const val IFS_MEDIUM_BIN_FILE = "ifs_medium_term_0p1.bin"
         const val IFS_MEDIUM_META_FILE = "ifs_medium_term_0p1_metadata.json"
+        const val AROME_ALT_BIN_FILE = "arome_alt.bin"
+        const val AROME_ALT_META_FILE = "arome_alt_metadata.json"
         const val AIFS_LONG_BIN_FILE = "aifs_long_term.bin"
         const val AIFS_LONG_META_FILE = "aifs_long_term_metadata.json"
 
@@ -480,6 +486,7 @@ class WeatherService(
         private const val POLICY_TTL_MS = 30 * 60 * 1000L
         private const val NO_DEPT_SENTINEL = "__NONE__"
         private const val META_SLOT_AROME = "arome_short"
+        private const val META_SLOT_AROME_ALT = "arome_alt"
         private const val META_SLOT_ARPEGE = "arpege_short"
         private const val META_SLOT_IFS_SHORT = "ifs_short_0p1"
         private const val META_SLOT_IFS_MEDIUM = "ifs_medium_0p1"
@@ -662,9 +669,14 @@ class WeatherService(
     private var cachedIfsMeta: TimedEntry<CDNMeteoMetadata>? = null
     private var cachedMediumMeta: TimedEntry<CDNMeteoMetadata>? = null
     private var cachedLongMeta: TimedEntry<CDNMeteoMetadata>? = null
+    private val aromeAltMetaMutex = Mutex()
+    private var cachedAromeAltMeta: TimedEntry<AromeAltMetadata>? = null
+    private val elevationCache = ConcurrentHashMap<Pair<Double, Double>, Float>()
 
     @Volatile
     private var lastKnownAromeMeta: CDNMeteoMetadata? = loadMetadataSnapshot(META_SLOT_AROME)
+    @Volatile
+    private var lastKnownAromeAltMeta: AromeAltMetadata? = loadAromeAltMetadataSnapshot()
     @Volatile
     private var lastKnownArpegeMeta: CDNMeteoMetadata? = loadMetadataSnapshot(META_SLOT_ARPEGE)
     @Volatile
@@ -696,6 +708,40 @@ class WeatherService(
         }
     }
 
+    private fun persistAromeAltMetadataSnapshot(meta: AromeAltMetadata) {
+        try {
+            val dir = getMetadataSnapshotDir() ?: return
+            val target = File(dir, "$META_SLOT_AROME_ALT.json")
+            val tmp = File(dir, "$META_SLOT_AROME_ALT.json.tmp")
+            tmp.writeText(metadataJson.encodeToString(AromeAltMetadata.serializer(), meta))
+            if (!tmp.renameTo(target)) {
+                target.writeText(tmp.readText())
+                tmp.delete()
+            }
+        } catch (e: Exception) {
+            Log.w("WeatherService", "Unable to persist arome_alt metadata snapshot: ${e.message}")
+        }
+    }
+
+    private fun loadAromeAltMetadataSnapshot(): AromeAltMetadata? {
+        return try {
+            val dir = getMetadataSnapshotDir() ?: return null
+            val file = File(dir, "$META_SLOT_AROME_ALT.json")
+            if (!file.exists()) return null
+            val text = file.readText()
+            if (text.isBlank()) {
+                file.delete()
+                null
+            } else {
+                metadataJson.decodeFromString(AromeAltMetadata.serializer(), text)
+            }
+        } catch (e: Exception) {
+            Log.w("WeatherService", "Corrupt arome_alt metadata snapshot, deleting: ${e.message}")
+            runCatching { getMetadataSnapshotDir()?.let { File(it, "$META_SLOT_AROME_ALT.json").delete() } }
+            null
+        }
+    }
+
     private fun loadMetadataSnapshot(slot: String): CDNMeteoMetadata? {
         return try {
             val dir = getMetadataSnapshotDir() ?: return null
@@ -716,6 +762,7 @@ class WeatherService(
     }
 
     private fun getKnownAromeMetadata(): CDNMeteoMetadata? = cachedAromeMeta?.value ?: lastKnownAromeMeta
+    private fun getKnownAromeAltMetadata(): AromeAltMetadata? = cachedAromeAltMeta?.value ?: lastKnownAromeAltMeta
     private fun getKnownArpegeMetadata(): CDNMeteoMetadata? = cachedArpegeMeta?.value ?: lastKnownArpegeMeta
     private fun getKnownIfsShortMetadata(): CDNMeteoMetadata? = cachedIfsMeta?.value ?: lastKnownIfsShortMeta
     private fun getKnownMediumMetadata(): CDNMeteoMetadata? = cachedMediumMeta?.value ?: lastKnownIfsMediumMeta
@@ -726,6 +773,7 @@ class WeatherService(
 
     fun clearVolatileCaches() {
         cachedAromeMeta = null
+        cachedAromeAltMeta = null
         cachedArpegeMeta = null
         cachedIfsMeta = null
         cachedMediumMeta = null
@@ -1897,6 +1945,115 @@ class WeatherService(
             Log.e("WeatherServiceParser", "Erreur lors du parsing des données actuelles", e)
             telemetryManager?.logException(e)
             return null
+        }
+    }
+
+    // =========================================================================
+    // AROME_ALT (Émagramme / profil vertical O(1) HTTP Range Msg 1 uniquement)
+    // =========================================================================
+
+    suspend fun getAromeAltMetadata(forceNetwork: Boolean = false): AromeAltMetadata? = aromeAltMetaMutex.withLock {
+        val now = System.currentTimeMillis()
+        if (!forceNetwork) {
+            cachedAromeAltMeta?.takeIf { now - it.timestampMs < METADATA_TTL_MS }?.let { return@withLock it.value }
+        }
+        return@withLock try {
+            val url = "$CDN_BASE_URL/$AROME_ALT_META_FILE"
+            val response = client.get(url) {
+                if (forceNetwork) {
+                    header(HttpHeaders.CacheControl, "no-cache")
+                }
+            }
+            if (response.status == HttpStatusCode.OK) {
+                val text = response.bodyAsText()
+                val meta = metadataJson.decodeFromString(AromeAltMetadata.serializer(), text)
+                cachedAromeAltMeta = TimedEntry(meta, now)
+                lastKnownAromeAltMeta = meta
+                persistAromeAltMetadataSnapshot(meta)
+                meta
+            } else {
+                Log.w("WeatherService", "AROME_ALT metadata HTTP ${response.status}")
+                getKnownAromeAltMetadata()
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.w("WeatherService", "Error fetching AROME_ALT metadata: ${e.message}")
+            getKnownAromeAltMetadata()
+        }
+    }
+
+    suspend fun isPointInAromeAltDomain(lat: Double, lon: Double): Boolean {
+        val meta = getAromeAltMetadata()
+        val bounds = meta?.sections?.low?.bounds
+        return bounds?.contains(lat, lon) ?: isPointInAromeAltDomainSync(lat, lon)
+    }
+
+    fun isPointInAromeAltDomainSync(lat: Double, lon: Double): Boolean {
+        val bounds = getKnownAromeAltMetadata()?.sections?.low?.bounds
+        return bounds?.contains(lat, lon) ?: (lat in 37.5..55.4 && lon in -12.0..16.0)
+    }
+
+    /**
+     * Télécharge en parallèle uniquement Msg 1 (`AltProfileMeteoPayload`) des sections LOW et HIGH
+     * de `arome_alt.bin` via HTTP 206 Partial Content strict (~5,5 Ko au total).
+     */
+    suspend fun fetchAromeAltMeteoPayloads(
+        lat: Double,
+        lon: Double,
+        forceRefreshMeta: Boolean = false
+    ): Triple<AltProfileMeteoPayload, AltProfileMeteoPayload, AromeAltMetadata>? {
+        return try {
+            retryWithBackoff { attempt ->
+                val meta = getAromeAltMetadata(forceNetwork = forceRefreshMeta || attempt > 0)
+                    ?: throw IllegalStateException("AROME_ALT metadata unavailable")
+
+                val lowRange = meta.sections.low.getMeteoByteRange(lat, lon)
+                val highRange = meta.sections.high.getMeteoByteRange(lat, lon)
+                val binUrl = "$CDN_BASE_URL/$AROME_ALT_BIN_FILE"
+
+                val (lowBytes, highBytes) = coroutineScope {
+                    val lowDeferred = async { fetchRangeBytes(binUrl, lowRange, bypassCache = attempt > 0) }
+                    val highDeferred = async { fetchRangeBytes(binUrl, highRange, bypassCache = attempt > 0) }
+                    lowDeferred.await() to highDeferred.await()
+                }
+
+                val lowPayload = AltProfileMeteoPayload.parseFrom(lowBytes)
+                val highPayload = AltProfileMeteoPayload.parseFrom(highBytes)
+                Triple(lowPayload, highPayload, meta)
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.e("WeatherService", "Error fetching AROME_ALT payloads: ${e.message}")
+            null
+        }
+    }
+
+    /**
+     * Récupère l'altitude terrain réelle (m AMSL) via Open-Meteo Elevation API (mise en cache).
+     */
+    suspend fun fetchElevationMeters(lat: Double, lon: Double): Float? {
+        val key = Pair(roundCoord3(lat), roundCoord3(lon))
+        elevationCache[key]?.let { return it }
+        return try {
+            val response = client.get("https://api.open-meteo.com/v1/elevation") {
+                parameter("latitude", lat)
+                parameter("longitude", lon)
+            }
+            if (response.status == HttpStatusCode.OK) {
+                val obj = jsonParser.parseToJsonElement(response.bodyAsText()) as? JsonObject
+                val arr = obj?.get("elevation") as? JsonArray
+                val value = arr?.firstOrNull()?.jsonPrimitive?.contentOrNull?.toFloatOrNull()
+                if (value != null && value.isFinite()) {
+                    elevationCache[key] = value
+                }
+                value
+            } else {
+                null
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.w("WeatherService", "Elevation fetch failed: ${e.message}")
+            null
         }
     }
 

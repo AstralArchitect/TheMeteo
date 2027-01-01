@@ -94,6 +94,11 @@
             android:label="RainMapActivity"
             android:theme="@style/AppTheme.Compose" />
         <activity
+            android:name=".emagram.EmagramActivity"
+            android:exported="false"
+            android:label="@string/emagram_title"
+            android:theme="@style/AppTheme.Compose" />
+        <activity
             android:name=".utilsActivities.ThemePreviewActivity"
             android:exported="true"
             android:label="@string/seasonal_themes_preview_title"

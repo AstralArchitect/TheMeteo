@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStore
 import fr.matthstudio.themeteo.WeatherParser
 import fr.matthstudio.themeteo.WeatherService
+import fr.matthstudio.themeteo.emagram.EmagramRepository
 import fr.matthstudio.themeteo.rainMapActivity.RadarRepository
 import fr.matthstudio.themeteo.telemetry.TelemetryManager
 import fr.matthstudio.themeteo.telemetry.TelemetryManagerImpl
@@ -38,6 +39,7 @@ interface AppContainer {
     val weatherService: WeatherService
     val weatherParser: WeatherParser
     val radarRepository: RadarRepository
+    val emagramRepository: EmagramRepository
 }
 
 class AppDataContainer(private val context: Context) : AppContainer {
@@ -85,5 +87,9 @@ class AppDataContainer(private val context: Context) : AppContainer {
 
     override val radarRepository: RadarRepository by lazy {
         RadarRepository(context.applicationContext)
+    }
+
+    override val emagramRepository: EmagramRepository by lazy {
+        EmagramRepository(weatherService, context.applicationContext)
     }
 }

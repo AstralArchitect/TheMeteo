@@ -114,9 +114,11 @@
     <string name="rain_expected">Précipitations prévues</string>
     <string name="rain_at_in_format">Prévues à %s dans %s</string>
     <string name="wind_unit_title">Unité de vitesse du vent</string>
-    <string name="wind_unit_desc">Choisissez entre Kilomètres par heure et Miles par heure.</string>
+    <string name="wind_unit_desc">Choisissez entre km/h, mph, m/s et nœuds (kt).</string>
     <string name="kph">km/h</string>
     <string name="mph">mph</string>
+    <string name="ms">m/s</string>
+    <string name="kts">kt</string>
 
     <!-- Formatted Strings -->
     <string name="vigilance_level_time_format">Niveau %1$d (%2$s) de %3$s à %4$s. Cliquez pour voir le détail.</string>
@@ -486,4 +488,51 @@
     <string name="map_layer_terrain">Terrain</string>
     <string name="map_layer_normal">Plan</string>
     <string name="map_layer_satellite">Satellite</string>
+
+    <!-- Émagramme -->
+    <string name="emagram_title">Émagramme</string>
+    <string name="emagram_loading">Chargement du sondage vertical…</string>
+    <string name="emagram_unavailable">Sondage vertical temporairement indisponible pour ce point.</string>
+    <string name="emagram_retry">Réessayer</string>
+    <string name="emagram_mode_simple">Simple</string>
+    <string name="emagram_mode_expert">Expert+</string>
+    <string name="emagram_pos_grid_format">Pos. %1$d m · Maille %2$d m</string>
+    <string name="emagram_pos_only_format">Maille %1$d m AMSL</string>
+    <string name="emagram_grid_label">Maille %1$d m</string>
+    <string name="emagram_pos_label">Pos. %1$d m</string>
+    <string name="emagram_iso0">Iso 0°C</string>
+    <string name="emagram_lcl">LCL</string>
+    <string name="emagram_ccl">CCL</string>
+    <string name="emagram_tcon">Tcon</string>
+    <string name="emagram_clouds">Nuages</string>
+    <string name="emagram_clouds_chip">Nuages %</string>
+    <string name="emagram_clouds_header">NEB %</string>
+    <string name="emagram_clouds_max_sub">Neb %1$d%%</string>
+    <string name="emagram_cape">CAPE</string>
+    <string name="emagram_cin_sub">CIN %1$d</string>
+    <string name="emagram_shear">Cisail.</string>
+    <string name="emagram_shear_range">0–6 km</string>
+    <string name="emagram_zoom_low">Zoom 0–3 km</string>
+    <string name="emagram_parcel_chip">Particule</string>
+    <string name="emagram_hodo_chip">Hodo</string>
+    <string name="emagram_mixing_chip">Mélange (w)</string>
+    <string name="emagram_offset_label">ΔT sim.</string>
+    <string name="emagram_offset_reset">0°C</string>
+    <string name="emagram_offset_active_badge">SIM %1$s</string>
+    <string name="emagram_help_title">Comprendre l\'Émagramme</string>
+    <string name="emagram_help_subtitle">Guide rapide • w, LCL/CCL, Tcon, simulation ΔT et AMSL</string>
+    <string name="emagram_help_mixing_title">Iso-rapports de mélange (w), LCL, CCL et Tcon</string>
+    <string name="emagram_help_mixing_body">Les lignes d\'iso-rapport de mélange (violet pointillé) suivent une quantité constante de vapeur d\'eau en altitude. Le LCL est le croisement entre l\'adiabatique sèche issue de T et la ligne w issue de Td (base des nuages par soulèvement mécanique, où la bulle bascule sur l\'adiabatique humide). Le CCL est le croisement de la ligne w au sol avec la courbe T (base des cumulus thermiques), atteint à la température Tcon.</string>
+    <string name="emagram_help_cursor_title">Curseur aimanté sur T &amp; simulation ΔT</string>
+    <string name="emagram_help_cursor_body">En glissant verticalement, le curseur reste aimanté sur la courbe de température réelle T(z) pour éviter de pointer dans le vide. Utilisez les boutons − / + ΔT (−5 °C à +5 °C) pour simuler un écart local (pente ensoleillée, erreur du modèle) : LCL, CIN, LFC, CAPE, EL et la trajectoire de la bulle se recalculent en direct. Un badge signale tout décalage actif avec remise à zéro instantanée (0 °C).</string>
+    <string name="emagram_help_amsl_title">Altitude AMSL • Maille vs Position</string>
+    <string name="emagram_help_amsl_body">AMSL = altitude au-dessus du niveau moyen de la mer. Le relief lissé AROME (maille) est hachuré en bas du graphe ; la ligne pointillée verte indique l\'altitude réelle de la position sélectionnée.</string>
+    <string name="emagram_help_iso_title">Iso 0°C &amp; cisaillement 0–6 km</string>
+    <string name="emagram_help_iso_body">L\'iso 0°C indique l\'altitude du gel (neige souvent ~300 m plus bas). Le cisaillement 0–6 km mesure la variation vectorielle du vent entre le sol et 6 km : &lt; 35 km/h faible • 35–70 modéré • &gt; 70 fort.</string>
+    <string name="emagram_help_clouds_title">Nébulosité en %</string>
+    <string name="emagram_help_clouds_body">Affichée directement en pourcentage (0 % dégagé, 25–50 % nuages épars, 75 % très nuageux, 100 % couvert) pour chaque couche d\'altitude.</string>
+    <string name="emagram_help_tip">Astuce : la vitesse du vent suit automatiquement l\'unité choisie dans Paramètres (km/h, mph, m/s, kt).</string>
+    <string name="emagram_wind_header">VENT (%1$s)</string>
+    <string name="emagram_hodo_header">HODO (%1$s)</string>
+    <string name="emagram_close">Fermer</string>
 </resources>
