@@ -561,4 +561,6 @@
     <string name="emagram_wind_header">WIND (%1$s)</string>
     <string name="emagram_hodo_header">HODO (%1$s)</string>
     <string name="emagram_close">Close</string>
+    <string name="emagram_settings_unavailable_title">Emagram unavailable</string>
+    <string name="emagram_settings_unavailable_desc">Vertical profile data (arome_alt) is not currently available on the server. The card stays hidden on the main screen.</string>
 </resources>

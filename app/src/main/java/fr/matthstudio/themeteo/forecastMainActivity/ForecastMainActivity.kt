@@ -262,9 +262,9 @@ fun BentoCardContent(
         BentoCardType.RAIN_WITHIN_HOUR -> RainWithinHourCard(viewModel)
         BentoCardType.EMAGRAM -> {
             val isEmagramAvailable by viewModel.isEmagramAvailable.collectAsState()
-            if (isEmagramAvailable) {
-                val sounding by viewModel.emagramSounding.collectAsState()
-                val isLoading by viewModel.isEmagramLoading.collectAsState()
+            val sounding by viewModel.emagramSounding.collectAsState()
+            val isLoading by viewModel.isEmagramLoading.collectAsState()
+            if (isEmagramAvailable && sounding != null) {
                 val settings by viewModel.userSettings.collectAsState()
                 val location by viewModel.selectedLocation.collectAsState()
                 val userLocation by viewModel.userLocation.collectAsState()

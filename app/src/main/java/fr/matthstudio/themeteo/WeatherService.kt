@@ -1983,14 +1983,13 @@ class WeatherService(
     }
 
     suspend fun isPointInAromeAltDomain(lat: Double, lon: Double): Boolean {
-        val meta = getAromeAltMetadata()
-        val bounds = meta?.sections?.low?.bounds
-        return bounds?.contains(lat, lon) ?: isPointInAromeAltDomainSync(lat, lon)
+        val meta = getAromeAltMetadata() ?: return false
+        return meta.sections.low.bounds.contains(lat, lon)
     }
 
     fun isPointInAromeAltDomainSync(lat: Double, lon: Double): Boolean {
-        val bounds = getKnownAromeAltMetadata()?.sections?.low?.bounds
-        return bounds?.contains(lat, lon) ?: (lat in 37.5..55.4 && lon in -12.0..16.0)
+        val bounds = getKnownAromeAltMetadata()?.sections?.low?.bounds ?: return false
+        return bounds.contains(lat, lon)
     }
 
     /**
